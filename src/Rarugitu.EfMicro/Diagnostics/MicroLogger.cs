@@ -108,7 +108,7 @@ internal sealed class MicroLogger
     {
         var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp);
         var info = CommandInfo.Infer(command.CommandText);
-        var activity = MicroTelemetry.StartActivity(DbSystemName, command, info, SensitiveDataLogging, DateTimeOffset.UtcNow - elapsed);
+        var activity = MicroTelemetry.StartActivity(DbSystemName, command, info, includeQueryText: true, DateTimeOffset.UtcNow - elapsed);
         MicroTelemetry.Record(DbSystemName, command, info, elapsed, rows, exception, activity);
     }
 

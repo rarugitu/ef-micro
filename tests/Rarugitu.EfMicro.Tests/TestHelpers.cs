@@ -31,3 +31,13 @@ internal static class TestHelpers
         protected override Expression VisitParameter(ParameterExpression node) => node == parameter ? replacement : node;
     }
 }
+
+/// <summary>
+/// Tests that assert on the per-context-type plan count (<see cref="TestHelpers.CompiledPlans"/>) must not run while other
+/// classes compile plans for the same context type, or the count changes under them.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class PlanCacheCollection
+{
+    public const string Name = "Plan cache (not parallel)";
+}

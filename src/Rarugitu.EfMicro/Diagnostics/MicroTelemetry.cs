@@ -33,7 +33,7 @@ public static class MicroDiagnosticNames
 /// <summary>
 /// Spans and metrics following the OpenTelemetry database semantic conventions (DIA-2): <c>db.system.name</c>,
 /// <c>db.namespace</c>, <c>db.operation.name</c>, <c>db.collection.name</c>, <c>server.address</c>/<c>server.port</c>,
-/// <c>error.type</c>, and <c>db.query.text</c> only when sensitive data logging is enabled.
+/// <c>error.type</c> and <c>db.query.text</c>. The query text is always parameterized, so it never contains values (DIA-1).
 /// </summary>
 internal static class MicroTelemetry
 {

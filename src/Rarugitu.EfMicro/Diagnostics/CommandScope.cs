@@ -131,7 +131,7 @@ internal sealed class CommandScope
     public void Begin()
     {
         var logger = Logger;
-        _activity = MicroTelemetry.StartActivity(logger.DbSystemName, _command, _info, logger.SensitiveDataLogging);
+        _activity = MicroTelemetry.StartActivity(logger.DbSystemName, _command, _info, includeQueryText: true);
         _start = Stopwatch.GetTimestamp();
     }
 

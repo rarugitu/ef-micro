@@ -1,6 +1,7 @@
 namespace Rarugitu.EfMicro.Tests;
 
 /// <summary>Exact SQL text for SQL Server (ARCHITECTURE.md §9: the main safety net, as SQL Server can't run here).</summary>
+[Collection(PlanCacheCollection.Name)]
 public class SqlServerSqlTests
 {
     private readonly ShopContext _db = Contexts.SqlServer();

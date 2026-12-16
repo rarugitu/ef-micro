@@ -805,8 +805,12 @@ internal sealed class ModelFinalizer
     private void ConfigureTableAndColumns(EntityType entityType)
     {
         var convention = _model.NamingConvention;
-        entityType.TableName = entityType.ConfiguredTableName ?? NameRewriter.Rewrite(entityType.SetName ?? StripGenericArity(entityType.ClrType.Name), convention);
-        entityType.Schema = entityType.ConfiguredSchema ?? _model.DefaultSchema;
+        // Precedence as in EF Core: Fluent API, then [Table] (used verbatim), then the naming convention.
+        var tableAttribute = entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
+        entityType.TableName = entityType.ConfiguredTableName
+            ?? tableAttribute?.Name
+            ?? NameRewriter.Rewrite(entityType.SetName ?? StripGenericArity(entityType.ClrType.Name), convention);
+        entityType.Schema = entityType.ConfiguredSchema ?? tableAttribute?.Schema ?? _model.DefaultSchema;
 
         entityType.ColumnPropertyList.Clear();
         if (entityType.PrimaryKeyInternal is { } key)
