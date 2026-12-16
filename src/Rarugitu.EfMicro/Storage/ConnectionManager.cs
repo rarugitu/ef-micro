@@ -44,8 +44,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         context.CheckDisposed();
         if (ActiveTransaction() is { } transaction)
         {
+            // The connection first: a completed transaction throws, and must not leave the guard entered.
+            var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, GetConnection(transaction), transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
         }
 
         var provider = context.Options.Provider!;
@@ -92,8 +94,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         context.CheckDisposed();
         if (ActiveTransaction() is { } transaction)
         {
+            // The connection first: a completed transaction throws, and must not leave the guard entered.
+            var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, GetConnection(transaction), transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
         }
 
         var provider = context.Options.Provider!;
