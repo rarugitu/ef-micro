@@ -31,7 +31,15 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-if (!rest.Any(a => a is "--filter" or "-f" or "--list" or "--help" or "-h" or "--info"))
+var switcher = BenchmarkSwitcher.FromAssembly(typeof(BenchmarkConfig).Assembly);
+if (rest.Any(a => a is "--list" or "--help" or "-h" or "--info" or "--version"))
+{
+    // Nothing runs, so no database is needed.
+    switcher.Run([.. rest]);
+    return 0;
+}
+
+if (!rest.Any(a => a is "--filter" or "-f"))
 {
     rest.AddRange(["--filter", "*"]);
 }
@@ -60,5 +68,5 @@ if (verifyOnly)
 }
 
 var config = BenchmarkConfig.Create(quick, server.ConnectionString, provider);
-BenchmarkSwitcher.FromAssembly(typeof(BenchmarkConfig).Assembly).Run([.. rest], config);
+switcher.Run([.. rest], config);
 return 0;
