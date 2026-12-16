@@ -554,10 +554,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             reasons.Add($"its concurrency token '{token.Name}' changed since the entity was read");
         }
 
-        if (plan.Filter is not null)
-        {
-            reasons.Add("it is excluded by a query filter applied to writes");
-        }
+        // Deliberately no mention of write filters: from the caller's side a row outside the filter simply does not
+        // exist, and naming the filter would hint at rows (e.g. other tenants) the caller cannot see.
 
         var message = $"EF Micro: {verb} on '{entityType.DisplayName}' with key ({FormatKey(entityType, keyValues)}) affected 0 rows: "
                       + string.Join(", or ", reasons) + ". Reload the entity and retry.";
