@@ -1,0 +1,113 @@
+namespace Rarugitu.EfMicro.Tests.Queries;
+
+/// <summary>The queries whose exact SQL the provider SQL tests pin, one scenario per translation (with its PRD ID).</summary>
+public static class QuerySqlScenarios
+{
+    public static IEnumerable<SqlScenario> All()
+    {
+        var ids = new[] { 1, 2, 3 };
+        var list = new List<int> { 4, 5 };
+        string? nullName = null;
+        var name = "a%b_c[d";
+        var cutoff = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        yield return new("Where_with_bool_column_and_literal", "QRY-2", db => db.Authors.Where(a => a.IsActive && a.Name == "x").ToQueryString());
+        yield return new("Negated_equality_with_one_nullable_side_includes_nulls", "QRY-7", db => db.Authors.Where(a => !(a.Country == a.Name)).ToQueryString());
+        yield return new("Negated_equality_with_two_nullable_sides_and_a_navigation", "QRY-7", db => db.Books.Where(b => !(b.Pages == b.Author!.Rating)).ToQueryString());
+        yield return new("Negated_nullable_bool_comparison_includes_nulls", "QRY-7", db => db.Books.Where(b => !(b.IsAvailable == true)).ToQueryString());
+        yield return new("Nullable_bool_not_equal_includes_nulls", "QRY-7", db => db.Books.Where(b => b.IsAvailable != false).ToQueryString());
+        yield return new("Negated_conjunction_uses_De_Morgan_with_null_checks", "QRY-7", db => db.Authors.Where(a => !(a.Country == "PL" && a.Rating > 3)).ToQueryString());
+        yield return new("Converted_bool_as_predicate_compares_with_converted_true", "VAL-5", db => db.Authors.Where(a => a.IsVip).ToQueryString());
+        yield return new("Negated_converted_bool_in_disjunction", "VAL-5", db => db.Authors.Where(a => !a.IsVip || a.IsActive).ToQueryString());
+        yield return new("Converted_bool_in_projection", "VAL-5", db => db.Authors.Select(a => new { a.Id, a.IsVip, Both = a.IsVip && a.IsActive }).ToQueryString());
+        yield return new("Contains_on_array_binds_through_span_and_pads_parameters", "QRY-9", db => db.Authors.Where(a => ids.Contains(a.Id)).ToQueryString());
+        yield return new("Negated_Contains_on_list", "QRY-9", db => db.Authors.Where(a => !list.Contains(a.Id)).ToQueryString());
+        yield return new("Contains_on_literal_array_uses_constants", "QRY-9", db => db.Authors.Where(a => new[] { "PL", "DE" }.Contains(a.Country)).ToQueryString());
+        yield return new("Count_after_Skip_and_Take_uses_a_subquery", "QRY-2", db => db.Authors.OrderBy(a => a.Id).Skip(1).Take(2).Sql(q => q.Count()));
+        yield return new("Complex_type_compared_to_null_checks_all_columns", "VAL-1", db => db.Authors.Where(a => a.Contact == null).ToQueryString());
+        yield return new("String_matching_escapes_parameters_and_literals", "QRY-4", db => db.Authors.Where(a => a.Name.Contains(name) && a.Name.StartsWith("ab") && a.Country!.EndsWith(a.Name)).ToQueryString());
+        yield return new("String_functions_and_concatenation", "QRY-4", db => db.Authors.Select(a => new { U = a.Name.ToUpper(), L = a.Name.Length, S = a.Name.Substring(1, 2), I = a.Name.IndexOf("x"), R = a.Name.Replace("a", "b"), T = a.Name.Trim(), E = string.IsNullOrEmpty(a.Country), C = a.Name + "-" + a.Country + a.Id }).ToQueryString());
+        yield return new("Math_functions", "QRY-4", db => db.Books.Select(b => new { A = Math.Abs(b.Price), R = Math.Round(b.Price, 1), F = Math.Floor(b.Price), M = Math.Max(b.Price, 10m) }).ToQueryString());
+        yield return new("DateTime_members_and_AddDays", "QRY-4", db => db.Books.Where(b => b.PublishedAt.Year == 2020 && b.PublishedAt.AddDays(3) > cutoff).Select(b => b.PublishedAt.Month).ToQueryString());
+        yield return new("DateOnly_TimeOnly_and_DateTimeOffset_members", "QRY-4", db => db.Events.Where(e => e.Day.Year == 2020 && e.At.Hour > 3 && e.Starts.Day == 2).ToQueryString());
+        yield return new("Like_function", "QRY-4", db => db.Authors.Where(a => MicroFunctions.Like(a.Name, "%x%")).ToQueryString());
+        yield return new("Equality_with_a_nullable_parameter", "QRY-7", db => db.Authors.Where(a => a.Country == nullName).ToQueryString());
+        yield return new("Coalesce_and_conditional", "QRY-2", db => db.Authors.Select(a => new { N = a.Country ?? "none", C = a.Rating > 3 ? "good" : "bad" }).ToQueryString());
+        yield return new("HasFlag", "QRY-2", db => db.Books.Where(b => b.Genre.HasFlag(Genre.Science)).ToQueryString());
+        yield return new("First_with_predicate", "QRY-2", db => db.Authors.OrderBy(a => a.Name).Sql(q => q.First(a => a.Id > 1)));
+        yield return new("SingleOrDefault_takes_two_rows", "QRY-2", db => db.Authors.Sql(q => q.SingleOrDefault(a => a.Id == 1)));
+        yield return new("Last_reverses_the_ordering", "QRY-2", db => db.Authors.OrderBy(a => a.Name).Sql(q => q.Last()));
+        yield return new("Any_becomes_EXISTS", "QRY-2", db => db.Authors.Sql(q => q.Any(a => a.IsActive)));
+        yield return new("All_becomes_NOT_EXISTS_of_the_negated_predicate", "QRY-7", db => db.Authors.Sql(q => q.All(a => a.Rating > 2)));
+        yield return new("Sum_of_empty_is_zero", "QRY-2", db => db.Books.Sql(q => q.Sum(b => b.Price)));
+        yield return new("Average_of_int_uses_floating_point", "QRY-2", db => db.Books.Sql(q => q.Average(b => b.Pages)));
+        yield return new("Max", "QRY-2", db => db.Books.Sql(q => q.Max(b => b.Price)));
+        yield return new("Distinct", "QRY-2", db => db.Authors.Select(a => a.Country).Distinct().ToQueryString());
+        yield return new("Reference_navigation_in_where_is_an_inner_join", "REL-2", db => db.Books.Where(b => b.Author!.Name == "x").ToQueryString());
+        yield return new("Collection_navigation_count_is_a_filtered_subquery", "REL-2", db => db.Authors.Where(a => a.Books.Count > 2).ToQueryString());
+        yield return new("Collection_navigation_any_is_EXISTS", "REL-2", db => db.Authors.Where(a => a.Books.Any(b => b.Price > 10)).ToQueryString());
+        yield return new("Include_collection_orders_by_keys", "REL-3", db => db.Authors.Include(a => a.Books).ToQueryString());
+        yield return new("ThenInclude_joins_each_level", "REL-3", db => db.Authors.Include(a => a.Books).ThenInclude(b => b.Reviews).ToQueryString());
+        yield return new("AsSplitQuery_loads_each_collection_separately", "REL-5a", db => db.Authors.Include(a => a.Books).AsSplitQuery().ToQueryString());
+        yield return new("Filtered_include_on_a_paged_root", "REL-6", db => db.Authors.OrderBy(a => a.Name).Take(5).Include(a => a.Books.Where(b => b.Price > 5).OrderBy(b => b.Title)).ToQueryString());
+        yield return new("Include_reference", "REL-3", db => db.Books.Include(b => b.Author).ToQueryString());
+        yield return new("Many_to_many_include_through_the_join_entity", "REL-7", db => db.Books.Include(b => b.Tags).ThenInclude(t => t.Tag).ToQueryString());
+        yield return new("Join", "QRY-2", db => db.Books.Join(db.Authors, b => b.AuthorId, a => a.Id, (b, a) => new { b.Title, a.Name }).ToQueryString());
+        yield return new("LeftJoin_with_a_filtered_inner_side", "QRY-2", db => db.Authors.LeftJoin(db.Books, a => a.Id, b => b.AuthorId, (a, b) => new { a.Name, Title = b == null ? null : b.Title }).ToQueryString());
+        yield return new("GroupJoin_SelectMany_DefaultIfEmpty_is_a_left_join", "QRY-2", db => (from a in db.Authors join b in db.Books on a.Id equals b.AuthorId into bs from b in bs.DefaultIfEmpty() select new { a.Name, b!.Title }).ToQueryString());
+        yield return new("GroupBy_with_aggregates_and_conditional_count", "QRY-2", db => db.Books.GroupBy(b => b.AuthorId).Select(g => new { g.Key, Count = g.Count(), Max = g.Max(b => b.Price), Cheap = g.Count(b => b.Price < 10) }).ToQueryString());
+        yield return new("GroupBy_composite_key_with_having", "QRY-2", db => db.Books.GroupBy(b => new { b.AuthorId, b.Genre }).Where(g => g.Count() > 1).Select(g => new { g.Key.AuthorId, g.Key.Genre, S = g.Sum(b => b.Price) }).ToQueryString());
+        yield return new("Union", "QRY-3", db => db.Authors.Select(a => a.Name).Union(db.Tags.Select(t => t.Label)).ToQueryString());
+        yield return new("Concat_of_entities", "QRY-3", db => db.Authors.Where(a => a.Id < 3).Concat(db.Authors.Where(a => a.Id > 10)).ToQueryString());
+        yield return new("Collection_projection", "QRY-3", db => db.Authors.Select(a => new { a.Name, Titles = a.Books.Where(b => b.Price > 1).Select(b => b.Title).ToList() }).ToQueryString());
+        yield return new("Member_init_DTO_with_navigation", "QRY-2", db => db.Books.Select(b => new BookDto { Id = b.Id, Title = b.Title, AuthorName = b.Author!.Name }).ToQueryString());
+        yield return new("Record_constructor_projection", "QRY-2", db => db.Authors.Select(a => new AuthorDto(a.Id, a.Name)).ToQueryString());
+        yield return new("IgnoreQueryFilters_by_name", "FLT-4", db => db.Books.IgnoreQueryFilters(["SoftDelete"]).ToQueryString());
+        yield return new("SelectMany_over_navigation", "QRY-2", db => db.Authors.SelectMany(a => a.Books).ToQueryString());
+        yield return new("SelectMany_with_filtered_navigation_and_result_selector", "QRY-2", db => db.Authors.SelectMany(a => a.Books.Where(b => b.Price > 3), (a, b) => new { a.Name, b.Title }).ToQueryString());
+        yield return new("Cast_to_double", "QRY-2", db => db.Books.Select(b => (double)b.Price).ToQueryString());
+        yield return new("Guid_comparison", "QRY-4", db => db.Events.Where(e => e.Id == Guid.Empty).ToQueryString());
+        yield return new("OrderBy_ThenByDescending_Skip_Take", "QRY-2", db => db.Books.OrderBy(b => b.AuthorId).ThenByDescending(b => b.Price).Skip(2).Take(3).ToQueryString());
+        yield return new("Nullable_HasValue_and_Value", "QRY-7", db => db.Books.Where(b => b.Pages.HasValue && b.Pages.Value > 3).ToQueryString());
+        yield return new("GetValueOrDefault_is_COALESCE", "QRY-2", db => db.Books.Where(b => b.Pages.GetValueOrDefault() > 3).ToQueryString());
+        yield return new("Nullable_comparison_in_projection_is_never_null", "QRY-7", db => db.Books.Select(b => new { b.Id, Cheap = b.Pages > 3 }).ToQueryString());
+        yield return new("Min_of_nullable", "QRY-2", db => db.Books.Sql(q => q.Min(b => b.Pages)));
+        yield return new("ElementAt", "QRY-2", db => db.Books.OrderBy(b => b.Id).Sql(q => q.ElementAt(3)));
+        yield return new("Enum_comparison_uses_the_stored_value", "VAL-5", db => db.Books.Where(b => b.Genre == Genre.Fiction).ToQueryString());
+        yield return new("Complex_type_member_and_projection", "VAL-1", db => db.Authors.Where(a => a.Contact.Email == "x").Select(a => a.Contact).ToQueryString());
+        yield return new("ToString_is_a_cast", "QRY-4", db => db.Books.Select(b => b.Id.ToString()).ToQueryString());
+        yield return new("Navigation_chain_in_projection_to_a_filtered_entity", "REL-2", db => db.Reviews.Select(r => new { r.Stars, r.Book!.Title, r.Book.Author!.Name }).ToQueryString());
+        yield return new("FirstOrDefault_over_navigation_in_projection", "REL-2", db => db.Authors.Select(a => new { a.Name, Latest = a.Books.OrderByDescending(b => b.PublishedAt).Select(b => b.Title).FirstOrDefault() }).ToQueryString());
+        yield return new("Contains_over_a_subquery", "QRY-2", db => db.Authors.Where(a => db.Books.Select(b => b.AuthorId).Contains(a.Id)).ToQueryString());
+        yield return new("TagWith", "QRY-12", db => db.Authors.TagWith("hello").ToQueryString());
+        yield return new("RightJoin", "QRY-2", db => db.Books.RightJoin(db.Authors, b => b.AuthorId, a => a.Id, (b, a) => new { a.Name, b!.Title }).ToQueryString());
+        yield return new("Except", "QRY-3", db => db.Authors.Select(a => a.Id).Except(db.Books.Select(b => b.AuthorId)).ToQueryString());
+        yield return new("Reverse", "QRY-2", db => db.Authors.OrderBy(a => a.Id).Reverse().ToQueryString());
+        var newPrice = 9.5m;
+        yield return new("LeftJoin_projecting_a_nullable_key", "QRY-2", db => db.Authors.LeftJoin(db.Books, a => a.Id, b => b.AuthorId, (a, b) => new { a.Name, BookId = b == null ? (int?)null : b.Id }).ToQueryString());
+        yield return new("ExecuteDelete_applies_filters", "WRT-5", db => db.Books.Where(b => b.Price < 5).DeleteSql());
+        yield return new("ExecuteDelete_with_navigation", "WRT-5", db => db.Books.Where(b => b.Author!.Name == "x").DeleteSql());
+        yield return new("ExecuteDelete_with_Take_uses_a_key_subquery", "WRT-5", db => db.Books.OrderBy(b => b.Id).Take(3).DeleteSql());
+        yield return new("ExecuteDelete_with_Take_on_a_composite_key", "WRT-5", db => db.BookTags.OrderBy(b => b.TagId).Take(3).DeleteSql());
+        yield return new("ExecuteUpdate_with_value_and_expression", "WRT-5", db => db.Books.Where(b => b.Pages > 3).UpdateSql(s => s.SetProperty(b => b.Price, newPrice).SetProperty(b => b.Title, b => b.Title + "!")));
+        yield return new("ExecuteUpdate_with_navigation", "WRT-5", db => db.Books.Where(b => b.Author!.IsActive).UpdateSql(s => s.SetProperty(b => b.Title, b => b.Author!.Name)));
+        yield return new("ExecuteUpdate_complex_member_and_converted_value", "WRT-5", db => db.Authors.UpdateSql(s => s.SetProperty(a => a.Contact.Email, (string?)null).SetProperty(a => a.IsVip, true)));
+        yield return new("ExecuteUpdate_with_Take", "WRT-5", db => db.Authors.OrderBy(a => a.Name).Take(2).UpdateSql(s => s.SetProperty(a => a.Rating, a => a.Rating + 1)));
+        string?[] withNull = ["PL", null];
+        var none = new List<int>();
+        var since = new DateTimeOffset(2024, 1, 1, 2, 0, 0, TimeSpan.FromHours(2));
+        yield return new("Double_negated_inequality", "QRY-7", db => db.Authors.Where(a => !(a.Country != a.Name)).ToQueryString());
+        yield return new("Converted_bool_negated_and_in_conditional_projection", "VAL-5", db => db.Authors.Select(a => new { NotVip = !a.IsVip, Label = a.IsVip ? "vip" : "regular" }).ToQueryString());
+        yield return new("Contains_with_null_in_the_list_matches_null_rows", "QRY-7", db => db.Authors.Where(a => withNull.Contains(a.Country)).ToQueryString());
+        yield return new("Negated_Contains_with_null_in_the_list", "QRY-7", db => db.Authors.Where(a => !withNull.Contains(a.Country)).ToQueryString());
+        yield return new("Contains_on_an_empty_list", "QRY-9", db => db.Authors.Where(a => none.Contains(a.Id)).ToQueryString());
+        yield return new("DateTimeOffset_parameter", "QRY-4", db => db.Reviews.Where(r => r.CreatedAt >= since).Select(r => r.Id).ToQueryString());
+        yield return new("Complex_type_not_null", "VAL-1", db => db.Authors.Where(a => a.Contact != null).Select(a => a.Id).ToQueryString());
+        yield return new("Count_with_predicate_over_navigation", "REL-2", db => db.Authors.Select(a => a.Books.Count(b => b.Price > 10)).ToQueryString());
+        yield return new("Split_query_with_ThenInclude", "REL-5a", db => db.Authors.Include(a => a.Books).ThenInclude(b => b.Reviews).AsSplitQuery().ToQueryString());
+        yield return new("FindAsync_shape_applies_filters", "QRY-6", db => db.Books.Where(b => b.Id == 3).Sql(q => q.FirstOrDefault()));
+        yield return new("IsNullOrWhiteSpace", "QRY-4", db => db.Authors.Where(a => string.IsNullOrWhiteSpace(a.Country)).ToQueryString());
+    }
+}
+
+/// <summary>A query whose SQL a test pins: its name (the test name), PRD requirement and how to render its SQL.</summary>
+public sealed record SqlScenario(string Name, string Requirement, Func<LibraryContext, string> Render);
