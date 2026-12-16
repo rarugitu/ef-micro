@@ -8,3 +8,6 @@ TestResults/
 BenchmarkDotNet.Artifacts/
 *.nupkg
 artifacts/
+
+# Claude Code agent worktrees
+.claude/worktrees/
