@@ -2,22 +2,22 @@
 
 This page holds the measured results for the performance and footprint targets in [PRD §9](PRD.md#9-non-functional-requirements). The commands to reproduce them are in [benchmarks/README.md](../benchmarks/README.md).
 
-> **Status: preliminary.** These numbers come from a local quick run (BenchmarkDotNet `ShortRun`) in an arm64 development sandbox, plus a default-job re-run of three scenarios. They were measured at commit `0f8fa1c`, before EF Micro had Include, working DTO projections or precompiled queries. Don't publish them as the 1.0 numbers. PRD §13 asks for reproducible runs on CI hardware.
+> **Status: preliminary.** The query and cold-start numbers come from a performance pass: the same benchmarks ran back to back on the same machine and the same day, first at commit `40429f9` (**before**) and then on branch `perf-pass` (**after**). They are local quick runs (BenchmarkDotNet `ShortRun`) in an arm64 development sandbox, plus a default-job re-run of the warm-query scenarios after the pass. The insert and context-creation numbers are older (commit `0f8fa1c`) and were not re-run. Don't publish any of them as the 1.0 numbers: PRD §13 asks for reproducible runs on CI hardware.
 
 ## Environment
 
 | | |
 |---|---|
 | Machine | Linux arm64 VM (Apple silicon host), 10 vCPUs, 7.9 GB RAM, Docker 29.10.2 |
-| Database | PostgreSQL 15.20 (`postgres:15`) in Docker, started once per run by Testcontainers and reached through a published port on 127.0.0.1 |
+| Database | PostgreSQL 15 (`postgres:15`) in Docker, started once per run by Testcontainers and reached through a published port on 127.0.0.1 |
 | Runtime | .NET 10.0.16 (Arm64 RyuJIT), SDK 11.0.101, `Release`, JIT (not ReadyToRun), runtime default GC settings |
 | Tools | BenchmarkDotNet 0.15.8 |
-| Libraries | EF Micro `0f8fa1c` (with its source generator), Dapper 2.1.100, EF Core 10.0.16 + Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0, Npgsql 11.0.0 (all libraries) |
+| Libraries | EF Micro `40429f9` (before) and `perf-pass` (after), with its source generator; Dapper 2.1.100, EF Core 10.0.16 + Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0, Npgsql 11.0.0 (all libraries) |
 
 ## Method
 
 - **Data:** 10,000 `Products` (7 columns), 2,000 `Blogs`, 10,000 `Posts` (5 per blog), and an empty `InsertedProducts` table for writes. The data is seeded once per run, and the whole database fits in PostgreSQL's buffer cache.
-- **Verification:** before measuring, the host runs every scenario once per library and compares each result with Dapper's (`--verify-only` runs only this step). All libraries return identical data, apart from the EF Micro gaps listed below.
+- **Verification:** before measuring, the host runs every scenario once per library and compares each result with Dapper's (`--verify-only` runs only this step). All libraries return identical data, before and after the pass (linq2db's bulk insert doesn't read ids back).
 - **Same SQL shape:**
   - Dapper runs hand-written SQL that matches what the ORMs generate (checked with `ToQueryString()` and linq2db's `LastQuery`).
   - Every operation is one unit of work that rents a pooled connection and returns it.
@@ -30,84 +30,123 @@ This page holds the measured results for the performance and footprint targets i
   - The default job uses BenchmarkDotNet's automatic iteration count (at least 15 iterations).
   - Every benchmark method runs in its own process.
 - **Cold start:** a separate harness starts 15 fresh processes per library, interleaved, after one untimed round, and reports medians. BenchmarkDotNet can't measure a cold process.
+- **Before/after:** the before and after runs used the same commands (`--quick --filter '*ListBenchmarks*' '*CountBenchmarks*' '*IncludeBenchmarks*' '*ProjectionBenchmarks*' '*SingleByKeyBenchmarks*' '*QueryStringBenchmarks*'`, then the cold-start harness with `--runs 15`), one after the other. The other libraries' code is identical in both runs, so their rows show the run-to-run noise.
 
 ## PRD targets vs. results
 
+Results are for the **after** state. Time verdicts use the default-job re-run; allocations differ by less than 1% between the quick and default jobs.
+
 | PRD §9 metric | Target | Result | Verdict |
 |---|---|---|---|
-| Precompiled query, warm: 1 row by key, 100-row list | Mean ≤ Dapper + 5%, allocations ≤ Dapper | EF Micro has no precompiled queries yet (design note in ARCHITECTURE.md §8). For reference, the dynamic path measures 1.07× / 2.28× alloc (by key) and 1.07× / 1.63× alloc (list) with the default job. | **NOT-YET-IMPLEMENTED** |
-| Dynamically composed query, warm plan cache: by key | ≤ EF Core 10 `NoTracking`, time and allocations | Default job: 115.2 µs / 7.58 KB vs EF Core 123.0 µs / 9.68 KB | **PASS** |
-| Dynamic query: 100-row list | same | Default job: time ties (291.6 ± 2.0 µs vs 292.3 ± 1.6 µs), but allocations are 9% over EF Core (56.59 KB vs 51.75 KB). | **FAIL** (allocations) |
-| Dynamic query: Count with filter | same | Default job: 636.8 ± 4.7 µs vs 631.2 ± 12.5 µs, a tie within the error. Allocations are 7.92 KB vs 8.59 KB. | **PASS** (allocations); time is a tie |
-| Dynamic query: DTO projection | same | EF Micro throws `InvalidOperationException` ("rewriting a node of type NewExpression must return a non-null value…") for `Select(p => new ProductDto { … })`. An anonymous-type `Select` throws `NotImplementedException` (QRY-2). | **NOT-YET-IMPLEMENTED** |
-| Dynamic query: Include collection | same | `NotImplementedException: Include/ThenInclude not implemented yet (REL-3)` | **NOT-YET-IMPLEMENTED** |
-| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | 3.45× (in-process 137.5 ms vs 474.2 ms); 3.24× by process wall time | **FAIL** |
-| `InsertAsync` (1 row) | ≤ Dapper + 10% | 1.01× (117.2 µs vs 116.2 µs), 1.14× alloc | **PASS** |
-| `InsertRangeAsync` (1,000 rows) | ≤ EF Core 10 `AddRange` + `SaveChanges` | 15.0 ms / 2.4 MB vs EF Core 20.8 ms / 9.5 MB (0.72×) | **PASS** |
-| Context instance creation | No model work; allocation-light | 24.0 ns, 192 B (EF Core: 570.5 ns, 1,056 B) | **PASS** |
-| Package size (core + one provider) | < 1 MB of IL | 373.0 KiB (`Rarugitu.EfMicro.dll` 353.5 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 19.5 KiB) | **PASS** |
-| NativeAOT (§9 AOT, §13) | Reference app publishes with zero warnings | AOT sample: 0 warnings, 13.3 MiB native binary (linux-arm64), every implemented section passes against PostgreSQL | **PASS** (for implemented features) |
+| Precompiled query, warm: 1 row by key, 100-row list | Mean ≤ Dapper + 5%, allocations ≤ Dapper | EF Micro has no precompiled queries yet (design note in ARCHITECTURE.md §8). For reference, the dynamic path now measures 1.05× time / 1.27× allocations (by key) and 1.04× / 0.76× (list) with the default job. | **NOT-YET-IMPLEMENTED** |
+| Dynamically composed query, warm plan cache: by key | ≤ EF Core 10 `NoTracking`, time and allocations | Default job: 113.7 µs / 4.21 KB vs EF Core 123.0 µs / 9.68 KB | **PASS** |
+| Dynamic query: 100-row list | same | Default job: 278.5 µs / 26.38 KB vs EF Core 290.9 µs / 51.60 KB. Before the pass, allocations failed (64.50 KB). | **PASS** |
+| Dynamic query: Count with filter | same | Default job: 625.9 µs / 4.36 KB vs EF Core 639.9 µs / 8.61 KB | **PASS** |
+| Dynamic query: DTO projection | same | Default job: 268.8 µs / 21.20 KB vs EF Core 280.6 µs / 47.71 KB | **PASS** |
+| Dynamic query: Include collection | same | Quick run: 223.0 µs / 105.31 KB vs EF Core 307.2 µs / 125.28 KB | **PASS** |
+| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | 3.97× (in-process 121.0 ms vs 479.8 ms); 3.68× by process wall time. Before the pass: 3.32× (144.1 ms vs 478.0 ms). | **FAIL** |
+| `InsertAsync` (1 row) | ≤ Dapper + 10% | 1.01× (117.2 µs vs 116.2 µs), 1.14× alloc (commit `0f8fa1c`, not re-run) | **PASS** |
+| `InsertRangeAsync` (1,000 rows) | ≤ EF Core 10 `AddRange` + `SaveChanges` | 15.0 ms / 2.4 MB vs EF Core 20.8 ms / 9.5 MB, 0.72× (commit `0f8fa1c`, not re-run) | **PASS** |
+| Context instance creation | No model work; allocation-light | 24.0 ns, 192 B (EF Core: 570.5 ns, 1,056 B) (commit `0f8fa1c`, not re-run) | **PASS** |
+| Package size (core + one provider) | < 1 MB of IL | 546.5 KiB (`Rarugitu.EfMicro.dll` 507.0 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 39.5 KiB); before the pass 514.5 KiB | **PASS** |
+| NativeAOT (§9 AOT, §13) | Reference app publishes with zero warnings | AOT sample: 0 warnings, 14.0 MiB native binary (linux-arm64), every section passes against PostgreSQL | **PASS** |
 
-## Results per scenario (quick run, `ShortRun`)
+## Performance pass: before and after
 
-Times are BenchmarkDotNet means. With 3 iterations, differences under about 5% are within noise; see [Caveats](#caveats). All four libraries used the same container in one run.
+What changed (branch `perf-pass`, one commit per step):
 
-### Query: single row by key
+1. **Typed materialization** (`Materialize entities with typed column setters`). Entities are set through typed column setters built on the generated accessors (`GetInt32`, `GetString`, `GetFieldValue<T>`, enums through their underlying type), with no per-row `object?[]` and no boxing. Only nullable columns call `IsDBNull`. Projections read scalars with typed getters. A query whose root is a single entity without includes skips the identity map. Value converters, complex types, constructor binding, identity resolution and Include keep the previous path; when a typed read fails (for example a NULL in a non-nullable column), the row is re-read with the previous code, so errors are unchanged.
+2. **Per-query overhead** (`Skip parameter extraction for warm query shapes`). A shape cache in front of the plan cache recognizes a query expression without rebuilding or hashing the parameterized tree, and evaluates the captured values with the extractor's own rules. Parameter values live in an array with shared names instead of a dictionary per execution. `Queryable` operator methods are looked up once per element type, single-result queries without collections run in one async state machine instead of an iterator inside another, and prefixed parameter names are built once per statement.
+3. **Cold start** (`Create generated accessors on first use`). Generated registrations carry only member metadata and a factory for the typed accessors, and constructor factories are named methods instead of lambdas. Start-up no longer JIT-compiles and instantiates the accessors and closure classes of every entity type.
 
-`FirstOrDefaultAsync(p => p.Id == id)`, with `id` cycling through 1..10,000.
+### Warm queries (quick run, `ShortRun`)
 
-| Library | Mean | Ratio | Allocated | Alloc ratio |
+Mean (ratio to Dapper) and allocated bytes per operation (ratio to Dapper). With 3 iterations, time differences under about 5% are noise: compare the Dapper, EF Core and linq2db rows, whose code did not change.
+
+| Scenario | Library | Before | After |
+|---|---|---:|---:|
+| Single row by key | Dapper | 110.5 µs, 3.33 KB | 109.2 µs, 3.33 KB |
+| | **EF Micro** | 115.8 µs (1.05), 8.34 KB (2.51) | **112.4 µs (1.03), 4.21 KB (1.27)** |
+| | EF Core 10 | 125.9 µs (1.14), 9.68 KB (2.91) | 123.9 µs (1.13), 9.68 KB (2.91) |
+| | linq2db 6 | 123.8 µs (1.12), 19.11 KB (5.74) | 124.5 µs (1.14), 19.58 KB (5.88) |
+| 100-row list | Dapper | 268.2 µs, 34.73 KB | 269.6 µs, 34.73 KB |
+| | **EF Micro** | 310.9 µs (1.16), 64.50 KB (1.86) | **279.2 µs (1.04), 26.23 KB (0.76)** |
+| | EF Core 10 | 289.4 µs (1.08), 51.60 KB (1.49) | 310.5 µs (1.15), 51.71 KB (1.49) |
+| | linq2db 6 | 308.5 µs (1.15), 68.49 KB (1.97) | 311.5 µs (1.16), 68.61 KB (1.98) |
+| Projection to DTO (100 rows) | Dapper | 249.9 µs, 20.44 KB | 252.5 µs, 20.44 KB |
+| | **EF Micro** | 275.7 µs (1.10), 34.04 KB (1.67) | **271.6 µs (1.08), 21.55 KB (1.05)** |
+| | EF Core 10 | 326.1 µs (1.30), 47.53 KB (2.33) | 279.9 µs (1.11), 47.60 KB (2.33) |
+| | linq2db 6 | 305.1 µs (1.22), 59.10 KB (2.89) | 311.0 µs (1.23), 59.21 KB (2.90) |
+| Include collection (20 × 5) | Dapper | 199.2 µs, 91.63 KB | 196.0 µs, 91.63 KB |
+| | **EF Micro** | 262.5 µs (1.32), 121.91 KB (1.33) | **223.0 µs (1.14), 105.31 KB (1.15)** |
+| | EF Core 10 | 330.7 µs (1.66), 125.40 KB (1.37) | 307.2 µs (1.57), 125.28 KB (1.37) |
+| | linq2db 6 | 391.0 µs (1.96), 86.12 KB (0.94) | 392.0 µs (2.00), 86.12 KB (0.94) |
+| Count with filter | Dapper | 611.1 µs, 2.85 KB | 636.6 µs, 2.85 KB |
+| | **EF Micro** | 621.8 µs (1.02), 8.23 KB (2.89) | **639.5 µs (1.00), 4.21 KB (1.48)** |
+| | EF Core 10 | 640.6 µs (1.05), 8.61 KB (3.02) | 643.4 µs (1.01), 8.61 KB (3.02) |
+| | linq2db 6 | 632.9 µs (1.04), 7.61 KB (2.67) | 635.2 µs (1.00), 7.61 KB (2.67) |
+| Plan-cache hit + `ToQueryString()`, no database | **EF Micro** | 4.03 µs, 8.69 KB | **3.89 µs, 4.62 KB** |
+
+Per row (list minus by-key, over 100 rows), EF Micro now allocates about 225 B, against about 575 B before; Dapper allocates about 320 B and EF Core about 430 B. Per query, EF Micro's allocations over Dapper in the by-key scenario went from 5.01 KB to 0.88 KB.
+
+### Default-job re-run (after)
+
+BenchmarkDotNet's default job, run right after the quick runs, for the warm-query scenarios with a dynamic-query verdict (`--filter '*SingleByKeyBenchmarks*' '*ListBenchmarks*' '*CountBenchmarks*' '*ProjectionBenchmarks*'`). Each cell is the mean (ratio to Dapper) and the allocated bytes; every standard error is under 0.3% of its mean.
+
+| Scenario | Dapper | **EF Micro** | EF Core 10 | linq2db 6 |
 |---|---:|---:|---:|---:|
-| Dapper | 106.7 µs | 1.00 | 3,408 B | 1.00 |
-| **EF Micro** | 113.3 µs | 1.06 | 7,920 B | 2.32 |
-| EF Core 10 | 121.4 µs | 1.14 | 10,032 B | 2.94 |
-| linq2db 6 | 121.0 µs | 1.13 | 19,568 B | 5.74 |
+| Single row by key | 108.3 µs, 3.33 KB | **113.7 µs (1.05), 4.21 KB** | 123.0 µs (1.14), 9.68 KB | 123.2 µs (1.14), 19.05 KB |
+| 100-row list | 268.4 µs, 34.73 KB | **278.5 µs (1.04), 26.38 KB** | 290.9 µs (1.08), 51.60 KB | 299.5 µs (1.12), 68.49 KB |
+| Projection to DTO | 252.7 µs, 20.44 KB | **268.8 µs (1.06), 21.20 KB** | 280.6 µs (1.11), 47.71 KB | 286.9 µs (1.14), 59.34 KB |
+| Count with filter | 613.7 µs, 2.85 KB | **625.9 µs (1.02), 4.36 KB** | 639.9 µs (1.04), 8.61 KB | 609.8 µs (0.99), 7.76 KB |
 
-### Query: 100-row list (filter + order)
+The quick run had EF Core's list at 310.5 µs; with the default job it is 290.9 µs, still above EF Micro's 278.5 µs.
 
-`Where(p => p.Category == category && p.Price >= minPrice).OrderBy(p => p.Id).Take(100)`
+### Cold start
 
-| Library | Mean | Ratio | Allocated | Alloc ratio |
-|---|---:|---:|---:|---:|
-| Dapper | 268.2 µs | 1.00 | 35,568 B | 1.00 |
-| **EF Micro** | 307.4 µs | 1.15 | 58,129 B | 1.63 |
-| EF Core 10 | 291.9 µs | 1.09 | 52,835 B | 1.49 |
-| linq2db 6 | 329.6 µs | 1.23 | 70,408 B | 1.98 |
+`benchmarks/Rarugitu.EfMicro.ColdStart`, 15 runs per probe, medians in ms [min–max]. The model has 100 entities, 7 scalar properties each, and 99 reference navigations. Each probe creates its options and context, then reads `Entity050` by key. Before and after ran back to back.
 
-### Query: projection to DTO (100 rows)
+| Probe | Process wall time, before | Process wall time, after | In-process, before | In-process, after | Phases after (median, ms) |
+|---|---:|---:|---:|---:|---|
+| Npgsql (floor) | 86.7 [85.6–89.8] | 87.1 [86.0–89.9] | 72.7 [71.2–75.5] | 72.7 [71.7–75.2] | query 72.7 |
+| Dapper | 105.3 [103.3–110.5] | 106.6 [104.3–110.5] | 92.1 [90.9–97.2] | 92.9 [91.1–96.8] | query 92.9 |
+| **EF Micro** | 157.4 [155.7–162.2] | **134.4 [132.0–138.1]** | 144.1 [142.6–149.0] | **121.0 [118.6–124.2]** | load 8.5 (before 32.4), options 0.8, context 1.8, model 19.6 (19.4), query 90.6 (89.6) |
+| EF Core 10 (no compiled model) | 492.4 [489.0–505.2] | 494.8 [490.0–511.9] | 478.0 [474.5–490.5] | 479.8 [475.0–495.9] | load 1.8, options 8.7, context 47.7, model 250.5, query 171.5 |
 
-The same filter, then `Select(p => new ProductDto { Id = p.Id, Name = p.Name, Price = p.Price })`.
+EF Core / EF Micro: **3.97×** in-process (before: 3.32×) and 3.68× by process wall time (before: 3.13×), against a target of ≥ 5×, so the verdict stays FAIL. Reaching 5× would mean an in-process total of about 96 ms: 23 ms above the Npgsql floor, about what Dapper adds (20 ms).
 
-| Library | Mean | Ratio | Allocated | Alloc ratio |
-|---|---:|---:|---:|---:|
-| Dapper | 249.1 µs | 1.00 | 20,928 B | 1.00 |
-| **EF Micro** | NA: `InvalidOperationException` in translation | | | |
-| EF Core 10 | 304.3 µs | 1.22 | 48,707 B | 2.33 |
-| linq2db 6 | 305.0 µs | 1.22 | 60,632 B | 2.90 |
+What the phases mean:
 
-### Query: Include collection (20 blogs × 5 posts)
+- `load` covers loading EF Micro and the model assembly and running its module initializers (the source generator's registrations). It went from 32.4 ms to 8.5 ms.
+- `model` forces `context.Model`.
+- `query` is the first query, including Npgsql's first connection.
 
-`Where(b => b.Id <= 20).OrderBy(b => b.Id).Include(b => b.Posts)`. Dapper runs EF Core's single-query SQL (one `LEFT JOIN`) with multi-mapping. linq2db's `LoadWith` runs a second query for the posts.
+Where the remaining time goes, measured with `System.Runtime.JitInfo` and the JIT's method list in an instrumented copy of the harness (not committed):
 
-| Library | Mean | Ratio | Allocated | Alloc ratio |
-|---|---:|---:|---:|---:|
-| Dapper | 196.5 µs | 1.00 | 93,830 B | 1.00 |
-| **EF Micro** | NA: `NotImplementedException` (REL-3) | | | |
-| EF Core 10 | 331.0 µs | 1.68 | 128,436 B | 1.37 |
-| linq2db 6 | 387.2 µs | 1.97 | 88,191 B | 0.94 |
+- **The first query is mostly JIT.** It JIT-compiles about 2,600 methods; the Npgsql floor process compiles about 1,900. EF Micro's own query pipeline (translation, SQL generation, plan compilation, execution) accounts for most of the difference, about 18 ms. A second query of a new shape on another entity type, with the code already compiled, takes 1.9 ms; repeating the first query takes 1.1 ms.
+- **The model build is half JIT, half first-use reflection.** About 370 methods are compiled (11 ms of JIT). Building the same model again in the same process takes 3.5 ms.
+- Precompiled queries (PRD §10) would skip translation and its JIT for precompiled call sites; ReadyToRun images of EF Micro would remove most of the rest. Neither was done in this pass: the first is not implemented, and the second would give EF Micro a packaging advantage the other libraries don't get in this benchmark.
 
-### Query: Count with filter
+## NativeAOT and footprint
 
-`CountAsync(p => p.IsActive && p.Price >= minPrice)` scans about 6,400 matching rows on the server, so the server dominates.
+Measured with `benchmarks/aot-size.sh` after the pass, which publishes `samples/Rarugitu.EfMicro.AotSample` for linux-arm64 without modifying it.
 
-| Library | Mean | Median | Ratio | Allocated | Alloc ratio |
-|---|---:|---:|---:|---:|---:|
-| Dapper | 672.7 µs | 660.9 µs | 1.00 | 2,920 B | 1.00 |
-| **EF Micro** | 1,018.1 µs | 704.6 µs | 1.52 | 8,104 B | 2.78 |
-| EF Core 10 | 680.3 µs | 681.6 µs | 1.01 | 8,816 B | 3.02 |
-| linq2db 6 | 637.6 µs | 637.2 µs | 0.95 | 7,792 B | 2.67 |
+| | |
+|---|---|
+| IL: `Rarugitu.EfMicro.dll` | 507.0 KiB (before the pass: 475.0 KiB) |
+| IL: `Rarugitu.EfMicro.PostgreSql.dll` | 39.5 KiB |
+| IL: core + PostgreSQL provider | **546.5 KiB** (target < 1 MB: PASS) |
+| IL: `Rarugitu.EfMicro.SqlServer.dll` | 43.0 KiB |
+| `Rarugitu.EfMicro.Generator.dll` (build time only) | 101.5 KiB |
+| NativeAOT binary (sample + EF Micro + Npgsql + runtime) | 14.0 MiB (14,369 KiB), 0 publish warnings |
+| AOT start-up, no database (model, expression-tree and SQL sections) | median 3.8 ms over 5 runs |
+| AOT sample against PostgreSQL (all sections, schema included) | passes, about 27 ms per run |
 
-EF Micro's mean comes from one outlier iteration out of three: its median is within 7% of Dapper's. This scenario is re-run with the default job below.
+The binary size has no PRD target. It includes Npgsql and the .NET runtime.
+
+## Older results (commit `0f8fa1c`, not re-run)
+
+The performance pass did not change the write path or context creation, so these were not measured again.
 
 ### Insert: 1 row
 
@@ -147,89 +186,13 @@ Create and dispose, with no database round trip and the models already built. Da
 | EF Core 10 | 570.5 ns | 15.67 | 1,056 B | 6.00 |
 | linq2db 6 | 15.9 ns | 0.44 | 264 B | 1.50 |
 
-### EF Micro plan-cache hit, no database
+## Hotspots in EF Micro after the pass
 
-`QueryStringBenchmarks.CachedQueryToString`: parameter extraction, a plan-cache hit and `ToQueryString()` for `Where(i => i.Id > id).OrderBy(i => i.Name).Take(10)`. It took **3.88 µs and 8,936 B**. That's an upper bound on EF Micro's per-query front-end cost, because it includes formatting the SQL string with parameter declarations.
+These come from allocation sampling (`GCAllocationTick` events), JIT method lists and reading the code. Treat the attributions as leads.
 
-### Default-job re-run
-
-BenchmarkDotNet's default job, run on the same day and in the same environment, for the three warm-query scenarios that have a dynamic-query verdict (`--filter '*SingleByKeyBenchmarks*' '*ListBenchmarks*' '*CountBenchmarks*'`). Each row shows the mean ± the 99.9% error half-width.
-
-| Scenario | Dapper | **EF Micro** | EF Core 10 | linq2db 6 |
-|---|---:|---:|---:|---:|
-| Single row by key: mean | 108.0 ± 1.0 µs | **115.2 ± 1.5 µs (1.07)** | 123.0 ± 0.8 µs (1.14) | 125.1 ± 1.2 µs (1.16) |
-| Single row by key: allocated | 3.33 KB | **7.58 KB (2.28)** | 9.68 KB (2.91) | 19.11 KB (5.74) |
-| 100-row list: mean | 271.4 ± 1.4 µs | **291.6 ± 2.0 µs (1.07)** | 292.3 ± 1.6 µs (1.08) | 300.7 ± 1.2 µs (1.11) |
-| 100-row list: allocated | 34.73 KB | **56.59 KB (1.63)** | 51.75 KB (1.49) | 68.49 KB (1.97) |
-| Count with filter: mean | 633.1 ± 9.3 µs | **636.8 ± 4.7 µs (1.01)** | 631.2 ± 12.5 µs (1.00) | 610.3 ± 4.8 µs (0.96) |
-| Count with filter: allocated | 2.85 KB | **7.92 KB (2.78)** | 8.59 KB (3.01) | 7.61 KB (2.67) |
-
-What changes from the quick run:
-
-- **100-row list:** EF Micro's time ties EF Core's. In the quick run it was 5% slower, which was noise. Allocations are still 9% above EF Core's (56.59 vs 51.75 KB), so the scenario still fails the "≤ EF Core NoTracking" target.
-- **Count:** the quick run's 1.52× was one outlier. With the default job, all three ORMs are within each other's error bars: EF Micro +0.9% vs EF Core, and EF Core's error is ±2%. Allocations pass.
-- **Single row by key:** EF Micro passes on both time and allocations, as in the quick run.
-
-## Cold start
-
-`benchmarks/Rarugitu.EfMicro.ColdStart`, 15 runs per probe, medians in ms [min–max]. The model has 100 entities, 7 scalar properties each, and 99 reference navigations. Each probe creates its options and context, then reads `Entity050` by key.
-
-| Probe | Process wall time | In-process total | Phases (median, ms) |
-|---|---:|---:|---|
-| Npgsql (floor) | 85.9 [84.7–87.2] | 71.7 [70.1–72.5] | query 71.7 |
-| Dapper | 104.6 [102.7–114.1] | 91.2 [89.2–100.3] | query 91.2 |
-| **EF Micro** | 150.8 [147.8–153.0] | 137.5 [134.5–139.6] | load 32.6, options 0.6, context 1.8, model 19.1, query 82.9 |
-| EF Core 10 (no compiled model) | 489.2 [483.6–494.5] | 474.2 [469.0–479.5] | load 1.9, options 8.7, context 47.2, model 247.1, query 169.2 |
-
-EF Core / EF Micro: **3.45×** in-process and 3.24× by process wall time, against a target of ≥ 5×. Both ORMs pay Npgsql's own first-use cost, measured as the floor at 71.7 ms. Without the floor, EF Micro adds 65.8 ms and EF Core adds 402.5 ms (6.1×). The PRD target is stated on the totals, so it is reported as FAIL.
-
-What the phases mean:
-
-- `load` covers loading the model assembly and running its module initializers. For EF Micro, that is the source generator's registrations (see Hotspots).
-- `model` forces `context.Model`.
-- `query` is the first query, including Npgsql's first connection.
-
-## NativeAOT and footprint
-
-Measured with `benchmarks/aot-size.sh`, which publishes `samples/Rarugitu.EfMicro.AotSample` for linux-arm64 without modifying it.
-
-| | |
-|---|---|
-| IL: `Rarugitu.EfMicro.dll` | 353.5 KiB |
-| IL: `Rarugitu.EfMicro.PostgreSql.dll` | 19.5 KiB |
-| IL: core + PostgreSQL provider | **373.0 KiB** (target < 1 MB: PASS) |
-| IL: `Rarugitu.EfMicro.SqlServer.dll` | 31.0 KiB |
-| `Rarugitu.EfMicro.Generator.dll` (build time only) | 100.5 KiB |
-| NativeAOT binary (sample + EF Micro + Npgsql + runtime) | 13.3 MiB (13,586 KiB), 0 publish warnings |
-| AOT start-up, no database (model, expression-tree and SQL sections) | median 3.6 ms over 10 runs |
-| AOT sample against PostgreSQL (all implemented sections, schema included) | passes, about 21 ms per run |
-
-The binary size has no PRD target. It includes Npgsql and the .NET runtime. This run did not split out how much of it comes from EF Micro.
-
-## Hotspots in EF Micro
-
-These come from the measured deltas plus reading the code, not from a profiler trace. Treat the attributions as leads.
-
-- **Per row: about 180 B/row over Dapper.** In the list scenario, after subtracting the one-row query, EF Micro allocates about 507 B/row, Dapper about 325 B/row and EF Core about 432 B/row. `Query/Execution/EntityMaterializer.Materialize` contributes in four ways:
-  - It allocates an `object?[]` per row.
-  - It reads every column through `TypeMapping.ReadValue` → `ReadProviderValue` → `DbDataReader.GetValue`. That boxes each value-type column (int, decimal, bool, DateTime) and uses Npgsql's untyped read path.
-  - `TypePlan.Create` allocates `complexValues` (`new object?[0]` when the type has no complex properties) on every row.
-  - Per property per row, `TypePlan.Create` runs `IsBound(binding, property.Name)` with string compares and sets values through `PropertyAccessor.SetValue(object, object?)` (unboxing).
-
-  A typed shaper would remove these costs. It would use `GetFieldValue<T>` and the generated `GeneratedPropertyAccessor<TEntity, TProperty>` setters, and it would be compiled or generated once per plan, as ARCHITECTURE.md §6 step 4 describes. This is the main reason the list scenario fails the "≤ EF Core" allocation target.
-- **Per query: about 4.5 KB over Dapper** in the single-row-by-key scenario. Every execution does the following:
-  - `QueryPipeline.Prepare` allocates a parameter `Dictionary<string, object?>`.
-  - `ParameterExtractor.Extract` runs a `Nominator` (a `HashSet<Expression>`), rebuilds the parameterized expression tree, and reads captured values by reflection (`FieldInfo.GetValue` in `TryEvaluateFast`).
-  - `QueryPlanCache.GetOrAdd` hashes and compares the whole tree structurally (`ExpressionEqualityComparer`).
-  - `QueryExecutor.ExecuteSingleAsync` wraps `EnumerateAsync`, so `FirstOrDefaultAsync` goes through two async state machines and an `IAsyncEnumerator`.
-
-  Precompiled queries would remove the front-end work; that design is in ARCHITECTURE.md §8.
-- **Cold start: generated registrations cost more than the model build.** The `load` phase takes 32.6 ms, against 19.1 ms for `model`. It runs 101 generated `[ModuleInitializer] Register()` methods (`Rarugitu.EfMicro.Generated.EntityInfo_*`), which create about 900 `GeneratedPropertyAccessor<TEntity, TProperty>` generic instantiations and their delegates at assembly load. Possible fixes:
-  - Register lazily: one initializer that registers per-type factories, so each entity's work happens the first time the model needs it.
-  - Use fewer generic instantiations.
-  - Ship ReadyToRun images.
-
-  Even removing this phase entirely would only bring the in-process ratio to about 4.5×. The rest of the gap is in the first query: 82.9 ms against Npgsql's 71.7 ms for the whole floor process.
+- **Per query: about 0.9 KB over Dapper** in the single-row-by-key scenario (4.21 KB vs 3.33 KB). Building the LINQ expression tree at the call site is part of it, and EF Core and linq2db pay it too. The rest is EF Micro's per-execution state: the parameter values array, the shaper context, the connection lease and the boxed parameter value. Precompiled queries (ARCHITECTURE.md §8) would remove the expression tree and the shape lookup.
+- **Per row: about 225 B in the list scenario,** against about 320 B for Dapper and 430 B for EF Core. That is mostly the entity and its strings. Entities with value converters, optional complex types or a constructor that binds them still use the boxed path.
+- **Cold start: the JIT.** See [Cold start](#cold-start).
 - **Null semantics in SQL.** For `p.Category == category`, where both the column and the captured parameter are nullable, EF Micro renders `("Category" = @c OR ("Category" IS NULL AND @c IS NULL))`. EF Core 10 renders `"Category" = @category`, because it caches SQL per parameter-nullability combination. PostgreSQL plans the unprepared statement with the actual value, so this made no measurable difference here. It is a risk for prepared or cached plans (SQL Server), though, and was not measured.
 - **`InsertRangeAsync` vs a multi-row INSERT.** EF Micro is 1.87× Dapper's single multi-row statement, but it meets the PRD target (≤ EF Core). Sending multi-row `VALUES` batches with `RETURNING` would close most of the gap with Dapper, but needs care with ordering guarantees.
 
@@ -237,7 +200,8 @@ These come from the measured deltas plus reading the code, not from a profiler t
 
 - **Sandbox hardware.** An arm64 VM on a laptop-class host with 10 vCPUs shared with Docker. Absolute times are not representative of servers, and the x64 JIT may rank differently.
 - **Docker networking.** PostgreSQL is reached through Docker's published port on loopback, so a round trip costs about 100 µs and dominates the single-row scenarios. ORM overhead differences of a few µs are close to the noise there; allocation numbers are not affected.
-- **ShortRun noise.** With 3 iterations, one outlier moves the mean, as in EF Micro's Count. Verdicts that depend on a few percent of time use the default-job re-run. The others should be confirmed with the default job on dedicated hardware before they are published.
+- **ShortRun noise.** With 3 iterations, one outlier moves the mean: Dapper's Count moved by 4% and EF Core's list by 7% between the before and after runs with unchanged code. Verdicts that depend on time use the default-job re-run. The others should be confirmed with the default job on dedicated hardware before they are published.
+- **Shared sandbox.** Other workloads (including other PostgreSQL containers) ran on the same VM during the measurements. Before and after ran back to back to limit the effect, and the unchanged libraries' rows show how much it moved the numbers.
 - **Single provider.** Only PostgreSQL ran. SQL Server can't run on arm64, but the benchmark is structured for it (`BenchmarkProvider`).
 - **EF Core provider version.** `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 was built against Npgsql 10.x but ran here on Npgsql 11.0.0, because the repository pins Npgsql 11.0.0 centrally. It passed the verification step. No `VersionOverride` was needed.
 - **Fairness choices that favour the competitors:**
