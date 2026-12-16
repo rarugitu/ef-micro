@@ -237,6 +237,12 @@ internal sealed partial class QueryTranslator
             return source;
         }
 
+        if (source.Select.IsDistinct)
+        {
+            // DISTINCT applies to the projected values: a new projection must not change which rows are distinct.
+            source = Pushdown(source);
+        }
+
         source.Projection = TranslateProjection(Bind(selector, source.Projection));
         if (source.Projection is GroupingBinding && !source.IsGrouping)
         {
@@ -498,7 +504,10 @@ internal sealed partial class QueryTranslator
         var innerKeySelector = GetLambda(call, 3);
         var resultSelector = GetLambda(call, 4);
 
-        if (joinType == JoinType.Right && (outer.Select.Predicate is not null || !outer.CanAddJoins || outer.Select.Tables.Count > 1))
+        // A join applies to the outer query's result rows: after paging, DISTINCT, GROUP BY or a set operation those
+        // rows only exist as a derived table (Q-1). RIGHT JOIN keeps every inner row, so it also needs the outer
+        // query's filters and joins inside the derived table.
+        if (!outer.CanAddJoins || (joinType == JoinType.Right && (outer.Select.Predicate is not null || outer.Select.Tables.Count > 1)))
         {
             outer = Pushdown(outer);
         }
@@ -605,6 +614,12 @@ internal sealed partial class QueryTranslator
 
     private ShapedQuery TranslateSelectMany(ShapedQuery outer, MethodCallExpression call)
     {
+        if (!outer.CanAddJoins)
+        {
+            // The inner rows are joined to the outer query's result rows (Q-1), see TranslateJoin.
+            outer = Pushdown(outer);
+        }
+
         var collectionSelector = GetLambda(call, 1);
         var body = Bind(collectionSelector, outer.Projection);
         var defaultIfEmpty = false;

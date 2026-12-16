@@ -1,0 +1,74 @@
+namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Qshape;
+
+/// <summary>SQL text checks of the query-structure fixes on both providers (no database needed).</summary>
+public sealed partial class QshapeSqlTests
+{
+    private static IEnumerable<(QsDb Db, bool SqlServer)> Both() => [(QshapeSqlOnly.PostgreSql(), false), (QshapeSqlOnly.SqlServer(), true)];
+
+    /// <summary>Asserts that <paramref name="keyword"/> is inside the derived table, which comes before the join.</summary>
+    private static void AssertInsideDerivedTableBeforeJoin(string sql, string keyword, string join = "INNER JOIN")
+    {
+        var from = sql.IndexOf("FROM (", StringComparison.Ordinal);
+        var joinIndex = sql.IndexOf(join, StringComparison.Ordinal);
+        var keywordIndex = sql.IndexOf(keyword, StringComparison.Ordinal);
+        Assert.True(from >= 0 && keywordIndex > from && joinIndex > keywordIndex, sql);
+        Assert.True(sql.IndexOf(") AS ", keywordIndex, StringComparison.Ordinal) < joinIndex, sql);
+    }
+
+    [Fact]
+    public void Q1_Join_after_Take_joins_the_paged_derived_table()
+    {
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                var sql = db.QsCustomers.OrderBy(c => c.Id).Take(2)
+                    .Join(db.QsOrders, c => c.Id, o => o.CustomerId, (c, o) => new { c.Id, OrderId = o.Id })
+                    .ToQueryString();
+
+                AssertInsideDerivedTableBeforeJoin(sql, sqlServer ? "TOP(" : "LIMIT");
+            }
+        }
+    }
+
+    [Fact]
+    public void Q1_Join_after_Skip_Distinct_and_GroupBy_joins_a_derived_table()
+    {
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                AssertInsideDerivedTableBeforeJoin(
+                    db.QsCustomers.OrderBy(c => c.Id).Skip(1).Join(db.QsOrders, c => c.Id, o => o.CustomerId, (c, o) => o.Id).ToQueryString(),
+                    "OFFSET");
+                AssertInsideDerivedTableBeforeJoin(
+                    db.QsOrders.Select(o => o.CustomerId).Distinct().Join(db.QsOrders, id => id, o => o.CustomerId, (id, o) => id).ToQueryString(),
+                    "SELECT DISTINCT");
+                AssertInsideDerivedTableBeforeJoin(
+                    db.QsCustomers.GroupBy(c => c.Tier).Select(g => new { g.Key, C = g.Count() })
+                        .Join(db.QsCustomers, x => x.Key, c => c.Tier, (x, c) => new { x.Key, x.C, c.Name }).ToQueryString(),
+                    "GROUP BY");
+                AssertInsideDerivedTableBeforeJoin(
+                    db.QsCustomers.OrderBy(c => c.Id).Take(2).SelectMany(c => c.Orders.DefaultIfEmpty(), (c, o) => new { c.Id, Total = (decimal?)o!.Total }).ToQueryString(),
+                    sqlServer ? "TOP(" : "LIMIT",
+                    "LEFT JOIN");
+            }
+        }
+    }
+
+    [Fact]
+    public void Q1_Select_after_Distinct_keeps_the_distinct_columns()
+    {
+        foreach (var (db, _) in Both())
+        {
+            using (db)
+            {
+                var sql = db.QsOrders.Select(o => new { o.CustomerId, o.Id }).Distinct().Select(x => x.CustomerId).ToQueryString();
+
+                Assert.Contains("SELECT DISTINCT", sql, StringComparison.Ordinal);
+                Assert.Contains("\"Id\"", sql.Replace('[', '"').Replace(']', '"'), StringComparison.Ordinal);
+                Assert.Contains("FROM (", sql, StringComparison.Ordinal);
+            }
+        }
+    }
+}
