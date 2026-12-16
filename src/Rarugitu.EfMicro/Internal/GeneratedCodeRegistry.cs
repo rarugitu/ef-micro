@@ -162,6 +162,12 @@ public abstract class GeneratedPropertyAccessor : PropertyAccessor
 
     /// <summary>For collection navigations of a supported shape, creates and fills collections; otherwise <see langword="null"/>.</summary>
     public GeneratedCollectionFactory? Collection { get; }
+
+    /// <summary>
+    /// A typed column setter (no boxing) when the member can be set and <paramref name="mapping"/> reads its type with a
+    /// standard getter; otherwise <see langword="null"/>. Runs in the generic accessor, so the typed code exists under NativeAOT.
+    /// </summary>
+    internal abstract Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull);
 }
 
 /// <summary>A generated, typed accessor for a member of a class.</summary>
@@ -198,6 +204,11 @@ public sealed class GeneratedPropertyAccessor<TDeclaring, TProperty> : Generated
 
         Setter((TDeclaring)instance, (TProperty)value!);
     }
+
+    internal override Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull)
+        => Setter is not null && Query.Execution.TypedReader<TProperty>.CanRead(mapping)
+            ? new Query.Execution.TypedColumnSetter<TDeclaring, TProperty>(Setter, ordinal, checkNull && Query.Execution.TypedReader<TProperty>.CanBeNull)
+            : null;
 }
 
 /// <summary>Sets a member of a struct in place.</summary>
@@ -244,6 +255,11 @@ public sealed class GeneratedStructPropertyAccessor<TDeclaring, TProperty> : Gen
         ArgumentNullException.ThrowIfNull(instance);
         Setter(ref Unsafe.Unbox<TDeclaring>(instance), (TProperty)value!);
     }
+
+    internal override Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull)
+        => Setter is not null && Query.Execution.TypedReader<TProperty>.CanRead(mapping)
+            ? new Query.Execution.TypedStructColumnSetter<TDeclaring, TProperty>(Setter, ordinal, checkNull && Query.Execution.TypedReader<TProperty>.CanBeNull)
+            : null;
 }
 
 /// <summary>

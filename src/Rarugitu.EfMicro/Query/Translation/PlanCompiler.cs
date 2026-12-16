@@ -68,6 +68,14 @@ internal sealed class PlanCompiler
             ? ReadScalar(scalar, level, null, allowNull: true)
             : Build(root.Projection, level);
         var rootKeyOrdinals = hasCollections && !_split ? root.Identifier!.Select(e => statement.Ordinal(e)).ToArray() : [];
+        if (RootEntity(body) is { References.Count: 0, Collections.Count: 0, IsNullable: false } rootEntity && _nodes.Count == 0
+            && root.Select is { Tables: [TableExpression], GroupBy.Count: 0 } && !rootEntity.EntityType.IsView)
+        {
+            // Each row is a different row of the entity's own table, so its key is unique in the result: no identity
+            // map is needed (REL-4 still holds trivially).
+            rootEntity.ResolveIdentity = false;
+        }
+
         var shaper = CompileShaper(body);
 
         var provider = _context.Provider;
@@ -185,9 +193,28 @@ internal sealed class PlanCompiler
             return Expression.Call(ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)));
         }
 
-        if (type.IsValueType && Nullable.GetUnderlyingType(type) is null)
+        var nonNullable = type.IsValueType && Nullable.GetUnderlyingType(type) is null;
+        var description = sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
+        if (ShaperRuntime.TypedGetter(mapping, target) is { } getter)
         {
-            var description = sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
+            // reader.IsDBNull(n) ? default/throw : reader.GetX(n): no boxing, same values and errors as ShaperRuntime.Read.
+            var ordinalConstant = Expression.Constant(ordinal);
+            Expression read = Expression.Call(ReaderParameter, getter, ordinalConstant);
+            if (read.Type != target)
+            {
+                read = Expression.Convert(read, target);
+            }
+
+            return Expression.Condition(
+                Expression.Call(ReaderParameter, ShaperRuntime.IsDBNullMethod, ordinalConstant),
+                nonNullable
+                    ? Expression.Throw(Expression.Call(ShaperRuntime.NullResultMethod, Expression.Constant(description), Expression.Constant(target, typeof(Type))), type)
+                    : Expression.Default(type),
+                read.Type == type ? read : Expression.Convert(read, type));
+        }
+
+        if (nonNullable)
+        {
             return Expression.Convert(
                 Expression.Call(ShaperRuntime.ReadNotNullMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)), Expression.Constant(description)),
                 type);
@@ -404,11 +431,17 @@ internal sealed class PlanCompiler
         return statement;
     }
 
+    /// <summary>The entity a shaper consists of, when the shaper only shapes one entity.</summary>
+    private static EntityShaperInfo? RootEntity(Expression body)
+        => body is UnaryExpression { NodeType: ExpressionType.Convert, Operand: MethodCallExpression call } && call.Method == ShaperRuntime.EntityMethod
+           && call.Arguments[2] is ConstantExpression { Value: EntityShaperInfo info }
+            ? info
+            : null;
+
     private static Func<ShaperContext, DbDataReader, object?> CompileShaper(Expression body)
     {
         // Common shapes skip expression compilation entirely.
-        if (body is UnaryExpression { NodeType: ExpressionType.Convert, Operand: MethodCallExpression call } && call.Method == ShaperRuntime.EntityMethod
-            && call.Arguments[2] is ConstantExpression { Value: EntityShaperInfo info })
+        if (RootEntity(body) is { } info)
         {
             return (context, reader) => ShaperRuntime.Entity(context, reader, info);
         }

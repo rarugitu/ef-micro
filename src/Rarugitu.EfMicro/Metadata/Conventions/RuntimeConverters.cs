@@ -9,12 +9,7 @@ namespace Rarugitu.EfMicro.Metadata.Conventions;
 internal static class RuntimeConverters
 {
     /// <summary>Enum ↔ its underlying number (the default enum mapping, MAP-9).</summary>
-    public static ValueConverter EnumToUnderlying(Type enumType)
-        => new DelegateConverter(
-            enumType,
-            Enum.GetUnderlyingType(enumType),
-            v => Convert.ChangeType(v, Enum.GetUnderlyingType(enumType), CultureInfo.InvariantCulture),
-            v => Enum.ToObject(enumType, v!));
+    public static ValueConverter EnumToUnderlying(Type enumType) => new EnumToUnderlyingConverter(enumType);
 
     /// <summary>Converts between two <see cref="IConvertible"/> types, e.g. <c>ushort</c> → <c>int</c>.</summary>
     public static ValueConverter Casting(Type modelType, Type providerType)
@@ -32,7 +27,18 @@ internal static class RuntimeConverters
             v => v!.ToString(),
             v => Enum.Parse(enumType, (string)v!, ignoreCase: false));
 
-    private sealed class DelegateConverter(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
+    /// <summary>
+    /// The default enum conversion. Its own type, so typed shapers can recognize it and read the underlying number without
+    /// boxing (the value's bits are the enum's bits).
+    /// </summary>
+    internal sealed class EnumToUnderlyingConverter(Type enumType)
+        : DelegateConverter(
+            enumType,
+            Enum.GetUnderlyingType(enumType),
+            v => Convert.ChangeType(v, Enum.GetUnderlyingType(enumType), CultureInfo.InvariantCulture),
+            v => Enum.ToObject(enumType, v!));
+
+    internal class DelegateConverter(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
         : ValueConverter(model, provider)
     {
         public override Func<object?, object?> ConvertToProvider { get; } = to;

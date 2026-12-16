@@ -5,43 +5,225 @@ using Rarugitu.EfMicro.Storage;
 namespace Rarugitu.EfMicro.Query.Execution;
 
 /// <summary>
-/// Creates entity (or complex type) instances from a row: reads every column with its type mapping (applying
-/// converters), builds complex values bottom-up, calls the bound constructor and sets the remaining members through
-/// <see cref="PropertyAccessor"/>s (generated when available, MAP-5/MAP-6). Built once per plan with the ordinals of
-/// the columns in that plan's SQL, so materialization does no lookups per row.
+/// Creates entity (or complex type) instances from a row. Built once per plan with the ordinals of the columns in that
+/// plan's SQL, so materialization does no lookups per row.
+/// <para>
+/// The fast path reads each column with its typed getter and stores it through the generated setter
+/// (<see cref="ColumnSetter"/>): no per-row arrays and no boxing for types the standard mappings read, and NULL tests
+/// only for nullable columns. Constructor-bound members still go through an argument array (the generated factory takes
+/// one), and members without a generated accessor or with a converter go through the type mapping and the accessor.
+/// </para>
+/// <para>
+/// The checked path is the reference behavior: it reads every column through <see cref="TypeMapping.ReadValue"/>
+/// (NULL-tested, converted), then builds complex values bottom-up, calls the bound constructor and sets the remaining
+/// members (MAP-5/MAP-6). Optional complex values use it (all columns NULL means no value), and a row the fast path can't
+/// read (a NULL in a column whose property is not nullable) is re-read with it, so errors and NULL handling are unchanged.
+/// After such a row the fast path tests every nullable-typed column for NULL.
+/// </para>
 /// </summary>
 internal sealed class EntityMaterializer
 {
-    private readonly TypePlan _plan;
+    private readonly ITypeBase _type;
     private readonly IProperty[] _properties;
     private readonly int[] _ordinals;
     private readonly bool _isOptional;
+    private FastPlan? _fast;
+    private TypePlan? _checked;
 
     /// <summary>A materializer for <paramref name="type"/>; <paramref name="ordinals"/> are the reader ordinals of <paramref name="properties"/>.</summary>
     public EntityMaterializer(ITypeBase type, IReadOnlyList<IProperty> properties, int[] ordinals, bool isOptional = false)
     {
+        _type = type;
         _properties = properties.ToArray();
         _ordinals = ordinals;
         _isOptional = isOptional;
-        var indexes = new Dictionary<IProperty, int>(ReferenceEqualityComparer.Instance);
-        for (var i = 0; i < _properties.Length; i++)
+        if (!isOptional)
         {
-            indexes[_properties[i]] = i;
+            _fast = new FastPlan(type, OrdinalMap(), checkAllNulls: false);
         }
-
-        _plan = TypePlan.Create(type, indexes);
     }
 
     /// <summary>Materializes an instance from the current row (or <see langword="null"/> for an absent optional complex value).</summary>
     public object? Materialize(DbDataReader reader)
     {
+        if (_fast is { } fast)
+        {
+            try
+            {
+                return fast.Create(reader);
+            }
+            catch (Exception)
+            {
+                // A column the fast path read without a NULL test was NULL (or a setter failed): re-read the row with the
+                // checked path, which produces the reference result or error. Later rows test every nullable column.
+                if (!fast.ChecksAllNulls)
+                {
+                    _fast = new FastPlan(_type, OrdinalMap(), checkAllNulls: true);
+                }
+            }
+        }
+
+        return MaterializeChecked(reader);
+    }
+
+    private object? MaterializeChecked(DbDataReader reader)
+    {
+        var plan = _checked ??= TypePlan.Create(_type, IndexMap());
         var values = new object?[_properties.Length];
         for (var i = 0; i < values.Length; i++)
         {
             values[i] = _properties[i].TypeMapping.ReadValue(reader, _ordinals[i]);
         }
 
-        return _plan.Create(values, _isOptional);
+        return plan.Create(values, _isOptional);
+    }
+
+    private Dictionary<IProperty, int> IndexMap()
+    {
+        var indexes = new Dictionary<IProperty, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < _properties.Length; i++)
+        {
+            indexes[_properties[i]] = i;
+        }
+
+        return indexes;
+    }
+
+    private Dictionary<IProperty, int> OrdinalMap()
+    {
+        var ordinals = new Dictionary<IProperty, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < _properties.Length; i++)
+        {
+            ordinals[_properties[i]] = _ordinals[i];
+        }
+
+        return ordinals;
+    }
+
+    /// <summary>The non-nullable value check of the checked path.</summary>
+    internal static object? CheckNotNull(IProperty property, object? value)
+    {
+        if (value is null && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) is null)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the column '{property.ColumnName}' returned NULL for the non-nullable property '{property.DeclaringType.DisplayName}.{property.Name}' of type '{property.ClrType.Name}'. "
+                + "Make the property nullable or fix the data.");
+        }
+
+        return value;
+    }
+
+    /// <summary>The fast path for one type: constructor arguments, typed column setters and nested complex values.</summary>
+    private sealed class FastPlan
+    {
+        private readonly ConstructorBinding _binding;
+        private readonly Argument[] _arguments;
+        private readonly ColumnSetter[] _setters;
+        private readonly (PropertyAccessor Accessor, EntityMaterializer Materializer)[] _complex;
+
+        public FastPlan(ITypeBase type, Dictionary<IProperty, int> ordinals, bool checkAllNulls)
+        {
+            ChecksAllNulls = checkAllNulls;
+            _binding = type.ConstructorBinding;
+            var bound = new HashSet<string>(_binding.Parameters.Select(p => p.MemberName), StringComparer.Ordinal);
+            _arguments = new Argument[_binding.Parameters.Count];
+            for (var i = 0; i < _arguments.Length; i++)
+            {
+                var parameter = _binding.Parameters[i];
+                if (parameter.Property is { } property)
+                {
+                    _arguments[i] = new Argument(property, ordinals.TryGetValue(property, out var ordinal) ? ordinal : throw Missing(type, property.Name), null);
+                }
+                else
+                {
+                    var complex = parameter.ComplexProperty!;
+                    _arguments[i] = new Argument(null, -1, Nested(complex, ordinals, checkAllNulls) ?? throw Missing(type, parameter.MemberName));
+                }
+            }
+
+            var setters = new List<ColumnSetter>();
+            foreach (var property in type.Properties)
+            {
+                if (!bound.Contains(property.Name))
+                {
+                    var ordinal = ordinals.TryGetValue(property, out var o) ? o : throw Missing(type, property.Name);
+                    setters.Add(ColumnSetter.Create(property, ordinal, checkAllNulls || property.IsNullable));
+                }
+            }
+
+            _setters = setters.ToArray();
+            var complexSetters = new List<(PropertyAccessor, EntityMaterializer)>();
+            foreach (var complex in type.ComplexProperties)
+            {
+                if (!bound.Contains(complex.Name))
+                {
+                    complexSetters.Add((complex.Accessor, Nested(complex, ordinals, checkAllNulls) ?? throw Missing(type, complex.Name)));
+                }
+            }
+
+            _complex = complexSetters.ToArray();
+        }
+
+        public bool ChecksAllNulls { get; }
+
+        private static EntityMaterializer? Nested(IComplexProperty complex, Dictionary<IProperty, int> ordinals, bool checkAllNulls)
+        {
+            var properties = Translation.QueryTranslator.AllProperties(complex.ComplexType).ToList();
+            var columns = new int[properties.Count];
+            for (var i = 0; i < columns.Length; i++)
+            {
+                if (!ordinals.TryGetValue(properties[i], out columns[i]))
+                {
+                    return null;
+                }
+            }
+
+            var nested = new EntityMaterializer(complex.ComplexType, properties, columns, complex.IsNullable);
+            if (checkAllNulls && nested._fast is not null)
+            {
+                nested._fast = new FastPlan(complex.ComplexType, nested.OrdinalMap(), checkAllNulls: true);
+            }
+
+            return nested;
+        }
+
+        private static InvalidOperationException Missing(ITypeBase type, string name) => new($"EF Micro: '{name}' is not part of '{type.DisplayName}'.");
+
+        public object Create(DbDataReader reader)
+        {
+            object instance;
+            if (_arguments.Length == 0)
+            {
+                instance = _binding.CreateInstance([]);
+            }
+            else
+            {
+                var values = new object?[_arguments.Length];
+                for (var i = 0; i < values.Length; i++)
+                {
+                    var argument = _arguments[i];
+                    values[i] = argument.Property is { } property
+                        ? CheckNotNull(property, property.TypeMapping.ReadValue(reader, argument.Ordinal))
+                        : argument.Complex!.Materialize(reader);
+                }
+
+                instance = _binding.CreateInstance(values);
+            }
+
+            foreach (var setter in _setters)
+            {
+                setter.Set(instance, reader);
+            }
+
+            foreach (var (accessor, materializer) in _complex)
+            {
+                accessor.SetValue(instance, materializer.Materialize(reader));
+            }
+
+            return instance;
+        }
+
+        private readonly record struct Argument(IProperty? Property, int Ordinal, EntityMaterializer? Complex);
     }
 
     private sealed class TypePlan
@@ -162,6 +344,12 @@ internal sealed class EntityShaperInfo(IEntityType entityType, EntityMaterialize
     public int[] KeyOrdinals { get; } = keyOrdinals;
 
     public bool IsNullable { get; } = isNullable;
+
+    /// <summary>
+    /// Whether rows are looked up in the identity map (REL-4). Off only when every row is necessarily a different entity:
+    /// the plan's only entity, read from its own table with no joins (see <c>PlanCompiler</c>).
+    /// </summary>
+    public bool ResolveIdentity { get; set; } = true;
 
     /// <summary>Included reference navigations, read from the same row.</summary>
     public List<(Metadata.INavigation Navigation, EntityShaperInfo Target)> References { get; } = [];

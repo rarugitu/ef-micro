@@ -84,12 +84,18 @@ internal sealed class CollectionState(object collection, CollectionFactory.Acces
 /// </summary>
 internal sealed class ShaperContext
 {
-    private readonly Dictionary<IEntityType, Dictionary<object, object>> _identityMaps = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<(object Owner, INavigation Navigation), CollectionState> _navigationStates = new(OwnerNavigationComparer.Instance);
+    private Dictionary<IEntityType, Dictionary<object, object>>? _identityMaps;
+    private Dictionary<(object Owner, INavigation Navigation), CollectionState>? _navigationStates;
 
     public ShaperContext(QueryContext queryContext, int nodeCount)
     {
         QueryContext = queryContext;
+        if (nodeCount == 0)
+        {
+            NodeStates = [];
+            return;
+        }
+
         NodeStates = new Dictionary<object, CollectionState>[nodeCount];
         for (var i = 0; i < nodeCount; i++)
         {
@@ -115,11 +121,12 @@ internal sealed class ShaperContext
     public bool TryGetIdentity(IEntityType entityType, object key, [NotNullWhen(true)] out object? entity)
     {
         entity = null;
-        return _identityMaps.TryGetValue(entityType, out var map) && map.TryGetValue(key, out entity);
+        return _identityMaps is not null && _identityMaps.TryGetValue(entityType, out var map) && map.TryGetValue(key, out entity);
     }
 
     public void AddIdentity(IEntityType entityType, object key, object entity)
     {
+        _identityMaps ??= new Dictionary<IEntityType, Dictionary<object, object>>(ReferenceEqualityComparer.Instance);
         if (!_identityMaps.TryGetValue(entityType, out var map))
         {
             map = new Dictionary<object, object>(KeyComparer.Instance);
@@ -132,6 +139,7 @@ internal sealed class ShaperContext
     /// <summary>The state of an entity's collection navigation (created, and assigned to the entity, on first use).</summary>
     public CollectionState GetNavigationState(object owner, INavigation navigation)
     {
+        _navigationStates ??= new Dictionary<(object Owner, INavigation Navigation), CollectionState>(OwnerNavigationComparer.Instance);
         if (!_navigationStates.TryGetValue((owner, navigation), out var state))
         {
             var accessor = CollectionFactory.For(navigation.ClrType, navigation.TargetEntityType.ClrType);
@@ -175,13 +183,59 @@ internal static class ShaperRuntime
     public static readonly MethodInfo ReadNotNullMethod = typeof(ShaperRuntime).GetMethod(nameof(ReadNotNull))!;
     public static readonly MethodInfo StartCollectionMethod = typeof(ShaperRuntime).GetMethod(nameof(StartCollection))!;
     public static readonly MethodInfo ParameterMethod = typeof(ShaperRuntime).GetMethod(nameof(Parameter))!;
+    public static readonly MethodInfo NullResultMethod = typeof(ShaperRuntime).GetMethod(nameof(NullResult))!;
+    public static readonly MethodInfo IsDBNullMethod = typeof(DbDataReader).GetMethod(nameof(DbDataReader.IsDBNull), [typeof(int)])!;
+
+    /// <summary>The typed <see cref="DbDataReader"/> getters, by the CLR type they return.</summary>
+    private static readonly Dictionary<Type, MethodInfo> TypedGetters = new()
+    {
+        [typeof(int)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetInt32), [typeof(int)])!,
+        [typeof(long)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetInt64), [typeof(int)])!,
+        [typeof(short)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetInt16), [typeof(int)])!,
+        [typeof(byte)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetByte), [typeof(int)])!,
+        [typeof(bool)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetBoolean), [typeof(int)])!,
+        [typeof(decimal)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetDecimal), [typeof(int)])!,
+        [typeof(double)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetDouble), [typeof(int)])!,
+        [typeof(float)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetFloat), [typeof(int)])!,
+        [typeof(string)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetString), [typeof(int)])!,
+        [typeof(Guid)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetGuid), [typeof(int)])!,
+        [typeof(DateTime)] = typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetDateTime), [typeof(int)])!,
+    };
+
+    /// <summary>
+    /// The typed getter that reads <paramref name="mapping"/>'s values exactly as <see cref="TypeMapping.ReadProviderValue"/>
+    /// does, when its result converts to <paramref name="targetType"/> without a converter call (no converter, or the default
+    /// enum conversion); otherwise <see langword="null"/>.
+    /// </summary>
+    public static MethodInfo? TypedGetter(TypeMapping mapping, Type targetType)
+    {
+        if (!mapping.HasTypedRead)
+        {
+            return null;
+        }
+
+        var model = mapping.Converter switch
+        {
+            null => mapping.ProviderClrType,
+            Metadata.Conventions.RuntimeConverters.EnumToUnderlyingConverter converter
+                when converter.ModelClrType.IsEnum && Enum.GetUnderlyingType(converter.ModelClrType) == mapping.ProviderClrType => converter.ModelClrType,
+            _ => null,
+        };
+        return model == targetType && TypedGetters.TryGetValue(mapping.ProviderClrType, out var getter) ? getter : null;
+    }
+
+    /// <summary>The error for a NULL read into a non-nullable result (see <see cref="ReadNotNull"/>).</summary>
+    public static Exception NullResult(string description, Type targetType)
+        => new InvalidOperationException(
+            $"EF Micro: the query returned NULL for {description} of the non-nullable type '{targetType.Name}'. "
+            + "Cast the value to a nullable type in the projection (e.g. (int?)x.Value) or filter out the rows without a value.");
 
     /// <summary>Shapes an entity with identity resolution (REL-4) and its included navigations (REL-3).</summary>
     public static object? Entity(ShaperContext context, DbDataReader reader, EntityShaperInfo info)
     {
         object? entity;
         object? key = null;
-        if (info.KeyOrdinals.Length > 0)
+        if (info.KeyOrdinals.Length > 0 && info.ResolveIdentity)
         {
             key = KeyReader.Read(reader, info.KeyOrdinals);
             if (key is null)
@@ -275,9 +329,7 @@ internal static class ShaperRuntime
         var value = mapping.ReadValue(reader, ordinal);
         if (value is null)
         {
-            throw new InvalidOperationException(
-                $"EF Micro: the query returned NULL for {description} of the non-nullable type '{targetType.Name}'. "
-                + "Cast the value to a nullable type in the projection (e.g. (int?)x.Value) or filter out the rows without a value.");
+            throw NullResult(description, targetType);
         }
 
         return Coerce(value, targetType);
