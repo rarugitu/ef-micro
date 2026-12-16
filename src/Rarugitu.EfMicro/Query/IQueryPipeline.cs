@@ -35,5 +35,5 @@ internal interface IQueryPipeline
     /// members the filters capture become parameters computed per context instance. <see langword="null"/> when no
     /// write filter applies (or all are ignored).
     /// </summary>
-    Translation.WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias);
+    Update.WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias);
 }

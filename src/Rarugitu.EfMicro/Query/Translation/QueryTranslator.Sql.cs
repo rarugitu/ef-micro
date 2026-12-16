@@ -483,6 +483,12 @@ internal sealed partial class QueryTranslator
 
     private SqlExpression TranslateConvert(UnaryExpression convert)
     {
+        // (int?)null, (decimal)5: a literal of the target type, not a CAST.
+        if (convert.Method is null && IsLiteral(convert))
+        {
+            return new SqlConstantExpression(Evaluate(convert), convert.Type, null);
+        }
+
         var operand = TranslateSql(convert.Operand);
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;

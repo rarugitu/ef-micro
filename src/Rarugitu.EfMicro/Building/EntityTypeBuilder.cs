@@ -208,7 +208,7 @@ public class EntityTypeBuilder<TEntity>
 
     [return: DynamicallyAccessedMembers(DynamicTypes.Entity)]
     internal static Type ComplexClrType<[DynamicallyAccessedMembers(DynamicTypes.Entity)] TComplex>()
-        => Nullable.GetUnderlyingType(typeof(TComplex)) is { } underlying ? TypeDiscovery.AssumeMapped(underlying) : typeof(TComplex);
+        => Nullable.GetUnderlyingType(typeof(TComplex)) is { } underlying ? TypeDiscovery.ResolveMapped(underlying) : typeof(TComplex);
 }
 
 /// <summary>Configures the primary key. Returned by <c>HasKey</c>.</summary>

@@ -1,6 +1,7 @@
 namespace Rarugitu.EfMicro.Tests;
 
 /// <summary>Exact SQL text for SQL Server (ARCHITECTURE.md §9: the main safety net, as SQL Server can't run here).</summary>
+[Collection(PlanCacheCollection.Name)]
 public class SqlServerSqlTests
 {
     private readonly ShopContext _db = Contexts.SqlServer();
@@ -257,7 +258,7 @@ public class SqlServerSqlTests
             OUTPUT INSERTED.[Id], INSERTED.[Version]
             INTO @inserted0
             VALUES (@p0);
-            SELECT [i].[Id], [i].[Version] FROM @inserted0 AS [i];
+            SELECT [t].[Id], [t].[Version] FROM @inserted0 AS [t];
             """,
             db.InsertSql<Audited>());
     }

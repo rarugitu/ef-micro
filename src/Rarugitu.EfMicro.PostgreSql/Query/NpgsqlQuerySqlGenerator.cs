@@ -108,7 +108,7 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
             var t when t == typeof(float) => ToArray<float>(values),
             var t when t == typeof(Guid) => ToArray<Guid>(values),
             var t when t == typeof(DateTime) => ToArray<DateTime>(values),
-            var t when t == typeof(DateTimeOffset) => ToArray<DateTimeOffset>(values),
+            var t when t == typeof(DateTimeOffset) => values.Select(v => v is null ? (DateTimeOffset?)null : ((DateTimeOffset)v).ToUniversalTime()).ToArray(),
             var t when t == typeof(DateOnly) => ToArray<DateOnly>(values),
             var t when t == typeof(TimeOnly) => ToArray<TimeOnly>(values),
             var t when t == typeof(TimeSpan) => ToArray<TimeSpan>(values),

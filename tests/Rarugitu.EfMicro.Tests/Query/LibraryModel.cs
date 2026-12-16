@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Rarugitu.EfMicro.Metadata;
 
-namespace Rarugitu.EfMicro.Tests.Query;
+namespace Rarugitu.EfMicro.Tests.Queries;
 
 [Flags]
 public enum Genre

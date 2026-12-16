@@ -6,7 +6,7 @@ using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
 using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
-namespace Rarugitu.EfMicro.IntegrationTests.Query;
+namespace Rarugitu.EfMicro.IntegrationTests.Queries;
 
 /// <summary>A database with the library schema and seed data, shared by the query suite of one provider.</summary>
 public interface ILibraryFixture

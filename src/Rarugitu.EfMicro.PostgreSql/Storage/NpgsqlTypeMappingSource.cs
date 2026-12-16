@@ -169,11 +169,20 @@ internal sealed class NpgsqlDateTimeOffsetTypeMapping : DateTimeOffsetTypeMappin
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeOffsetTypeMapping(parameters);
 
+    /// <summary>
+    /// <c>timestamptz</c> stores an instant, and Npgsql only accepts offset 0: values with another offset are sent as the
+    /// same instant in UTC, so comparisons and writes keep their meaning (values read back have offset 0).
+    /// </summary>
     protected override void ConfigureParameter(DbParameter parameter)
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
             npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
+        }
+
+        if (parameter.Value is DateTimeOffset { Offset.Ticks: not 0 } value)
+        {
+            parameter.Value = value.ToUniversalTime();
         }
     }
 

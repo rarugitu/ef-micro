@@ -1,4 +1,4 @@
-namespace Rarugitu.EfMicro.Tests.Query;
+namespace Rarugitu.EfMicro.Tests.Queries;
 
 public class SqlDump
 {
@@ -81,6 +81,7 @@ public class SqlDump
         yield return ("except", db => db.Authors.Select(a => a.Id).Except(db.Books.Select(b => b.AuthorId)).ToQueryString());
         yield return ("reverse", db => db.Authors.OrderBy(a => a.Id).Reverse().ToQueryString());
         var newPrice = 9.5m;
+        yield return ("left_join_nullable_int", db => db.Authors.LeftJoin(db.Books, a => a.Id, b => b.AuthorId, (a, b) => new { a.Name, BookId = b == null ? (int?)null : b.Id }).ToQueryString());
         yield return ("delete_simple", db => db.Books.Where(b => b.Price < 5).DeleteSql());
         yield return ("delete_nav", db => db.Books.Where(b => b.Author!.Name == "x").DeleteSql());
         yield return ("delete_take", db => db.Books.OrderBy(b => b.Id).Take(3).DeleteSql());

@@ -22,6 +22,8 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
 {
     private readonly MicroContext _context;
 
+    // Keeps the operators expression trees look up by reflection available under NativeAOT (see ExpressionTreeSupport).
+    [DynamicDependency(nameof(Internal.ExpressionTreeSupport.PreserveOperators), typeof(Internal.ExpressionTreeSupport))]
     internal MicroSet(MicroContext context) => _context = context;
 
     /// <inheritdoc />

@@ -64,12 +64,13 @@ internal sealed class MicroLogger
     private readonly ILogger _transaction;
     private readonly ILogger _query;
 
-    public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging)
+    public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging, string? providerName = null)
     {
         _command = loggerFactory?.CreateLogger(MicroLoggerCategories.Command) ?? NullLogger.Instance;
         _transaction = loggerFactory?.CreateLogger(MicroLoggerCategories.Transaction) ?? NullLogger.Instance;
         _query = loggerFactory?.CreateLogger(MicroLoggerCategories.Query) ?? NullLogger.Instance;
         SensitiveDataLogging = sensitiveDataLogging;
+        DbSystemName = MicroTelemetry.DbSystemName(providerName);
     }
 
     public bool SensitiveDataLogging { get; }
@@ -83,7 +84,28 @@ internal sealed class MicroLogger
         }
     }
 
+    /// <summary>The OpenTelemetry <c>db.system.name</c> of the configured provider (DIA-2).</summary>
+    public string DbSystemName { get; }
+
+    /// <summary>
+    /// Logs a successful command and records its span and metrics after the fact (DIA-1, DIA-2). Used by callers that
+    /// do not wrap execution in a <see cref="CommandScope"/>; the span gets the correct start time and parent.
+    /// </summary>
     public void CommandExecuted(DbCommand command, long startTimestamp, int rows)
+    {
+        LogCommandExecuted(command, startTimestamp, rows);
+        RecordAfterTheFact(command, startTimestamp, rows, null);
+    }
+
+    /// <summary>Logs a failed command and records its span and metrics after the fact (see <see cref="CommandExecuted"/>).</summary>
+    public void CommandError(DbCommand command, long startTimestamp, Exception exception)
+    {
+        LogCommandError(command, startTimestamp, exception);
+        RecordAfterTheFact(command, startTimestamp, 0, exception);
+    }
+
+    /// <summary>Logs a successful command only (DIA-1).</summary>
+    public void LogCommandExecuted(DbCommand command, long startTimestamp, int rows)
     {
         if (_command.IsEnabled(LogLevel.Information))
         {
@@ -91,12 +113,21 @@ internal sealed class MicroLogger
         }
     }
 
-    public void CommandError(DbCommand command, long startTimestamp, Exception exception)
+    /// <summary>Logs a failed command only (DIA-1).</summary>
+    public void LogCommandError(DbCommand command, long startTimestamp, Exception exception)
     {
         if (_command.IsEnabled(LogLevel.Error))
         {
             CommandErrorMessage(_command, Elapsed(startTimestamp), FormatParameters(command), command.CommandType.ToString(), command.CommandTimeout, command.CommandText, exception);
         }
+    }
+
+    private void RecordAfterTheFact(DbCommand command, long startTimestamp, int rows, Exception? exception)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp);
+        var info = CommandInfo.Infer(command.CommandText);
+        var activity = MicroTelemetry.StartActivity(DbSystemName, command, info, includeQueryText: true, DateTimeOffset.UtcNow - elapsed);
+        MicroTelemetry.Record(DbSystemName, command, info, elapsed, rows, exception, activity);
     }
 
     public void TransactionStarted(System.Data.IsolationLevel isolationLevel) => TransactionStartedMessage(_transaction, isolationLevel.ToString(), null);

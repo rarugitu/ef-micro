@@ -5,6 +5,7 @@ namespace Rarugitu.EfMicro.Benchmarks;
 
 /// <summary>Measures parameter extraction plus a plan-cache hit (QRY-10), without a database.</summary>
 [MemoryDiagnoser]
+[BenchmarkCategory("EF Micro: plan cache hit, no database")]
 public class QueryStringBenchmarks
 {
     private BenchContext _context = null!;

@@ -16,7 +16,7 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
 {
     private readonly QueryPlanCache _cache = new();
     private readonly ConcurrentDictionary<Expression, WritePlan> _writeCache = new(ExpressionEqualityComparer.Instance);
-    private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), WriteFilter?> _writeFilters = new();
+    private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
 
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
     public int CompiledPlanCount => _cache.CompiledCount;
@@ -135,11 +135,11 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
     /// <summary>
     /// FLT-5: translates the entity type's filters that apply to writes into a predicate over a single table with the
     /// given alias (an empty alias renders unqualified columns). Captured context members become parameters whose values
-    /// <see cref="WriteFilter.AddParameters"/> computes from the executing context. Returns <see langword="null"/> when
+    /// <see cref="Update.WriteFilter.AddParameterValues"/> computes from the executing context. Returns <see langword="null"/> when
     /// no write filter is active. Cached per entity type and alias.
     /// </summary>
-    public WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias)
-        => _writeFilters.GetOrAdd((entityType, tableAlias), key => WriteFilter.Create(services, key.EntityType, key.Alias));
+    public Update.WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias)
+        => _writeFilters.GetOrAdd((entityType, tableAlias), key => QueryWriteFilter.Create(services, key.EntityType, key.Alias));
 
     internal static void ComputeRuntimeParameters(RuntimeParameter[] parameters, QueryContext queryContext)
     {

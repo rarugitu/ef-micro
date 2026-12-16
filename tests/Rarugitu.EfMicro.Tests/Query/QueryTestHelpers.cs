@@ -1,6 +1,6 @@
 using Rarugitu.EfMicro.Query;
 
-namespace Rarugitu.EfMicro.Tests.Query;
+namespace Rarugitu.EfMicro.Tests.Queries;
 
 internal static class QueryTestHelpers
 {

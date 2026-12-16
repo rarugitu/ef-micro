@@ -85,20 +85,25 @@ public sealed class UpdateCommand(TableExpression table, IReadOnlyList<ColumnVal
     }
 }
 
-/// <summary><c>DELETE FROM table WHERE predicate</c> (WRT-4).</summary>
+/// <summary>
+/// <c>DELETE FROM table WHERE predicate</c> (WRT-4). <see cref="HasTriggers"/> selects a trigger-safe row count on
+/// SQL Server (WRT-7).
+/// </summary>
 [Experimental("EFMICRO001")]
-public sealed class DeleteCommand(TableExpression table, SqlExpression predicate) : SqlCommandExpression
+public sealed class DeleteCommand(TableExpression table, SqlExpression predicate, bool hasTriggers = false) : SqlCommandExpression
 {
     public TableExpression Table { get; } = table;
 
     public SqlExpression Predicate { get; } = predicate;
+
+    public bool HasTriggers { get; } = hasTriggers;
 
     protected internal override SqlExpression Accept(SqlExpressionVisitor visitor) => visitor.VisitDelete(this);
 
     protected internal override SqlExpression VisitChildren(SqlExpressionVisitor visitor)
     {
         var predicate = visitor.Visit(Predicate);
-        return ReferenceEquals(predicate, Predicate) ? this : new DeleteCommand(Table, predicate);
+        return ReferenceEquals(predicate, Predicate) ? this : new DeleteCommand(Table, predicate, HasTriggers);
     }
 }
 
