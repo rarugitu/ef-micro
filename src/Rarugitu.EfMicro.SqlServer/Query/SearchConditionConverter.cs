@@ -34,6 +34,7 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
 
     protected override SqlExpression VisitSelect(SelectExpression node)
     {
+        node = GuardFetch(node);
         var projections = node.Projections.Select(p => (ProjectionExpression)Process(p, false)!).ToList();
         var tables = node.Tables.Select(t => (TableExpressionBase)Process(t, false)!).ToList();
         var predicate = Process(node.Predicate, true);
@@ -49,6 +50,29 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
             .WithOrderings(orderings)
             .WithOffset(offset)
             .WithLimit(limit);
+    }
+
+    /// <summary>
+    /// <c>FETCH NEXT n ROWS</c> fails for n = 0 ("must be greater than zero"), but <c>Take(0)</c> is an empty result. When
+    /// the count is not a positive constant, the rows are filtered with <c>n &gt; 0</c> (in HAVING for groups, so the
+    /// guard drops result rows) and FETCH gets <c>CASE WHEN n &gt; 0 THEN n ELSE 1 END</c>, which is always valid. The
+    /// text does not depend on the value, so one plan serves every count. <c>TOP(0)</c> (no offset) is valid as is.
+    /// </summary>
+    private SelectExpression GuardFetch(SelectExpression node)
+    {
+        if (node.Offset is null || node.Limit is not { } limit || limit is SqlConstantExpression { Value: int and > 0 } or SqlConstantExpression { Value: long and > 0 })
+        {
+            return node;
+        }
+
+        object zeroValue = limit.Type == typeof(long) ? 0L : 0;
+        object oneValue = limit.Type == typeof(long) ? 1L : 1;
+        var zero = sql.Constant(zeroValue, limit.Type, limit.TypeMapping);
+        var guard = sql.GreaterThan(limit, zero);
+        var fetch = sql.Case([new CaseWhenClause(sql.GreaterThan(limit, zero), limit)], sql.Constant(oneValue, limit.Type, limit.TypeMapping));
+        return node.GroupBy.Count > 0
+            ? node.WithGroupBy(node.GroupBy, sql.AndAlsoOptional(node.Having, guard)).WithLimit(fetch)
+            : node.WithPredicate(sql.AndAlsoOptional(node.Predicate, guard)).WithLimit(fetch);
     }
 
     protected override SqlExpression VisitJoin(JoinExpression node)

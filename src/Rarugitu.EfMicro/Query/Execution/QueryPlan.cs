@@ -101,7 +101,7 @@ internal sealed class StatementPlan
                 switch (source.Kind)
                 {
                     case CollectionParameterKind.Element:
-                        command.Parameters.Add(source.ElementMapping.CreateParameter(command, prefix + parameter.Name, items[source.Index], nullable: false));
+                        command.Parameters.Add(source.ElementMapping.CreateParameter(command, prefix + parameter.Name, items[source.ValueIndex(items.Count)], nullable: false));
                         break;
                     case CollectionParameterKind.Json:
                         command.Parameters.Add(mapping.CreateParameter(command, prefix + parameter.Name, ToJson(items, source.ElementMapping), nullable: false));

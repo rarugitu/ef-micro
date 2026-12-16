@@ -78,7 +78,7 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
                 var items = (queryContext.ParameterValues.GetValueOrDefault(source.CollectionName) as System.Collections.IEnumerable)?.Cast<object?>().Where(v => v is not null).ToList() ?? [];
                 value = source.Kind switch
                 {
-                    CollectionParameterKind.Element => items.Count > 0 ? items[Math.Min(source.Index, items.Count - 1)] : null,
+                    CollectionParameterKind.Element => items.Count > 0 ? items[source.ValueIndex(items.Count)] : null,
                     CollectionParameterKind.Json => StatementPlan.ToJson(items, source.ElementMapping),
                     _ => items,
                 };

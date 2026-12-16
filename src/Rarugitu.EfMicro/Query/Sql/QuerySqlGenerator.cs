@@ -36,7 +36,14 @@ public enum CollectionParameterKind
 
 /// <summary>The source of a parameter rendered from a collection parameter.</summary>
 [Experimental("EFMICRO001")]
-public sealed record CollectionParameterSource(string CollectionName, CollectionParameterKind Kind, int Index, Storage.TypeMapping ElementMapping, bool SkipNulls);
+public sealed record CollectionParameterSource(string CollectionName, CollectionParameterKind Kind, int Index, Storage.TypeMapping ElementMapping, bool SkipNulls)
+{
+    /// <summary>
+    /// The index of the value bound to the element at <see cref="Index"/> in a list of <paramref name="count"/> non-null
+    /// values: positions past the end (padding, QRY-9) repeat the last value.
+    /// </summary>
+    public int ValueIndex(int count) => Math.Min(Index, count - 1);
+}
 
 /// <summary>
 /// Renders a <see cref="SelectExpression"/> (or an ExecuteUpdate/ExecuteDelete command) to SQL text. The base class
@@ -898,7 +905,9 @@ public class QuerySqlGenerator : SqlExpressionVisitor
                 }
 
                 var element = new SqlParameterExpression(parameter.Name + "_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), mapping.ClrType, mapping, isNullable: false);
-                AddCollectionParameter(element, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Element, Math.Min(i, count - 1), mapping, SkipNulls: true));
+                // The position, not the value index: the text is reused for every count with the same padded size, so the
+                // padding (repeating the last value) is resolved when the values are bound (CollectionParameterSource.ValueIndex).
+                AddCollectionParameter(element, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Element, i, mapping, SkipNulls: true));
                 Append(ParameterPrefix);
                 Append(element.Name);
             }
