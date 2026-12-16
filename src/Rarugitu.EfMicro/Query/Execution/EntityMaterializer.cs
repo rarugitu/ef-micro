@@ -387,6 +387,32 @@ internal static class KeyReader
 
         return new CompositeKey(values);
     }
+
+    /// <summary>
+    /// The identifier of a result row (the root, a collection's parent or element): like <see cref="Read"/>, but a NULL
+    /// part is a value (Distinct, GroupBy and set-operation columns, the optional side of a left join), read as
+    /// <see cref="DBNull.Value"/>. Never <see langword="null"/>.
+    /// </summary>
+    public static object ReadIdentifier(DbDataReader reader, int[] ordinals)
+    {
+        if (ordinals.Length == 1)
+        {
+            return reader.IsDBNull(ordinals[0]) ? DBNull.Value : reader.GetValue(ordinals[0]);
+        }
+
+        if (ordinals.Length == 0)
+        {
+            return CompositeKey.Empty;
+        }
+
+        var values = new object[ordinals.Length];
+        for (var i = 0; i < ordinals.Length; i++)
+        {
+            values[i] = reader.IsDBNull(ordinals[i]) ? DBNull.Value : reader.GetValue(ordinals[i]);
+        }
+
+        return new CompositeKey(values);
+    }
 }
 
 /// <summary>A multi-column key with value equality.</summary>

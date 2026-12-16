@@ -18,6 +18,8 @@ public class QsCustomer
 
     public int Tier { get; set; }
 
+    public string? Email { get; set; }
+
     public List<QsOrder> Orders { get; set; } = [];
 }
 
@@ -69,11 +71,11 @@ public static class QshapeSeed
 
     public static readonly QsCustomer[] Customers =
     [
-        new() { Id = 1, Name = "Alice", Tier = 1 },
-        new() { Id = 2, Name = "Bob", Tier = 2 },
-        new() { Id = 3, Name = "Carol", Tier = 1 },
-        new() { Id = 4, Name = "Dave", Tier = 3 },
-        new() { Id = 5, Name = "Eve", Tier = 2 },
+        new() { Id = 1, Name = "Alice", Tier = 1, Email = "a@x" },
+        new() { Id = 2, Name = "Bob", Tier = 2, Email = null },
+        new() { Id = 3, Name = "Carol", Tier = 1, Email = "c@x" },
+        new() { Id = 4, Name = "Dave", Tier = 3, Email = null },
+        new() { Id = 5, Name = "Eve", Tier = 2, Email = "e@x" },
     ];
 
     // Customer 3 has only NULL shippers, customer 4 has no orders.
@@ -104,13 +106,13 @@ public static class QshapeSeed
         string Q(string name) => sqlServer ? $"[{name}]" : $"\"{name}\"";
         var text = sqlServer ? "nvarchar(100)" : "text";
         var shippers = string.Join(", ", Shippers.Select(s => $"({s.Id}, '{s.Name}')"));
-        var customers = string.Join(", ", Customers.Select(c => $"({c.Id}, '{c.Name}', {c.Tier})"));
+        var customers = string.Join(", ", Customers.Select(c => $"({c.Id}, '{c.Name}', {c.Tier}, {(c.Email is null ? "NULL" : $"'{c.Email}'")})"));
         var orders = string.Join(", ", Orders.Select(o =>
             $"({o.Id}, {o.CustomerId}, {(o.ShipperId is { } s ? s.ToString(System.Globalization.CultureInfo.InvariantCulture) : "NULL")}, "
             + $"{o.Total.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {(o.Note is null ? "NULL" : $"'{o.Note}'")})"));
         return $"""
             CREATE TABLE {Q("QsShippers")} ({Q("Id")} int NOT NULL PRIMARY KEY, {Q("Name")} {text} NOT NULL);
-            CREATE TABLE {Q("QsCustomers")} ({Q("Id")} int NOT NULL PRIMARY KEY, {Q("Name")} {text} NOT NULL, {Q("Tier")} int NOT NULL);
+            CREATE TABLE {Q("QsCustomers")} ({Q("Id")} int NOT NULL PRIMARY KEY, {Q("Name")} {text} NOT NULL, {Q("Tier")} int NOT NULL, {Q("Email")} {text} NULL);
             CREATE TABLE {Q("QsOrders")} (
                 {Q("Id")} int NOT NULL PRIMARY KEY,
                 {Q("CustomerId")} int NOT NULL REFERENCES {Q("QsCustomers")} ({Q("Id")}),
@@ -118,7 +120,7 @@ public static class QshapeSeed
                 {Q("Total")} decimal(18,2) NOT NULL,
                 {Q("Note")} {text} NULL);
             INSERT INTO {Q("QsShippers")} ({Q("Id")}, {Q("Name")}) VALUES {shippers};
-            INSERT INTO {Q("QsCustomers")} ({Q("Id")}, {Q("Name")}, {Q("Tier")}) VALUES {customers};
+            INSERT INTO {Q("QsCustomers")} ({Q("Id")}, {Q("Name")}, {Q("Tier")}, {Q("Email")}) VALUES {customers};
             INSERT INTO {Q("QsOrders")} ({Q("Id")}, {Q("CustomerId")}, {Q("ShipperId")}, {Q("Total")}, {Q("Note")}) VALUES {orders};
             """;
     }

@@ -23,3 +23,25 @@ also covers reference navigations used after `Distinct` (`Distinct().Select(o =>
   SelectMany and Select-after-Distinct with Where/OrderBy/Skip/Take/aggregates.
 
 **EF Core.** Same results as EF Core (EF Core also pushes these down into subqueries). No PRD §11 entry.
+
+## Q-3 NULL in Distinct / GroupBy / set-operation identifiers
+
+**Behavior now.** NULL is a valid part of a result row's identifier. Identifiers of non-entity rows are the Distinct
+columns, the GroupBy keys, the set-operation columns, and the keys of the optional side of a left join; all may be
+NULL. Rows with NULL in those columns are now returned and their collections are filled, in single and split mode:
+- `c.Orders.Select(o => o.ShipperId).Distinct().ToList()` contains `null`; the NULL-key group of a `GroupBy` and the
+  NULL of a `Union` are kept; `DefaultIfEmpty` elements of a collection are kept.
+- A root query whose identifier contains NULL (Distinct, GroupBy, Union, left join, `Include(...).Distinct()` over
+  nullable columns) no longer throws "a result row has a NULL identifier" and its collections are no longer empty with
+  `AsSplitQuery()`.
+
+**How "no element" is detected (ARCHITECTURE §6 / shaping).** In a single query a collection is joined with LEFT JOIN
+(or OUTER APPLY / LEFT JOIN LATERAL). A row without an element used to be recognised by a NULL element identifier;
+now each collection projection has a marker: the joined table's key when the collection is a plain table join, or a
+constant `1 AS m` projected by the derived table otherwise. A NULL marker means "no element". Split queries use inner
+joins and need no marker. Identifier values are compared with NULL equal to NULL (as DISTINCT/GROUP BY/UNION do).
+
+**Docs.** ARCHITECTURE §6 (collections / row identifiers): replace any statement that identifiers are keys that are
+never NULL with the above. No PRD change (this is the documented LINQ behavior, QRY-3/QRY-8).
+
+**EF Core.** Same results as LINQ to Objects. No PRD §11 entry.

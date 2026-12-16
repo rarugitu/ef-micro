@@ -21,14 +21,19 @@ public abstract partial class QshapeTests(QshapeFixture fixture)
         Assert.Equal(e, a);
     }
 
-    /// <summary>The text of a value, with the contents of nested collections.</summary>
+    /// <summary>Applies AsSplitQuery when <paramref name="split"/> is set.</summary>
+    protected static IQueryable<T> Mode<T>(IQueryable<T> query, bool split)
+        where T : class
+        => split ? query.AsSplitQuery() : query;
+
+    /// <summary>The text of a value, with the contents of nested collections (in any order: they are sorted).</summary>
     protected static string Describe(object? value)
         => value switch
         {
             null => "null",
             string s => s,
             decimal d => d.ToString("G29", System.Globalization.CultureInfo.InvariantCulture),
-            System.Collections.IEnumerable items => "[" + string.Join(",", items.Cast<object?>().Select(Describe)) + "]",
+            System.Collections.IEnumerable items => "[" + string.Join(",", items.Cast<object?>().Select(Describe).Order(StringComparer.Ordinal)) + "]",
             _ when value.GetType().Name.Contains("AnonymousType", StringComparison.Ordinal) =>
                 "{ " + string.Join(", ", value.GetType().GetProperties().Select(p => p.Name + " = " + Describe(p.GetValue(value)))) + " }",
             _ => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "",

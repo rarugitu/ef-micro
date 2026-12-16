@@ -71,4 +71,39 @@ public sealed partial class QshapeSqlTests
             }
         }
     }
+
+    [Fact]
+    public void Q3_Child_Distinct_and_GroupBy_project_a_marker_from_the_derived_table()
+    {
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                var distinct = db.QsCustomers.Select(c => new { c.Id, L = c.Orders.Select(o => o.ShipperId).Distinct().ToList() }).ToQueryString();
+                var grouped = db.QsCustomers.Select(c => new { c.Id, G = c.Orders.GroupBy(o => o.ShipperId).Select(g => new { g.Key, N = g.Count() }).ToList() })
+                    .ToQueryString();
+
+                foreach (var sql in new[] { distinct, grouped })
+                {
+                    Assert.Contains(sqlServer ? "OUTER APPLY (" : "LEFT JOIN LATERAL (", sql, StringComparison.Ordinal);
+                    Assert.Contains(sqlServer ? "1 AS [m]" : "1 AS \"m\"", sql, StringComparison.Ordinal);
+                    Assert.Contains(sqlServer ? "[q1].[m]" : "\"q1\".\"m\"", sql, StringComparison.Ordinal);
+                }
+
+                // A plain navigation needs no marker: the joined table's key is NULL only when there is no row.
+                var plain = db.QsCustomers.Select(c => new { c.Id, L = c.Orders.Select(o => o.Note).ToList() }).ToQueryString();
+                Assert.DoesNotContain(" AS [m]", plain, StringComparison.Ordinal);
+                Assert.DoesNotContain(" AS \"m\"", plain, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Fact]
+    public void Q3_Split_queries_need_no_marker()
+    {
+        using var db = QshapeSqlOnly.SqlServer();
+        var sql = db.QsCustomers.Select(c => new { c.Id, L = c.Orders.Select(o => o.ShipperId).Distinct().ToList() }).AsSplitQuery().ToQueryString();
+
+        Assert.DoesNotContain(" AS [m]", sql, StringComparison.Ordinal);
+    }
 }

@@ -284,7 +284,7 @@ internal sealed class PlanCompiler
 
         _includeCollections++;
         var inner = _translator.CreateIncludeQuery(parent, include);
-        var (childLevel, projection) = JoinCollection(level, inner);
+        var (childLevel, projection, _) = JoinCollection(level, inner, needsMarker: false);
         var index = _nodes.Count;
         _nodes.Add(null);
         var node = new CollectionNode
@@ -326,7 +326,7 @@ internal sealed class PlanCompiler
                 "End the collection with ToList() or ToHashSet().");
         }
 
-        var (childLevel, projection) = JoinCollection(level, inner);
+        var (childLevel, projection, marker) = JoinCollection(level, inner, needsMarker: true);
         var index = _nodes.Count;
         _nodes.Add(null);
         var childIdentifier = childLevel.Identifier!.Skip(level.Identifier.Count).ToList();
@@ -337,6 +337,7 @@ internal sealed class PlanCompiler
             RegisterKeyOrdinals = level.Identifier.Select(e => level.Statement.Ordinal(e)).ToArray(),
             LookupKeyOrdinals = level.Identifier.Select(e => childLevel.Statement.Ordinal(e)).ToArray(),
             ChildKeyOrdinals = childIdentifier.Select(e => childLevel.Statement.Ordinal(e)).ToArray(),
+            MarkerOrdinal = marker is null ? -1 : childLevel.Statement.Ordinal(marker),
             Collection = CollectionFactory.For(collection.Type, collection.ElementType),
         };
         _nodes[index] = node;
@@ -361,8 +362,10 @@ internal sealed class PlanCompiler
     /// Joins a collection's query to its parent level: a LEFT JOIN (or OUTER APPLY for paged/complex inner queries) in a
     /// single query, or a new statement with an INNER JOIN (CROSS APPLY) of the parent's query with AsSplitQuery.
     /// Rows are ordered by the parent's orderings and identifier, then the collection's orderings and identifier.
+    /// With <paramref name="needsMarker"/> (collection projections in a single query) it also returns a value that is
+    /// NULL only on a row without an element: the element identifier can't tell, as it may hold NULLs (Q-3).
     /// </summary>
-    private (Level Level, Expression Projection) JoinCollection(Level parent, ShapedQuery inner)
+    private (Level Level, Expression Projection, SqlExpression? Marker) JoinCollection(Level parent, ShapedQuery inner, bool needsMarker)
     {
         Statement statement;
         if (_split)
@@ -380,6 +383,17 @@ internal sealed class PlanCompiler
         var simple = select.Tables.Count >= 1 && select.Tables[0] is TableExpression && select.Predicate is not null
                      && select.Tables.Skip(1).All(t => t is JoinExpression { JoinType: JoinType.Left })
                      && select.Limit is null && select.Offset is null && !select.IsDistinct && select.GroupBy.Count == 0;
+        needsMarker &= !_split;
+        SqlExpression? marker = null;
+        if (simple && needsMarker)
+        {
+            // The key of the joined table (part of the identifier) is NULL only when no row was joined. Without one,
+            // the query is joined as a derived table with a constant marker.
+            var alias = select.Tables[0].Alias;
+            marker = inner.Identifier!.FirstOrDefault(e => e is ColumnExpression column && column.TableAlias == alias);
+            simple = marker is not null;
+        }
+
         List<TableExpressionBase> tables = [.. target.Select.Tables];
         IReadOnlyList<OrderingExpression> innerOrderings;
         List<SqlExpression> innerIdentifier;
@@ -395,7 +409,22 @@ internal sealed class PlanCompiler
         else
         {
             var pushed = _translator.Pushdown(inner);
-            tables.Add(new JoinExpression(_split ? JoinType.CrossApply : JoinType.OuterApply, pushed.Select.Tables[0], null));
+            var derived = (SelectExpression)pushed.Select.Tables[0];
+            if (needsMarker)
+            {
+                var constant = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+                var names = derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.Ordinal);
+                var name = "m";
+                for (var i = 0; !names.Add(name); i++)
+                {
+                    name = "m" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                derived = derived.WithProjections([.. derived.Projections, new ProjectionExpression(constant, name)]);
+                marker = new ColumnExpression(name, derived.Alias!, constant.Type, constant.TypeMapping, isNullable: false);
+            }
+
+            tables.Add(new JoinExpression(_split ? JoinType.CrossApply : JoinType.OuterApply, derived, null));
             innerOrderings = pushed.Select.Orderings;
             innerIdentifier = pushed.Identifier!;
             projection = QueryTranslator.ReplaceOwner(pushed.Projection, target);
@@ -407,7 +436,7 @@ internal sealed class PlanCompiler
         }
 
         target.Select = target.Select.WithTables(tables).WithOrderings(AppendOrderings(target.Select.Orderings, innerOrderings, innerIdentifier));
-        return (new Level(statement, [.. parent.Identifier!, .. innerIdentifier]), projection);
+        return (new Level(statement, [.. parent.Identifier!, .. innerIdentifier]), projection, marker);
     }
 
     private static List<OrderingExpression> AppendOrderings(IReadOnlyList<OrderingExpression> existing, IReadOnlyList<OrderingExpression> orderings, IEnumerable<SqlExpression> identifier)

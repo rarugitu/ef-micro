@@ -408,7 +408,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
     {
         completed = null;
         var done = false;
-        var key = KeyReader.Read(reader, plan.RootKeyOrdinals) ?? throw new InvalidOperationException("EF Micro: a result row has a NULL identifier.");
+        var key = KeyReader.ReadIdentifier(reader, plan.RootKeyOrdinals);
         if (!_hasCurrent || !KeyComparer.Instance.Equals(key, _currentKey))
         {
             if (_hasCurrent)

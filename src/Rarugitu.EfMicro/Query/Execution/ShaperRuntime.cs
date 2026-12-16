@@ -24,6 +24,13 @@ internal sealed class CollectionNode
     /// <summary>Ordinals of the element's identifier (collection projections; Include elements dedupe by identity).</summary>
     public required int[] ChildKeyOrdinals { get; init; }
 
+    /// <summary>
+    /// Collection projections in a single query: the ordinal of a value that is NULL only when the row has no element
+    /// (the collection's LEFT JOIN / OUTER APPLY found nothing), as the identifier itself may contain NULLs; -1 when
+    /// every row has an element (split queries).
+    /// </summary>
+    public int MarkerOrdinal { get; init; } = -1;
+
     public Func<ShaperContext, DbDataReader, object?> Element { get; set; } = null!;
 
     /// <summary>The included navigation, or <see langword="null"/> for a collection projection.</summary>
@@ -287,12 +294,7 @@ internal static class ShaperRuntime
         foreach (var (navigation, nodeIndex) in info.Collections)
         {
             var node = context.Nodes[nodeIndex];
-            var parentKey = KeyReader.Read(reader, node.RegisterKeyOrdinals);
-            var state = context.GetNavigationState(entity, navigation);
-            if (parentKey is not null)
-            {
-                context.NodeStates[nodeIndex][parentKey] = state;
-            }
+            context.NodeStates[nodeIndex][KeyReader.ReadIdentifier(reader, node.RegisterKeyOrdinals)] = context.GetNavigationState(entity, navigation);
         }
     }
 
@@ -361,11 +363,7 @@ internal static class ShaperRuntime
     {
         var node = context.Nodes[nodeIndex];
         var collection = node.Collection!.Create();
-        var state = new CollectionState(collection, node.Collection, owner: null);
-        if (KeyReader.Read(reader, node.RegisterKeyOrdinals) is { } key)
-        {
-            context.NodeStates[nodeIndex][key] = state;
-        }
+        context.NodeStates[nodeIndex][KeyReader.ReadIdentifier(reader, node.RegisterKeyOrdinals)] = new CollectionState(collection, node.Collection, owner: null);
 
         return collection;
     }
@@ -382,8 +380,7 @@ internal static class ShaperRuntime
                 continue;
             }
 
-            if (KeyReader.Read(reader, node.LookupKeyOrdinals) is not { } parentKey
-                || !context.NodeStates[node.Index].TryGetValue(parentKey, out var state))
+            if (!context.NodeStates[node.Index].TryGetValue(KeyReader.ReadIdentifier(reader, node.LookupKeyOrdinals), out var state))
             {
                 continue;
             }
@@ -395,9 +392,9 @@ internal static class ShaperRuntime
                     FixupInverse(context, navigation.Inverse is null ? navigation : navigation, state.Owner!, element);
                 }
             }
-            else if (KeyReader.Read(reader, node.ChildKeyOrdinals) is { } childKey)
+            else if (node.MarkerOrdinal < 0 || !reader.IsDBNull(node.MarkerOrdinal))
             {
-                state.TryAdd(childKey, () => node.Element(context, reader));
+                state.TryAdd(KeyReader.ReadIdentifier(reader, node.ChildKeyOrdinals), () => node.Element(context, reader));
             }
         }
     }
