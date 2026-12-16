@@ -25,6 +25,16 @@ public class RvItem
     public double? Rating { get; set; }
 
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>Stored as text through an enum → string converter.</summary>
+    public RvStatus Status { get; set; }
+}
+
+public enum RvStatus
+{
+    Pending,
+    Paid,
+    Shipped,
 }
 
 public sealed class ReviewContext(MicroContextOptions options) : MicroContext(options)
@@ -32,16 +42,19 @@ public sealed class ReviewContext(MicroContextOptions options) : MicroContext(op
     public MicroSet<RvItem> RvItems { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
-        => modelBuilder.Entity<RvItem>().Property(i => i.IsVip).HasConversion(new ValueConverter<bool, int>(v => v ? 1 : 0, v => v == 1));
+            {
+        modelBuilder.Entity<RvItem>().Property(i => i.IsVip).HasConversion(new ValueConverter<bool, int>(v => v ? 1 : 0, v => v == 1));
+        modelBuilder.Entity<RvItem>().Property(i => i.Status).HasConversion<string>();
+    }
 }
 
 public sealed class ReviewPostgreSqlFixture : IAsyncLifetime
 {
     public static readonly RvItem[] Seed =
     [
-        new() { Id = 1, Name = "a", Pages = null, Flag = null, IsVip = true, IsActive = true, Rating = 1, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
-        new() { Id = 2, Name = "b", Pages = 1, Flag = false, IsVip = false, IsActive = true, Rating = 2, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
-        new() { Id = 3, Name = "c", Pages = 5, Flag = true, IsVip = true, IsActive = false, Rating = null, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
+        new() { Id = 1, Name = "a", Pages = null, Flag = null, IsVip = true, IsActive = true, Rating = 1, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), Status = RvStatus.Pending },
+        new() { Id = 2, Name = "b", Pages = 1, Flag = false, IsVip = false, IsActive = true, Rating = 2, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), Status = RvStatus.Paid },
+        new() { Id = 3, Name = "c", Pages = 5, Flag = true, IsVip = true, IsActive = false, Rating = null, CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), Status = RvStatus.Shipped },
     ];
 
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(Environment.GetEnvironmentVariable("EFMICRO_PG_IMAGE") ?? "postgres:15").Build();
@@ -65,12 +78,13 @@ public sealed class ReviewPostgreSqlFixture : IAsyncLifetime
                 "IsVip" integer NOT NULL,
                 "IsActive" boolean NOT NULL,
                 "Rating" double precision NULL,
-                "CreatedAt" timestamp with time zone NOT NULL
+                "CreatedAt" timestamp with time zone NOT NULL,
+                "Status" text NOT NULL
             );
             INSERT INTO "RvItems" VALUES
-                (1, 'a', NULL, NULL, 1, TRUE, 1, '2020-01-01T00:00:00Z'),
-                (2, 'b', 1, FALSE, 0, TRUE, 2, '2020-01-01T00:00:00Z'),
-                (3, 'c', 5, TRUE, 1, FALSE, NULL, '2020-01-01T00:00:00Z');
+                (1, 'a', NULL, NULL, 1, TRUE, 1, '2020-01-01T00:00:00Z', 'Pending'),
+                (2, 'b', 1, FALSE, 0, TRUE, 2, '2020-01-01T00:00:00Z', 'Paid'),
+                (3, 'c', 5, TRUE, 1, FALSE, NULL, '2020-01-01T00:00:00Z', 'Shipped');
             """;
         await command.ExecuteNonQueryAsync();
     }
@@ -221,6 +235,57 @@ public class ReviewPostgreSqlTests(ReviewPostgreSqlFixture fixture) : IClassFixt
         var actual = await db.RvItems.CountAsync(i => i.CreatedAt.AddDays(days) < limit, TestContext.Current.CancellationToken);
 
         Assert.Equal(Expected.Count(i => i.CreatedAt.AddDays(days) < limit), actual); // 0 vs 3
+    }
+
+    // ---------------------------------------------------------------- value converters (VAL-5)
+
+    /// <summary>
+    /// A conditional of converted enum values loses the column's converter: the CASE renders the enum's numeric value
+    /// (THEN 2 / an int parameter). PostgreSQL rejects it; on SQL Server the same SQL compares/writes '2' into an
+    /// nvarchar column (see Review_SqlServer_ExecuteUpdate_conditional_converted_enum_writes_numbers).
+    /// </summary>
+    [Fact]
+    public async Task Review_Conditional_of_converted_enum_values_in_where()
+    {
+        await using var db = fixture.CreateContext();
+        var fallback = RvStatus.Paid;
+
+        var actual = await db.RvItems.Where(i => (i.IsActive ? RvStatus.Pending : fallback) == i.Status).Select(i => i.Id)
+            .ToListAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(Expected.Where(i => (i.IsActive ? RvStatus.Pending : fallback) == i.Status).Select(i => i.Id).ToList(), actual);
+    }
+
+    /// <summary>
+    /// Ordering comparisons of an enum stored as a string compare the names alphabetically ('Paid' &lt; 'Pending'),
+    /// not the enum values. EF Core has the same pitfall; EF Micro should reject it or document it.
+    /// </summary>
+    [Fact]
+    public async Task Review_Greater_than_on_enum_stored_as_string_compares_names()
+    {
+        await using var db = fixture.CreateContext();
+
+        var actual = await db.RvItems.Where(i => i.Status > RvStatus.Pending).Select(i => i.Id).ToListAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([2, 3], actual.Order()); // actual: [3]
+    }
+
+    // ---------------------------------------------------------------- set operations
+
+    /// <summary>
+    /// The constant members of a set operation's projection are not selected from the combined rows: the outer SELECT
+    /// keeps only the columns, and the constant is shaped on the client from the first branch, so every row gets "first".
+    /// </summary>
+    [Fact]
+    public async Task Review_Union_with_different_constants_in_projection()
+    {
+        await using var db = fixture.CreateContext();
+
+        var actual = await db.RvItems.Where(i => i.Id == 1).Select(i => new { i.Id, Kind = "first" })
+            .Concat(db.RvItems.Where(i => i.Id == 2).Select(i => new { i.Id, Kind = "second" }))
+            .ToListAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal([new { Id = 1, Kind = "first" }, new { Id = 2, Kind = "second" }], actual.OrderBy(x => x.Id));
     }
 
     // ---------------------------------------------------------------- connections

@@ -67,4 +67,22 @@ public class ReviewSqlTests
 
         Assert.DoesNotContain("FROM \"Authors\" AS \"a\"\n    LIMIT", sql);
     }
+
+    /// <summary>
+    /// Orders.Status is stored as nvarchar(20) through HasConversion&lt;string&gt;(). A conditional setter loses the
+    /// converter: <c>SET [o].[Status] = CASE WHEN … THEN 2 ELSE @__st_1 END</c> with <c>@__st_1 int = 1</c>, so SQL
+    /// Server silently writes '2'/'1' into the column (PostgreSQL rejects the statement). Note the same captured
+    /// variable also becomes two parameters (nvarchar and int).
+    /// </summary>
+    [Fact]
+    public void Review_SqlServer_ExecuteUpdate_conditional_converted_enum_writes_numbers()
+    {
+        using var db = Contexts.SqlServer();
+        var st = OrderStatus.Paid;
+
+        var sql = db.Orders.Where(o => o.Status == st).UpdateSql(s => s.SetProperty(o => o.Status, o => o.IsPriority ? OrderStatus.Shipped : st));
+
+        Assert.DoesNotContain("THEN 2", sql);
+        Assert.DoesNotContain(" int = 1;", sql);
+    }
 }
