@@ -93,6 +93,11 @@ namespace Rarugitu.EfMicro.Generator
 
         private static SetModel? CreateSet(IPropertySymbol property, ITypeSymbol entityType, Compilation compilation, bool canUseUnsafeAccessor)
         {
+            if (!compilation.IsSymbolAccessibleWithin(property.Type, compilation.Assembly))
+            {
+                return null; // e.g. MicroSet<PrivateNestedEntity>: the context falls back to reflection
+            }
+
             var declaring = property.ContainingType;
             var canUnsafe = canUseUnsafeAccessor && CanUseUnsafeAccessorOn(declaring, compilation);
             var entityName = SymbolHelpers.FullName(entityType);
