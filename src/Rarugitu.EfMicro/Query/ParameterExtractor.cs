@@ -14,20 +14,26 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     private readonly MicroContext _context;
     private readonly HashSet<Expression> _evaluatable;
     private readonly Dictionary<string, object?> _values;
+    private readonly List<(Expression Node, Expression? Inlined)>? _sources;
 
-    private ParameterExtractor(MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values)
+    private ParameterExtractor(MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources)
     {
         _context = context;
         _evaluatable = evaluatable;
         _values = values;
+        _sources = sources;
     }
 
     /// <summary>Extracts parameters from <paramref name="query"/>; returns the parameterized expression and the values.</summary>
-    public static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values)
+    /// <param name="query">The query expression.</param>
+    /// <param name="context">The executing context (FLT-3).</param>
+    /// <param name="values">Receives the values, in extraction order.</param>
+    /// <param name="sources">When given, receives the node each value was taken from, in the same order (see <see cref="QueryShapeCache"/>).</param>
+    public static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources = null)
     {
         var nominator = new Nominator();
         nominator.Visit(query);
-        var extractor = new ParameterExtractor(context, nominator.Evaluatable, values);
+        var extractor = new ParameterExtractor(context, nominator.Evaluatable, values, sources);
         return extractor.Visit(query)!;
     }
 
@@ -88,6 +94,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             && type == typeof(int))
         {
             var source = Visit(node.Arguments[0])!;
+            _sources?.Add((count, null));
             var name = $"__p_{_values.Count}";
             _values[name] = count.Value;
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(int))]);
@@ -96,7 +103,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         return base.VisitMethodCall(node);
     }
 
-    private static bool IsTransparentConversion(UnaryExpression convert)
+    internal static bool IsTransparentConversion(UnaryExpression convert)
     {
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
@@ -113,7 +120,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
            && !node.Type.IsByRefLike;
 
     /// <summary>Whether <paramref name="node"/> is built only from literals (no captured values, no method calls).</summary>
-    private static bool IsLiteral(Expression node)
+    internal static bool IsLiteral(Expression node)
         => node switch
         {
             ConstantExpression constant => constant.Value is not MicroContext,
@@ -125,12 +132,15 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
     private Expression Evaluate(Expression node)
     {
-        var value = EvaluateValue(node);
+        var source = _sources?.Count ?? 0;
+        _sources?.Add((node, null));
+        var value = EvaluateValue(node, _context);
 
         if (value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
         {
             // A captured query (e.g. a MicroSet in a closure) is inlined, not sent as a parameter.
-            return Extract(queryable.Expression, _context, _values);
+            _sources?[source] = (node, queryable.Expression);
+            return Extract(queryable.Expression, _context, _values, _sources);
         }
 
         var name = $"__{ParameterName(node)}_{_values.Count}";
@@ -138,14 +148,15 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         return new QueryParameterExpression(name, node.Type);
     }
 
-    private object? EvaluateValue(Expression node)
+    /// <summary>Evaluates an evaluatable subtree for <paramref name="context"/>: closure chains directly, anything else compiled (interpreted).</summary>
+    internal static object? EvaluateValue(Expression node, MicroContext context)
     {
-        if (TryEvaluateFast(node, out var fast))
+        if (TryEvaluateFast(node, context, out var fast))
         {
             return fast;
         }
 
-        var rebound = new ContextRebinder(_context).Visit(node);
+        var rebound = new ContextRebinder(context).Visit(node);
         var lambda = Expression.Lambda<Func<object?>>(Expression.Convert(rebound, typeof(object)));
         try
         {
@@ -158,17 +169,17 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     }
 
     /// <summary>Fast path for closure field/property chains (the common case), without compiling.</summary>
-    private bool TryEvaluateFast(Expression node, out object? value)
+    private static bool TryEvaluateFast(Expression node, MicroContext context, out object? value)
     {
         switch (node)
         {
             case ConstantExpression constant:
-                value = constant.Value is MicroContext ? _context : constant.Value;
+                value = constant.Value is MicroContext ? context : constant.Value;
                 return true;
 
             case MemberExpression member:
                 object? instance = null;
-                if (member.Expression is not null && !TryEvaluateFast(member.Expression, out instance))
+                if (member.Expression is not null && !TryEvaluateFast(member.Expression, context, out instance))
                 {
                     value = null;
                     return false;
@@ -185,7 +196,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
                     case FieldInfo field:
                         value = field.GetValue(instance);
                         return true;
-                    case PropertyInfo property when property.GetIndexParameters().Length == 0:
+                    case PropertyInfo property:
                         value = property.GetValue(instance);
                         return true;
                 }
@@ -194,7 +205,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
             case UnaryExpression { NodeType: ExpressionType.Convert } convert
                 when (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type) == convert.Operand.Type || convert.Type == typeof(object):
-                return TryEvaluateFast(convert.Operand, out value);
+                return TryEvaluateFast(convert.Operand, context, out value);
         }
 
         value = null;

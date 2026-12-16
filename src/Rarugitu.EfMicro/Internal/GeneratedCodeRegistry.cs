@@ -63,14 +63,41 @@ public static class GeneratedCodeRegistry
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract class GeneratedEntityInfo
 {
+    private IReadOnlyList<GeneratedPropertyAccessor>? _properties;
+    private Func<IReadOnlyList<GeneratedPropertyAccessor>>? _createProperties;
+
     private protected GeneratedEntityInfo(
         [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
         IReadOnlyList<GeneratedPropertyAccessor> properties,
         IReadOnlyList<GeneratedConstructor>? constructors,
         bool isComplete)
     {
+        ArgumentNullException.ThrowIfNull(properties);
         Type = type;
-        Properties = properties;
+        _properties = properties;
+        var members = new GeneratedMember[properties.Count];
+        for (var i = 0; i < members.Length; i++)
+        {
+            members[i] = new GeneratedMember(properties[i].Name, properties[i].Nullability, properties[i].CanSet);
+        }
+
+        Members = members;
+        Constructors = constructors;
+        IsComplete = isComplete;
+    }
+
+    private protected GeneratedEntityInfo(
+        [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+        IReadOnlyList<GeneratedMember> members,
+        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
+        IReadOnlyList<GeneratedConstructor>? constructors,
+        bool isComplete)
+    {
+        ArgumentNullException.ThrowIfNull(members);
+        ArgumentNullException.ThrowIfNull(createProperties);
+        Type = type;
+        Members = members;
+        _createProperties = createProperties;
         Constructors = constructors;
         IsComplete = isComplete;
     }
@@ -83,7 +110,17 @@ public abstract class GeneratedEntityInfo
     /// Typed accessors for the instance properties a model can map (including non-public and init-only setters and backing
     /// fields via <c>[UnsafeAccessor]</c>, MAP-6). A member without an entry falls back to reflection.
     /// </summary>
-    public IReadOnlyList<GeneratedPropertyAccessor> Properties { get; }
+    /// <remarks>
+    /// Generated code passes a factory for these, so the typed accessors (and their generic instantiations) are only
+    /// created for types an application reads or writes, not for every type at start-up; see <see cref="Members"/>.
+    /// </remarks>
+    public IReadOnlyList<GeneratedPropertyAccessor> Properties => _properties ?? CreateProperties();
+
+    /// <summary>
+    /// What building a model needs to know about the members <see cref="Properties"/> covers, without creating the accessors:
+    /// the same members, by name.
+    /// </summary>
+    public IReadOnlyList<GeneratedMember> Members { get; }
 
     /// <summary>
     /// The instance constructors the runtime may bind (MAP-5), or <see langword="null"/> to inspect constructors by reflection.
@@ -96,6 +133,25 @@ public abstract class GeneratedEntityInfo
     /// <see langword="false"/> for types declared in another assembly (only public members are accessible there).
     /// </summary>
     public bool IsComplete { get; }
+
+    internal GeneratedMember? FindMember(string name)
+    {
+        foreach (var member in Members)
+        {
+            if (member.Name == name)
+            {
+                return member;
+            }
+        }
+
+        return null;
+    }
+
+    private IReadOnlyList<GeneratedPropertyAccessor> CreateProperties()
+    {
+        var created = _createProperties!() ?? throw new InvalidOperationException($"EF Micro: the generated accessors of '{Type.Name}' are missing.");
+        return Interlocked.CompareExchange(ref _properties, created, null) ?? created;
+    }
 
     internal GeneratedPropertyAccessor? FindAccessor(string name)
     {
@@ -125,6 +181,32 @@ public sealed class GeneratedEntityInfo<[DynamicallyAccessedMembers(DynamicTypes
         : base(typeof(T), properties, constructors, isComplete)
     {
     }
+
+    /// <param name="members">The mappable members, in the order <paramref name="createProperties"/> returns their accessors.</param>
+    /// <param name="createProperties">Creates the accessors for <paramref name="members"/>; called once, on first use.</param>
+    /// <param name="constructors">The bindable constructors, or <see langword="null"/> to inspect them by reflection.</param>
+    /// <param name="isComplete">Whether the type was declared in the generating compilation (see <see cref="GeneratedEntityInfo.IsComplete"/>).</param>
+    public GeneratedEntityInfo(
+        IReadOnlyList<GeneratedMember> members,
+        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
+        IReadOnlyList<GeneratedConstructor>? constructors = null,
+        bool isComplete = true)
+        : base(typeof(T), members, createProperties, constructors, isComplete)
+    {
+    }
+}
+
+/// <summary>A mappable member as the model builder sees it (<see cref="GeneratedEntityInfo.Members"/>).</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class GeneratedMember(string name, GeneratedNullability nullability, bool canSet)
+{
+    public string Name { get; } = name;
+
+    /// <summary>The compiler's nullability annotation (see <see cref="GeneratedPropertyAccessor.Nullability"/>).</summary>
+    public GeneratedNullability Nullability { get; } = nullability;
+
+    /// <summary>Whether the generated accessor can set the member (<see cref="PropertyAccessor.CanSet"/>).</summary>
+    public bool CanSet { get; } = canSet;
 }
 
 /// <summary>The nullability annotation of a member's type, as seen by the compiler.</summary>
@@ -162,6 +244,12 @@ public abstract class GeneratedPropertyAccessor : PropertyAccessor
 
     /// <summary>For collection navigations of a supported shape, creates and fills collections; otherwise <see langword="null"/>.</summary>
     public GeneratedCollectionFactory? Collection { get; }
+
+    /// <summary>
+    /// A typed column setter (no boxing) when the member can be set and <paramref name="mapping"/> reads its type with a
+    /// standard getter; otherwise <see langword="null"/>. Runs in the generic accessor, so the typed code exists under NativeAOT.
+    /// </summary>
+    internal abstract Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull);
 }
 
 /// <summary>A generated, typed accessor for a member of a class.</summary>
@@ -198,6 +286,11 @@ public sealed class GeneratedPropertyAccessor<TDeclaring, TProperty> : Generated
 
         Setter((TDeclaring)instance, (TProperty)value!);
     }
+
+    internal override Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull)
+        => Setter is not null && Query.Execution.TypedReader<TProperty>.CanRead(mapping)
+            ? new Query.Execution.TypedColumnSetter<TDeclaring, TProperty>(Setter, ordinal, checkNull && Query.Execution.TypedReader<TProperty>.CanBeNull)
+            : null;
 }
 
 /// <summary>Sets a member of a struct in place.</summary>
@@ -244,6 +337,11 @@ public sealed class GeneratedStructPropertyAccessor<TDeclaring, TProperty> : Gen
         ArgumentNullException.ThrowIfNull(instance);
         Setter(ref Unsafe.Unbox<TDeclaring>(instance), (TProperty)value!);
     }
+
+    internal override Query.Execution.ColumnSetter? CreateColumnSetter(int ordinal, Storage.TypeMapping mapping, bool checkNull)
+        => Setter is not null && Query.Execution.TypedReader<TProperty>.CanRead(mapping)
+            ? new Query.Execution.TypedStructColumnSetter<TDeclaring, TProperty>(Setter, ordinal, checkNull && Query.Execution.TypedReader<TProperty>.CanBeNull)
+            : null;
 }
 
 /// <summary>

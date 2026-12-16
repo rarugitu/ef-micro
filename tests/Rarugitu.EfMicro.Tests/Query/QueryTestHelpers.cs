@@ -22,4 +22,7 @@ internal static class QueryTestHelpers
 
     /// <summary>The number of query plans compiled so far for the context's model (QRY-10).</summary>
     public static int PlanCount(this MicroContext context) => ((QueryPipeline)context.Services.QueryPipeline).CompiledPlanCount;
+
+    /// <summary>The number of query shapes cached for the context's model (QRY-10).</summary>
+    public static int ShapeCount(this MicroContext context) => ((QueryPipeline)context.Services.QueryPipeline).CachedShapeCount;
 }

@@ -53,6 +53,7 @@ namespace Rarugitu.EfMicro.Generator
 
             var type = entity.FullyQualifiedName.TrimEnd('?');
             var externs = new StringBuilder();
+            var factories = new StringBuilder();
 
             sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
             foreach (var preserved in entity.PreservedOperators)
@@ -67,15 +68,18 @@ namespace Rarugitu.EfMicro.Generator
             sb.Append("        {\n");
             sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterEntity(new ").Append(Internal).Append("GeneratedEntityInfo<").Append(type).Append(">(\n");
 
-            // Properties
-            sb.Append("                new ").Append(Internal).Append("GeneratedPropertyAccessor[]\n");
+            // Members: what the model builder needs. The typed accessors are created on first use (CreateAccessors), so
+            // start-up does not instantiate them for every type.
+            sb.Append("                new ").Append(Internal).Append("GeneratedMember[]\n");
             sb.Append("                {\n");
             foreach (var member in entity.Members)
             {
-                sb.Append("                    ").Append(EmitAccessor(entity, type, member, externs)).Append(",\n");
+                sb.Append("                    new ").Append(Internal).Append("GeneratedMember(").Append(Literal(member.Name)).Append(", ")
+                    .Append(Nullability(member)).Append(", ").Append(member.Setter == AccessKind.None ? "false" : "true").Append("),\n");
             }
 
             sb.Append("                },\n");
+            sb.Append("                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor>>(CreateAccessors),\n");
 
             // Constructors
             if (entity.HasConstructors)
@@ -85,7 +89,7 @@ namespace Rarugitu.EfMicro.Generator
                 var index = 0;
                 foreach (var constructor in entity.Constructors)
                 {
-                    sb.Append("                    ").Append(EmitConstructor(type, constructor, index++, externs)).Append(",\n");
+                    sb.Append("                    ").Append(EmitConstructor(type, constructor, index++, externs, factories)).Append(",\n");
                 }
 
                 sb.Append("                },\n");
@@ -97,6 +101,17 @@ namespace Rarugitu.EfMicro.Generator
 
             sb.Append("                ").Append(entity.IsComplete ? "true" : "false").Append("));\n");
             sb.Append("        }\n");
+            sb.Append("\n");
+            sb.Append("        private static global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor> CreateAccessors()\n");
+            sb.Append("            => new ").Append(Internal).Append("GeneratedPropertyAccessor[]\n");
+            sb.Append("            {\n");
+            foreach (var member in entity.Members)
+            {
+                sb.Append("                ").Append(EmitAccessor(entity, type, member, externs)).Append(",\n");
+            }
+
+            sb.Append("            };\n");
+            sb.Append(factories);
             sb.Append(externs);
             sb.Append("    }\n}\n");
             return sb.ToString();
@@ -152,12 +167,7 @@ namespace Rarugitu.EfMicro.Generator
                     break;
             }
 
-            var nullability = Internal + "GeneratedNullability." + member.Nullability switch
-            {
-                NullabilityKind.NotNull => "NotNull",
-                NullabilityKind.Nullable => "Nullable",
-                _ => "Unknown",
-            };
+            var nullability = Nullability(member);
 
             if (isStruct)
             {
@@ -177,7 +187,15 @@ namespace Rarugitu.EfMicro.Generator
             return $"new {Internal}GeneratedPropertyAccessor<{type}, {propertyType}>({Literal(member.Name)}, {getter}, {setter}, {nullability}, {collection})";
         }
 
-        private static string EmitConstructor(string type, ConstructorModel constructor, int index, StringBuilder externs)
+        private static string Nullability(MemberModel member)
+            => Internal + "GeneratedNullability." + member.Nullability switch
+            {
+                NullabilityKind.NotNull => "NotNull",
+                NullabilityKind.Nullable => "Nullable",
+                _ => "Unknown",
+            };
+
+        private static string EmitConstructor(string type, ConstructorModel constructor, int index, StringBuilder externs, StringBuilder factories)
         {
             var names = constructor.Parameters.Count == 0
                 ? "global::System.Array.Empty<string>()"
@@ -186,10 +204,12 @@ namespace Rarugitu.EfMicro.Generator
                 ? "global::System.Type.EmptyTypes"
                 : "new global::System.Type[] { " + string.Join(", ", constructor.Parameters.Select(p => "typeof(" + p.TypeOfName + ")")) + " }";
 
-            string factory;
+            // A named method rather than a lambda: no closure class to load and initialize at start-up for every type.
+            var factory = "Construct_" + index;
+            string body;
             if (constructor.IsImplicitStructDefault)
             {
-                factory = $"static _ => default({type})";
+                body = $"default({type})";
             }
             else
             {
@@ -199,15 +219,16 @@ namespace Rarugitu.EfMicro.Generator
                     var accessor = "Constructor_" + index;
                     var parameters = string.Join(", ", constructor.Parameters.Select((p, i) => $"{p.TypeName} p{i}"));
                     AppendExtern(externs, "Constructor", null, $"{type} {accessor}({parameters})");
-                    factory = constructor.Parameters.Count == 0 ? $"static _ => {accessor}()" : $"static args => {accessor}({arguments})";
+                    body = $"{accessor}({arguments})";
                 }
                 else
                 {
-                    factory = constructor.Parameters.Count == 0 ? $"static _ => new {type}()" : $"static args => new {type}({arguments})";
+                    body = $"new {type}({arguments})";
                 }
             }
 
-            return $"new {Internal}GeneratedConstructor({names}, {types}, {factory}, {(constructor.IsPublic ? "true" : "false")}, {(constructor.IsImplicitStructDefault ? "true" : "false")})";
+            factories.Append("\n        private static object ").Append(factory).Append("(object?[] args) => ").Append(body).Append(";\n");
+            return $"new {Internal}GeneratedConstructor({names}, {types}, new global::System.Func<object?[], object>({factory}), {(constructor.IsPublic ? "true" : "false")}, {(constructor.IsImplicitStructDefault ? "true" : "false")})";
         }
 
         public static string EmitContext(ContextModel context, IReadOnlyList<ConfigurationModel> configurations)

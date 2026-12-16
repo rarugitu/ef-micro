@@ -31,7 +31,18 @@ public abstract class TypeMapping
         ArgumentNullException.ThrowIfNull(parameters.ProviderClrType);
         ArgumentException.ThrowIfNullOrEmpty(parameters.StoreType);
         Parameters = parameters;
+        HasTypedRead = this is BoolTypeMapping or ByteTypeMapping or ShortTypeMapping or IntTypeMapping or LongTypeMapping or FloatTypeMapping
+            or DoubleTypeMapping or DecimalTypeMapping or StringTypeMapping or GuidTypeMapping or ByteArrayTypeMapping or DateTimeTypeMapping
+            or DateTimeOffsetTypeMapping or DateOnlyTypeMapping or TimeOnlyTypeMapping or TimeSpanTypeMapping;
     }
+
+    /// <summary>
+    /// Whether <see cref="ReadProviderValue"/> is the standard typed getter for <see cref="ProviderClrType"/>
+    /// (<c>GetInt32</c>, <c>GetString</c>, <c>GetFieldValue&lt;T&gt;</c>, ...), so typed shapers may call that getter directly
+    /// instead of boxing (see <c>Query.Execution.TypedReader</c>). True for the standard mappings and their subclasses,
+    /// which must therefore keep reading <see cref="ProviderClrType"/> with that getter.
+    /// </summary>
+    internal bool HasTypedRead { get; }
 
     public TypeMappingParameters Parameters { get; }
 

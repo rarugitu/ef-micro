@@ -12,14 +12,28 @@ namespace Rarugitu.EfMicro.Query;
 /// The runtime query pipeline (ARCHITECTURE.md §6): parameter extraction → plan cache → preprocessing → translation →
 /// provider post-processing and SQL generation → execution. One instance per <see cref="ContextServices"/>.
 /// </summary>
-internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
+internal sealed class QueryPipeline : IQueryPipeline
 {
+    private readonly ContextServices services;
+
+    // Both plan caches are bounded (PlanCache.MaxEntries); the shape cache short-circuits parameter extraction on hits.
     private readonly PlanCache<QueryPlan> _cache = new();
+    private readonly QueryShapeCache _shapes = new();
+    private readonly Func<Expression, QueryPlan> _compile;
     private readonly PlanCache<WritePlan> _writeCache = new();
     private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
 
+    public QueryPipeline(ContextServices services)
+    {
+        this.services = services;
+        _compile = Compile;
+    }
+
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
     public int CompiledPlanCount => _cache.CompiledCount;
+
+    /// <summary>Number of query shapes cached in front of the plan cache (used by tests).</summary>
+    internal int CachedShapeCount => _shapes.Count;
 
     public IEnumerable<TResult> Enumerate<TResult>(MicroContext context, Expression query)
     {
@@ -109,7 +123,7 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(command, context, values);
         var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
-        var queryContext = new QueryContext(context, values);
+        var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
         ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
         var builder = new StringBuilder();
         AppendStatement(builder, plan.GetSql(queryContext.ParameterValues), queryContext);
@@ -121,7 +135,7 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(command, context, values);
         var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
-        var queryContext = new QueryContext(context, values);
+        var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
         ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
         return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
     }
@@ -153,21 +167,76 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
             return;
         }
 
-        var values = (Dictionary<string, object?>)queryContext.ParameterValues;
+        var values = queryContext.ParameterValues;
         foreach (var parameter in parameters)
         {
-            values[parameter.Name] = parameter.Compute(queryContext.Context, values);
+            values.Set(parameter.Name, parameter.Compute(queryContext.Context, values));
         }
     }
 
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
-        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-        var parameterized = ParameterExtractor.Extract(query, context, values);
-        var plan = _cache.GetOrAdd(parameterized, Compile);
-        var queryContext = new QueryContext(context, values);
-        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
-        return (plan, queryContext);
+        var analysis = QueryShapeCache.Analyze(query);
+        try
+        {
+            if (analysis is { } shape && _shapes.Find(query, shape) is { } entry && TryEvaluate(entry, shape.Slots, context) is { } cached)
+            {
+                var hit = new QueryContext(context, cached);
+                ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
+                return (entry.Plan, hit);
+            }
+
+            var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+            var sources = analysis is null ? null : new List<(Expression, Expression?)>();
+            var parameterized = ParameterExtractor.Extract(query, context, values, sources);
+            var plan = _cache.GetOrAdd(parameterized, _compile);
+            if (analysis is { } added)
+            {
+                _shapes.TryAdd(query, added, sources!, values.Keys, values.Count, plan);
+            }
+
+            var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
+            ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+            return (plan, queryContext);
+        }
+        finally
+        {
+            analysis?.Release();
+        }
+    }
+
+    /// <summary>
+    /// The parameter values of a cached shape, evaluated from its slots as the extractor would; <see langword="null"/>
+    /// when a captured query no longer has the cached root, which changes the shape (the regular path runs then).
+    /// </summary>
+    private static ParameterValues? TryEvaluate(QueryShapeCache.Entry entry, List<Expression> slots, MicroContext context)
+    {
+        var values = new object?[entry.Names.Length];
+        var next = 0;
+        for (var i = 0; i < slots.Count; i++)
+        {
+            var slot = slots[i];
+            var value = ParameterExtractor.EvaluateValue(slot, context);
+            var inlines = value is IQueryable && typeof(IQueryable).IsAssignableFrom(slot.Type);
+            if (entry.Kinds[i] == QueryShapeCache.SlotKind.InlinedRoot)
+            {
+                if (!inlines || !entry.Inlined[i]!.Equals(((IQueryable)value!).Expression))
+                {
+                    return null;
+                }
+
+                continue;
+            }
+
+            if (inlines)
+            {
+                return null;
+            }
+
+            values[next++] = value;
+        }
+
+        return new ParameterValues(entry.Names, values, entry.ValueCount);
     }
 
     private QueryPlan Compile(Expression query)

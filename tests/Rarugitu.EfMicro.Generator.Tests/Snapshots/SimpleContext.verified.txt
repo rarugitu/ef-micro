@@ -42,18 +42,29 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Blog.Post>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, string>("Title", static e => e.Title, static (e, v) => e.Title = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, string?>("Body", static e => e.Body, static (e, v) => e.Body = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Title", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Body", global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => new global::Blog.Post(), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, string>("Title", static e => e.Title, static (e, v) => e.Title = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Blog.Post, string?>("Body", static e => e.Body, static (e, v) => e.Body = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Blog.Post();
     }
 }
 

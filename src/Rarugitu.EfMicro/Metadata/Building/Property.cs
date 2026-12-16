@@ -95,7 +95,9 @@ internal sealed class Property : IProperty
 
     public TypeMapping TypeMapping { get; set; } = null!;
 
-    public PropertyAccessor Accessor { get; set; } = null!;
+    public LazyAccessor AccessorSource { get; set; } = null!;
+
+    public PropertyAccessor Accessor => field ??= AccessorSource.Accessor;
 
     private void ApplyAttributes()
     {
@@ -207,7 +209,9 @@ internal sealed class ComplexProperty : IComplexProperty
 
     public FieldInfo? FieldInfo => Member.Field;
 
-    public PropertyAccessor Accessor { get; set; } = null!;
+    public LazyAccessor AccessorSource { get; set; } = null!;
+
+    public PropertyAccessor Accessor => field ??= AccessorSource.Accessor;
 
     public override string ToString() => $"{DeclaringTypeBase.DisplayName}.{Name}";
 }
@@ -257,7 +261,7 @@ internal sealed class ForeignKey : IForeignKey
         => $"{Dependent.DisplayName}({string.Join(", ", PropertyList.Select(p => p.Name))}) -> {Principal.DisplayName}";
 }
 
-internal sealed class Navigation(MemberEntry member, EntityType declaringEntityType, EntityType targetEntityType, bool isCollection, ForeignKey foreignKey, bool isOnDependent, PropertyAccessor accessor)
+internal sealed class Navigation(MemberEntry member, EntityType declaringEntityType, EntityType targetEntityType, bool isCollection, ForeignKey foreignKey, bool isOnDependent, LazyAccessor accessor)
     : INavigation
 {
     public MemberEntry Member { get; } = member;
@@ -282,7 +286,7 @@ internal sealed class Navigation(MemberEntry member, EntityType declaringEntityT
 
     public FieldInfo? FieldInfo => Member.Field;
 
-    public PropertyAccessor Accessor { get; } = accessor;
+    public PropertyAccessor Accessor => field ??= accessor.Accessor;
 
     public override string ToString() => $"{DeclaringEntityType.DisplayName}.{Name}";
 }

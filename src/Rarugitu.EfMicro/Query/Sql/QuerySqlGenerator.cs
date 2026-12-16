@@ -17,7 +17,27 @@ public sealed class GeneratedSql(string commandText, IReadOnlyList<SqlParameterE
     /// </summary>
     public IReadOnlyDictionary<string, CollectionParameterSource>? CollectionParameters { get; init; }
 
+    private Tuple<string, string[]>? _prefixedNames;
+
     public override string ToString() => CommandText;
+
+    /// <summary>The parameter names with the provider's prefix, built once per statement text.</summary>
+    internal string[] PrefixedNames(string prefix)
+    {
+        if (_prefixedNames is { } cached && string.Equals(cached.Item1, prefix, StringComparison.Ordinal))
+        {
+            return cached.Item2;
+        }
+
+        var names = new string[Parameters.Count];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = prefix + Parameters[i].Name;
+        }
+
+        _prefixedNames = Tuple.Create(prefix, names);
+        return names;
+    }
 }
 
 /// <summary>How a collection parameter (a local collection in <c>Contains</c>, QRY-9) is sent.</summary>
