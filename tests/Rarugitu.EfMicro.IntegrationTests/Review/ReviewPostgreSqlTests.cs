@@ -257,17 +257,21 @@ public class ReviewPostgreSqlTests(ReviewPostgreSqlFixture fixture) : IClassFixt
     }
 
     /// <summary>
-    /// Ordering comparisons of an enum stored as a string compare the names alphabetically ('Paid' &lt; 'Pending'),
-    /// not the enum values. EF Core has the same pitfall; EF Micro should reject it or document it.
+    /// Ordering comparisons of an enum stored as a string would compare the names alphabetically ('Paid' &lt; 'Pending'),
+    /// not the enum values. EF Micro rejects them with a translation error (QRY-8) rather than returning wrong rows.
+    /// (Changed from expecting [2, 3]: the database cannot order text-stored enums by value, and the agreed fix is a
+    /// clear error with a hint, not a silent name comparison.)
     /// </summary>
     [Fact]
     public async Task Review_Greater_than_on_enum_stored_as_string_compares_names()
     {
         await using var db = fixture.CreateContext();
 
-        var actual = await db.RvItems.Where(i => i.Status > RvStatus.Pending).Select(i => i.Id).ToListAsync(TestContext.Current.CancellationToken);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.RvItems.Where(i => i.Status > RvStatus.Pending).Select(i => i.Id).ToListAsync(TestContext.Current.CancellationToken));
 
-        Assert.Equal([2, 3], actual.Order()); // actual: [3]
+        Assert.Contains("stored as text", error.Message);
+        Assert.Contains("Contains", error.Message);
     }
 
     // ---------------------------------------------------------------- set operations
