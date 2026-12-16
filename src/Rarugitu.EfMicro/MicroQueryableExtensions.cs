@@ -101,70 +101,70 @@ public static class MicroQueryableExtensions
     // ------------------------------------------------------------------ single results and aggregates
 
     public static Task<TSource> FirstAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, TSource>(Queryable.First).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.First ??= new Func<IQueryable<TSource>, TSource>(Queryable.First).Method, source, cancellationToken);
 
     public static Task<TSource> FirstAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.First).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.FirstPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.First).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource?> FirstOrDefaultAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, TSource?>(Queryable.FirstOrDefault).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.FirstOrDefault ??= new Func<IQueryable<TSource>, TSource?>(Queryable.FirstOrDefault).Method, source, cancellationToken);
 
     public static Task<TSource?> FirstOrDefaultAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.FirstOrDefault).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.FirstOrDefaultPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.FirstOrDefault).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource> SingleAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, TSource>(Queryable.Single).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.Single ??= new Func<IQueryable<TSource>, TSource>(Queryable.Single).Method, source, cancellationToken);
 
     public static Task<TSource> SingleAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.Single).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.SinglePredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.Single).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource?> SingleOrDefaultAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, TSource?>(Queryable.SingleOrDefault).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.SingleOrDefault ??= new Func<IQueryable<TSource>, TSource?>(Queryable.SingleOrDefault).Method, source, cancellationToken);
 
     public static Task<TSource?> SingleOrDefaultAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.SingleOrDefault).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.SingleOrDefaultPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.SingleOrDefault).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource> LastAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, TSource>(Queryable.Last).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.Last ??= new Func<IQueryable<TSource>, TSource>(Queryable.Last).Method, source, cancellationToken);
 
     public static Task<TSource> LastAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.Last).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.LastPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource>(Queryable.Last).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource?> LastOrDefaultAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, TSource?>(Queryable.LastOrDefault).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.LastOrDefault ??= new Func<IQueryable<TSource>, TSource?>(Queryable.LastOrDefault).Method, source, cancellationToken);
 
     public static Task<TSource?> LastOrDefaultAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource?>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.LastOrDefault).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, TSource?>(Operators<TSource>.LastOrDefaultPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, TSource?>(Queryable.LastOrDefault).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<bool> AnyAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, bool>(new Func<IQueryable<TSource>, bool>(Queryable.Any).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, bool>(Operators<TSource>.Any ??= new Func<IQueryable<TSource>, bool>(Queryable.Any).Method, source, cancellationToken);
 
     public static Task<bool> AnyAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, bool>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, bool>(Queryable.Any).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, bool>(Operators<TSource>.AnyPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, bool>(Queryable.Any).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<bool> AllAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, bool>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, bool>(Queryable.All).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, bool>(Operators<TSource>.AllPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, bool>(Queryable.All).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<int> CountAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, int>(new Func<IQueryable<TSource>, int>(Queryable.Count).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, int>(Operators<TSource>.Count ??= new Func<IQueryable<TSource>, int>(Queryable.Count).Method, source, cancellationToken);
 
     public static Task<int> CountAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, int>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, int>(Queryable.Count).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, int>(Operators<TSource>.CountPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, int>(Queryable.Count).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<long> LongCountAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, long>(new Func<IQueryable<TSource>, long>(Queryable.LongCount).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, long>(Operators<TSource>.LongCount ??= new Func<IQueryable<TSource>, long>(Queryable.LongCount).Method, source, cancellationToken);
 
     public static Task<long> LongCountAsync<TSource>(this IQueryable<TSource> source, Expression<Func<TSource, bool>> predicate, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, long>(new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, long>(Queryable.LongCount).Method, source, cancellationToken, Quote(predicate));
+        => ExecuteAsync<TSource, long>(Operators<TSource>.LongCountPredicate ??= new Func<IQueryable<TSource>, Expression<Func<TSource, bool>>, long>(Queryable.LongCount).Method, source, cancellationToken, Quote(predicate));
 
     public static Task<TSource> MinAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, TSource?>(Queryable.Min).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.Min ??= new Func<IQueryable<TSource>, TSource?>(Queryable.Min).Method, source, cancellationToken);
 
     public static Task<TResult> MinAsync<TSource, TResult>(this IQueryable<TSource> source, Expression<Func<TSource, TResult>> selector, CancellationToken cancellationToken = default)
         => ExecuteAsync<TSource, TResult>(new Func<IQueryable<TSource>, Expression<Func<TSource, TResult>>, TResult?>(Queryable.Min).Method, source, cancellationToken, Quote(selector));
 
     public static Task<TSource> MaxAsync<TSource>(this IQueryable<TSource> source, CancellationToken cancellationToken = default)
-        => ExecuteAsync<TSource, TSource>(new Func<IQueryable<TSource>, TSource?>(Queryable.Max).Method, source, cancellationToken);
+        => ExecuteAsync<TSource, TSource>(Operators<TSource>.Max ??= new Func<IQueryable<TSource>, TSource?>(Queryable.Max).Method, source, cancellationToken);
 
     public static Task<TResult> MaxAsync<TSource, TResult>(this IQueryable<TSource> source, Expression<Func<TSource, TResult>> selector, CancellationToken cancellationToken = default)
         => ExecuteAsync<TSource, TResult>(new Func<IQueryable<TSource>, Expression<Func<TSource, TResult>>, TResult?>(Queryable.Max).Method, source, cancellationToken, Quote(selector));
@@ -420,11 +420,65 @@ public static class MicroQueryableExtensions
     private static IQueryable<TEntity> Modify<TEntity>(MethodInfo method, IQueryable<TEntity> source)
         => Provider(source).CreateQuery<TEntity>(Expression.Call(null, method, source.Expression));
 
-    private static Task<TResult> ExecuteAsync<TSource, TResult>(MethodInfo operatorMethod, IQueryable<TSource> source, CancellationToken cancellationToken, params Expression[] arguments)
+    private static Task<TResult> ExecuteAsync<TSource, TResult>(MethodInfo operatorMethod, IQueryable<TSource> source, CancellationToken cancellationToken)
     {
         var provider = Provider(source);
-        var call = Expression.Call(null, operatorMethod, [source.Expression, .. arguments]);
-        return provider.ExecuteAsync<TResult>(call, cancellationToken);
+        return provider.ExecuteAsync<TResult>(Expression.Call(operatorMethod, source.Expression), cancellationToken);
+    }
+
+    private static Task<TResult> ExecuteAsync<TSource, TResult>(MethodInfo operatorMethod, IQueryable<TSource> source, CancellationToken cancellationToken, Expression argument)
+    {
+        var provider = Provider(source);
+        return provider.ExecuteAsync<TResult>(Expression.Call(operatorMethod, source.Expression, argument), cancellationToken);
+    }
+
+    /// <summary>
+    /// The <see cref="Queryable"/> operator methods per element type, looked up once (a delegate's <c>Method</c> is a
+    /// reflection lookup). The delegates name the generic instantiation statically, so this stays NativeAOT-safe.
+    /// </summary>
+    private static class Operators<TSource>
+    {
+        public static MethodInfo? First;
+
+        public static MethodInfo? FirstPredicate;
+
+        public static MethodInfo? FirstOrDefault;
+
+        public static MethodInfo? FirstOrDefaultPredicate;
+
+        public static MethodInfo? Single;
+
+        public static MethodInfo? SinglePredicate;
+
+        public static MethodInfo? SingleOrDefault;
+
+        public static MethodInfo? SingleOrDefaultPredicate;
+
+        public static MethodInfo? Last;
+
+        public static MethodInfo? LastPredicate;
+
+        public static MethodInfo? LastOrDefault;
+
+        public static MethodInfo? LastOrDefaultPredicate;
+
+        public static MethodInfo? Any;
+
+        public static MethodInfo? AnyPredicate;
+
+        public static MethodInfo? AllPredicate;
+
+        public static MethodInfo? Count;
+
+        public static MethodInfo? CountPredicate;
+
+        public static MethodInfo? LongCount;
+
+        public static MethodInfo? LongCountPredicate;
+
+        public static MethodInfo? Min;
+
+        public static MethodInfo? Max;
     }
 
     private static UnaryExpression Quote(LambdaExpression lambda)

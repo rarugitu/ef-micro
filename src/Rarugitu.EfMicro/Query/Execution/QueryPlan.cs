@@ -9,11 +9,11 @@ using Rarugitu.EfMicro.Storage;
 namespace Rarugitu.EfMicro.Query.Execution;
 
 /// <summary>Per-execution state: the context and the parameter values (extracted and computed).</summary>
-internal sealed class QueryContext(MicroContext context, IReadOnlyDictionary<string, object?> parameterValues)
+internal sealed class QueryContext(MicroContext context, ParameterValues parameterValues)
 {
     public MicroContext Context { get; } = context;
 
-    public IReadOnlyDictionary<string, object?> ParameterValues { get; } = parameterValues;
+    public ParameterValues ParameterValues { get; } = parameterValues;
 }
 
 /// <summary>One SQL statement of a plan (a plan has several with AsSplitQuery).</summary>
@@ -86,8 +86,12 @@ internal sealed class StatementPlan
     internal static void AddParameters(DbCommand command, GeneratedSql sql, IReadOnlyDictionary<string, object?> values, string prefix, DatabaseProvider provider)
     {
         Dictionary<string, List<object?>>? collections = null;
-        foreach (var parameter in sql.Parameters)
+        var parameters = sql.Parameters;
+        var names = sql.PrefixedNames(prefix);
+        for (var i = 0; i < names.Length; i++)
         {
+            var parameter = parameters[i];
+            var name = names[i];
             var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the parameter '{parameter.Name}' has no type mapping.");
             if (sql.CollectionParameters is { } sources && sources.TryGetValue(parameter.Name, out var source))
             {
@@ -101,13 +105,13 @@ internal sealed class StatementPlan
                 switch (source.Kind)
                 {
                     case CollectionParameterKind.Element:
-                        command.Parameters.Add(source.ElementMapping.CreateParameter(command, prefix + parameter.Name, items[source.Index], nullable: false));
+                        command.Parameters.Add(source.ElementMapping.CreateParameter(command, name, items[source.Index], nullable: false));
                         break;
                     case CollectionParameterKind.Json:
-                        command.Parameters.Add(mapping.CreateParameter(command, prefix + parameter.Name, ToJson(items, source.ElementMapping), nullable: false));
+                        command.Parameters.Add(mapping.CreateParameter(command, name, ToJson(items, source.ElementMapping), nullable: false));
                         break;
                     default:
-                        command.Parameters.Add(provider.CreateQuerySqlGenerator().CreateCollectionParameter(command, prefix + parameter.Name, source, values.GetValueOrDefault(source.CollectionName)));
+                        command.Parameters.Add(provider.CreateQuerySqlGenerator().CreateCollectionParameter(command, name, source, values.GetValueOrDefault(source.CollectionName)));
                         break;
                 }
 
@@ -119,7 +123,7 @@ internal sealed class StatementPlan
                 throw new InvalidOperationException($"EF Micro: no value was extracted for the query parameter '{parameter.Name}'.");
             }
 
-            command.Parameters.Add(mapping.CreateParameter(command, prefix + parameter.Name, value, parameter.IsNullable));
+            command.Parameters.Add(mapping.CreateParameter(command, name, value, parameter.IsNullable));
         }
     }
 

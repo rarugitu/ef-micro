@@ -301,7 +301,67 @@ internal static class QueryExecutor
         return Result<TResult>(plan, first);
     }
 
-    public static async Task<TResult> ExecuteSingleAsync<TResult>(QueryPlan plan, QueryContext queryContext, CancellationToken cancellationToken)
+    public static Task<TResult> ExecuteSingleAsync<TResult>(QueryPlan plan, QueryContext queryContext, CancellationToken cancellationToken)
+        => plan.Mode == ShapingMode.Simple
+            ? ExecuteSimpleSingleAsync<TResult>(plan, queryContext, cancellationToken)
+            : ExecuteSingleFromSequenceAsync<TResult>(plan, queryContext, cancellationToken);
+
+    /// <summary>
+    /// <see cref="EnumerateAsync{T}"/> for at most two rows of a plan without collections, in one state machine instead
+    /// of an async iterator driven by another one. Same steps in the same order: the second row of Single is shaped
+    /// before the error, and the command is logged before the connection is returned.
+    /// </summary>
+    private static async Task<TResult> ExecuteSimpleSingleAsync<TResult>(QueryPlan plan, QueryContext queryContext, CancellationToken cancellationToken)
+    {
+        var context = queryContext.Context;
+        WarnIfNeeded(plan, queryContext);
+        var found = false;
+        object? first = null;
+        {
+            await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
+            var shaper = plan.CreateShaperContext(queryContext);
+            await using var command = plan.Statements[0].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+            var logger = context.Options.Logger;
+            var start = Stopwatch.GetTimestamp();
+            var rows = 0;
+            DbDataReader reader;
+            try
+            {
+                reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                logger.CommandError(command, start, e);
+                throw;
+            }
+
+            try
+            {
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows++;
+                    first = plan.Shaper(shaper, reader);
+                    found = true;
+                    if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
+                        && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        rows++;
+                        _ = plan.Shaper(shaper, reader);
+                        throw new InvalidOperationException("Sequence contains more than one element");
+                    }
+                }
+            }
+            finally
+            {
+                await reader.DisposeAsync().ConfigureAwait(false);
+                logger.CommandExecuted(command, start, rows);
+            }
+        }
+
+        return found ? Result<TResult>(plan, first) : Empty<TResult>(plan);
+    }
+
+    private static async Task<TResult> ExecuteSingleFromSequenceAsync<TResult>(QueryPlan plan, QueryContext queryContext, CancellationToken cancellationToken)
     {
         await using var enumerator = EnumerateAsync<object?>(plan, queryContext, cancellationToken).GetAsyncEnumerator(cancellationToken);
         if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
