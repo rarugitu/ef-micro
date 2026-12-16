@@ -44,16 +44,6 @@ internal static class SampleSections
 /// <summary>
 /// EF Micro library bugs that only show under NativeAOT. Sections keep the affected checks, wrapped in
 /// <see cref="SampleRunner.KnownLibraryIssueAsync"/>: they must pass under JIT, and are reported as [known] under AOT.
+/// None are open (AOT-1, expression printing, was fixed by EF Micro's own expression printer).
 /// </summary>
-internal static class KnownLibraryIssues
-{
-    /// <summary>
-    /// TranslationErrors.Print calls Expression.ToString(). For EF Micro's extension nodes, ExpressionStringBuilder.VisitExtension
-    /// calls node.GetType().GetMethod("ToString", Type.EmptyTypes)!, which is null under NativeAOT, so it throws
-    /// NullReferenceException. Hit by (a) client evaluation in the final projection, where TryTranslateSql formats the
-    /// error of the attempted SQL translation eagerly and the NRE escapes its InvalidOperationException filter, (b) every
-    /// untranslatable query (NRE instead of the QRY-8 InvalidOperationException), and (c) PlanCompiler.Compile's
-    /// WarningQueryText for plans with 2+ collection nodes (nested collection projections).
-    /// </summary>
-    public const string ExpressionPrinting = "AOT-1 Expression.ToString() of EF Micro extension nodes throws NullReferenceException (TranslationErrors.Print)";
-}
+internal static class KnownLibraryIssues;
