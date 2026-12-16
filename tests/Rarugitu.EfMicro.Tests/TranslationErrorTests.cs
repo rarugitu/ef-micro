@@ -15,27 +15,21 @@ public class TranslationErrorTests
     }
 
     [Fact]
-    public void Navigations_in_queries_are_not_implemented_yet()
+    [Trait("Requirement", "QRY-8")]
+    public void Client_evaluation_outside_the_final_projection_is_rejected()
     {
-        var error = Assert.Throws<NotImplementedException>(() => _db.Customers.Where(c => c.Orders.Count > 1).ToQueryString());
+        var error = Assert.Throws<InvalidOperationException>(() => _db.Products.OrderBy(p => Describe(p.Name)).ToQueryString());
 
-        Assert.Equal("EF Micro: navigations in queries ('Customer.Orders') not implemented yet (REL-2).", error.Message);
+        Assert.Contains("could not be translated to SQL", error.Message);
     }
 
     [Fact]
-    public void Not_yet_implemented_operators_say_so()
+    [Trait("Requirement", "QRY-8")]
+    public void Client_evaluation_in_the_final_projection_is_allowed()
     {
-        var error = Assert.Throws<NotImplementedException>(() => _db.Products.Select(p => p.Name).ToQueryString());
+        var sql = _db.Products.Select(p => Describe(p.Name)).ToQueryString();
 
-        Assert.Equal("EF Micro: the LINQ operator 'Select' in this form not implemented yet (QRY-2).", error.Message);
-    }
-
-    [Fact]
-    public void Include_is_not_implemented_yet()
-    {
-        var error = Assert.Throws<NotImplementedException>(() => _db.Customers.Include(c => c.Orders).ToQueryString());
-
-        Assert.Contains("(REL-3)", error.Message);
+        Assert.Equal("SELECT \"p\".\"product_name\"\nFROM \"Products\" AS \"p\"", sql);
     }
 
     [Fact]
