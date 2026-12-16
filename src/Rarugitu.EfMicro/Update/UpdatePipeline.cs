@@ -1,42 +1,140 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
-using System.Diagnostics;
+using System.Globalization;
 using System.Linq.Expressions;
+using System.Text;
+using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
-using Rarugitu.EfMicro.Metadata.Building;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
-/// Implements entity writes. Insert SQL is built once per entity type (all values are parameters) and reused.
+/// Implements entity writes (WRT-*, CON-*, FLT-5, TX-1). Every write runs immediately; nothing is tracked. SQL is built
+/// once per entity type and shape (<see cref="EntityWritePlans"/>), so a warm write only reads the entity through the
+/// property accessors, sets parameter values and executes.
 /// </summary>
 internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 {
-    private readonly ConcurrentDictionary<IEntityType, InsertPlan> _insertPlans = new();
+    /// <summary>
+    /// Parameters kept free below the provider limit: SQL Server sends parameterized batches through sp_executesql,
+    /// whose own two parameters count towards the 2,100 limit.
+    /// </summary>
+    private const int ReservedParameters = 2;
+
+    private readonly ConcurrentDictionary<IEntityType, EntityWritePlans> _plans = new();
+
+    /// <summary>The FLT-5 translator; replaceable so the query area's filter translation can be plugged in.</summary>
+    internal IWriteFilterTranslator WriteFilterTranslator { get; set; } = new WriteFilterTranslator(services);
+
+    // ------------------------------------------------------------------ insert (WRT-1, WRT-2)
 
     public async Task InsertAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(entity);
-        var entityType = services.Model.GetEntityType(typeof(TEntity));
-        var plan = _insertPlans.GetOrAdd(entityType, CreateInsertPlan);
-
+        var plans = GetPlans(typeof(TEntity));
+        var plan = GetInsertPlan(plans);
         GenerateClientValues(plan, entity);
 
+        var values = ReadInsertValues(plan, entity);
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
         await using var command = lease.CreateCommand(plan.Sql.CommandText, context.Options.Provider!.CommandTimeout);
-        for (var i = 0; i < plan.Values.Count; i++)
+        AddInsertParameters(command, plan, values, 0);
+
+        var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
+        await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, 0, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
+            .ConfigureAwait(false);
+        WriteBack(plan.Returning, entity, generated, 0);
+    }
+
+    public async Task InsertRangeAsync<TEntity>(MicroContext context, IEnumerable<TEntity> entities, CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(entities);
+        var list = entities as IReadOnlyList<TEntity> ?? entities.ToList();
+        for (var i = 0; i < list.Count; i++)
         {
-            var property = plan.Values[i];
-            var parameter = plan.Sql.Parameters[i];
-            command.Parameters.Add(property.TypeMapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, ((Property)property).GetValueFromEntity(entity), parameter.IsNullable));
+            if (list[i] is null)
+            {
+                throw new ArgumentException($"EF Micro: InsertRangeAsync was passed a null entity at index {i}.", nameof(entities));
+            }
         }
 
-        var logger = context.Options.Logger;
-        var start = Stopwatch.GetTimestamp();
-        var rows = 0;
+        if (list.Count == 0)
+        {
+            return;
+        }
+
+        if (list.Count == 1)
+        {
+            await InsertAsync(context, list[0], cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var plans = GetPlans(typeof(TEntity));
+        var plan = GetInsertPlan(plans);
+        if (plan.HasClientGeneratedValues)
+        {
+            foreach (var entity in list)
+            {
+                GenerateClientValues(plan, entity);
+            }
+        }
+
+        var provider = context.Options.Provider!;
+        var rowsPerBatch = RowsPerBatch(plans.EntityType, plan, provider);
+        var returningCount = plan.Returning.Count;
+        var generated = returningCount == 0 ? [] : new object?[list.Count * returningCount];
+
+        await using (var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false))
+        {
+            // Several statements: atomic as a whole (TX-1). Generated values are written back only after the commit, so
+            // a failed range leaves the entities without database-generated values.
+            await using var atomic = await lease.BeginAtomicWriteAsync(cancellationToken).ConfigureAwait(false);
+            for (var offset = 0; offset < list.Count; offset += rowsPerBatch)
+            {
+                var rows = Math.Min(rowsPerBatch, list.Count - offset);
+                var sql = GetInsertBatchSql(plans, plan, rows);
+                await using var command = lease.CreateCommand(sql.CommandText, provider.CommandTimeout);
+                for (var row = 0; row < rows; row++)
+                {
+                    AddInsertParameters(command, plan, ReadInsertValues(plan, list[offset + row]), row);
+                }
+
+                var info = new CommandInfo(rows > 1 ? "BATCH INSERT" : "INSERT", plan.Table.Name, rows);
+                await ExecuteInsertAsync(context, plans.EntityType, plan, command, Slice(list, offset, rows), generated, offset, info, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await atomic.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (returningCount > 0)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                WriteBack(plan.Returning, list[i], generated, i);
+            }
+        }
+    }
+
+    private static async Task ExecuteInsertAsync(
+        MicroContext context,
+        IEntityType entityType,
+        InsertPlan plan,
+        DbCommand command,
+        IReadOnlyList<object> entities,
+        object?[] generated,
+        int offset,
+        CommandInfo info,
+        CancellationToken cancellationToken)
+    {
+        var scope = await CommandScope.StartAsync(context, command, info, cancellationToken).ConfigureAwait(false);
+        scope.Begin();
+        int rows;
         try
         {
             if (plan.Returning.Count == 0)
@@ -46,64 +144,102 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             else
             {
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                var count = plan.Returning.Count;
+                for (var row = 0; row < entities.Count; row++)
                 {
-                    throw new MicroUpdateException(
-                        $"EF Micro: the INSERT into '{entityType.TableName}' did not return the generated values.", entityType.ClrType, KeyValues(entityType, entity));
+                    if ((row > 0 && !await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+                        || !await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        throw new MicroUpdateException(
+                            $"EF Micro: the INSERT into '{plan.Table.Name}' did not return the generated values of row {offset + row}.",
+                            entityType.ClrType,
+                            KeyValues(entityType, entities[row]));
+                    }
+
+                    var start = (offset + row) * count;
+                    for (var i = 0; i < count; i++)
+                    {
+                        generated[start + i] = plan.Returning[i].TypeMapping.ReadValue(reader, i);
+                    }
                 }
 
-                rows = 1;
-                for (var i = 0; i < plan.Returning.Count; i++)
-                {
-                    var property = plan.Returning[i];
-                    SetValue(property, entity, property.TypeMapping.ReadValue(reader, i));
-                }
+                rows = entities.Count;
             }
         }
-        catch (DbException e)
+        catch (Exception e)
         {
-            logger.CommandError(command, start, e);
-            throw new MicroUpdateException(
-                $"EF Micro: inserting a '{entityType.DisplayName}' into '{entityType.TableName}' failed: {e.Message}", entityType.ClrType, KeyValues(entityType, entity), e);
+            await scope.FailAsync(e).ConfigureAwait(false);
+            if (Wrap(e, entityType, entities.Count == 1 ? entities[0] : null, "inserting", cancellationToken) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
+            throw;
         }
 
-        logger.CommandExecuted(command, start, rows);
+        await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task InsertRangeAsync<TEntity>(MicroContext context, IEnumerable<TEntity> entities, CancellationToken cancellationToken)
-        where TEntity : class
-        => throw new NotImplementedException("EF Micro: InsertRangeAsync not implemented yet (WRT-2).");
+    /// <summary>The largest number of rows per command that stays within the parameter limit and the batch size (WRT-2).</summary>
+    private static int RowsPerBatch(IEntityType entityType, InsertPlan plan, Providers.DatabaseProvider provider)
+    {
+        var maxBatch = Math.Max(1, provider.MaxBatchSize);
+        var parametersPerRow = plan.Values.Count;
+        if (parametersPerRow == 0)
+        {
+            return maxBatch;
+        }
 
-    public Task UpdateAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
-        where TEntity : class
-        => throw new NotImplementedException("EF Micro: UpdateAsync not implemented yet (WRT-3).");
+        var limit = provider.MaxParameterCount - ReservedParameters;
+        if (parametersPerRow > limit)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: inserting a '{entityType.DisplayName}' needs {parametersPerRow} parameters, more than the {provider.Name} limit of {provider.MaxParameterCount}.");
+        }
 
-    public Task UpdateAsync<TEntity>(MicroContext context, TEntity entity, LambdaExpression properties, CancellationToken cancellationToken)
-        where TEntity : class
-        => throw new NotImplementedException("EF Micro: partial UpdateAsync not implemented yet (WRT-9).");
+        return Math.Clamp(limit / parametersPerRow, 1, maxBatch);
+    }
 
-    public Task DeleteAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
-        where TEntity : class
-        => throw new NotImplementedException("EF Micro: DeleteAsync not implemented yet (WRT-4).");
+    private GeneratedSql GetInsertBatchSql(EntityWritePlans plans, InsertPlan plan, int rows)
+        => rows == 1
+            ? plan.Sql
+            : plans.InsertBatches.GetOrAdd(rows, static (count, state) => state.Self.RenderInsertBatch(state.Plan, count), (Self: this, Plan: plan));
+
+    private GeneratedSql RenderInsertBatch(InsertPlan plan, int rows)
+    {
+        var commands = new InsertCommand[rows];
+        var perRow = plan.Values.Count;
+        for (var row = 0; row < rows; row++)
+        {
+            var setters = new ColumnValueSetter[perRow];
+            for (var i = 0; i < perRow; i++)
+            {
+                setters[i] = new ColumnValueSetter(plan.ValueColumns[i], CreateParameter(row * perRow + i, plan.Values[i]));
+            }
+
+            commands[row] = new InsertCommand(plan.Table, setters, plan.ReturningColumns, plan.HasTriggers);
+        }
+
+        return services.Provider.UpdateSqlGenerator.GenerateBatch(commands);
+    }
+
+    private InsertPlan GetInsertPlan(EntityWritePlans plans) => plans.Insert ??= CreateInsertPlan(plans.EntityType);
 
     /// <summary>Builds the provider's INSERT for <paramref name="entityType"/> (exposed for SQL text tests).</summary>
     internal InsertPlan CreateInsertPlan(IEntityType entityType)
     {
-        if (entityType.IsKeyless)
-        {
-            throw new InvalidOperationException(
-                $"EF Micro: '{entityType.DisplayName}' is keyless{(entityType.IsView ? " (mapped to a view)" : string.Empty)} and cannot be inserted. Keyless entity types are read-only.");
-        }
+        EnsureWritable(entityType, "inserted");
 
         // Inserts are never constrained by query filters (FLT-6).
         var table = new TableExpression(entityType.TableName, entityType.Schema, string.Empty);
         var values = new List<IProperty>();
+        var valueColumns = new List<ColumnExpression>();
         var setters = new List<ColumnValueSetter>();
         var returning = new List<IProperty>();
         var returningColumns = new List<ColumnExpression>();
         foreach (var property in entityType.ColumnProperties)
         {
-            var column = new ColumnExpression(property.ColumnName, string.Empty, property.ClrType, property.TypeMapping, property.IsNullable);
+            var column = Column(property);
             if (IsStoreGeneratedOnInsert(property))
             {
                 returning.Add(property);
@@ -111,50 +247,558 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 continue;
             }
 
-            var nullable = property.IsNullable || property.ComplexPath.Any(c => c.IsNullable);
-            var parameter = new SqlParameterExpression("p" + values.Count, property.ClrType, property.TypeMapping, nullable);
+            setters.Add(new ColumnValueSetter(column, CreateParameter(values.Count, property)));
             values.Add(property);
-            setters.Add(new ColumnValueSetter(column, parameter));
+            valueColumns.Add(column);
         }
 
         var provider = services.Provider;
-        var command = new InsertCommand(table, setters, returningColumns, entityType.Triggers.Count > 0);
-        var sql = provider.UpdateSqlGenerator.Generate(command);
-        return new InsertPlan(sql, provider.CreateQuerySqlGenerator().ParameterPrefix, values, returning);
+        var hasTriggers = entityType.Triggers.Count > 0;
+        var sql = provider.UpdateSqlGenerator.Generate(new InsertCommand(table, setters, returningColumns, hasTriggers));
+        return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, hasTriggers);
+    }
+
+    private static object?[] ReadInsertValues(InsertPlan plan, object entity)
+    {
+        var values = new object?[plan.Values.Count];
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = ReadValue(plan.Values[i], entity);
+        }
+
+        return values;
+    }
+
+    private static void AddInsertParameters(DbCommand command, InsertPlan plan, object?[] values, int row)
+    {
+        var properties = plan.Values;
+        var first = row * properties.Count;
+        for (var i = 0; i < properties.Count; i++)
+        {
+            var property = properties[i];
+            command.Parameters.Add(property.TypeMapping.CreateParameter(
+                command,
+                plan.ParameterPrefix + "p" + (first + i).ToString(CultureInfo.InvariantCulture),
+                values[i],
+                IsNullableColumn(property)));
+        }
+    }
+
+    // ------------------------------------------------------------------ update and delete (WRT-3, WRT-4, WRT-9)
+
+    public Task UpdateAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        var plans = GetPlans(typeof(TEntity));
+        var plan = GetUpdatePlan(plans, context);
+        return ExecuteKeyedAsync(context, plans.EntityType, plan, entity, cancellationToken);
+    }
+
+    public Task UpdateAsync<TEntity>(MicroContext context, TEntity entity, LambdaExpression properties, CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(properties);
+        var plans = GetPlans(typeof(TEntity));
+        var plan = GetPartialUpdatePlan(plans, properties, context);
+        return ExecuteKeyedAsync(context, plans.EntityType, plan, entity, cancellationToken);
+    }
+
+    public Task DeleteAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        var plans = GetPlans(typeof(TEntity));
+        var plan = GetDeletePlan(plans, context);
+        return ExecuteKeyedAsync(context, plans.EntityType, plan, entity, cancellationToken);
+    }
+
+    /// <summary>The UPDATE of all columns (exposed for SQL text tests).</summary>
+    internal KeyedWritePlan GetUpdatePlan(IEntityType entityType, MicroContext context) => GetUpdatePlan(GetPlans(entityType), context);
+
+    /// <summary>A partial UPDATE (exposed for SQL text tests).</summary>
+    internal KeyedWritePlan GetPartialUpdatePlan(IEntityType entityType, LambdaExpression properties, MicroContext context)
+        => GetPartialUpdatePlan(GetPlans(entityType), properties, context);
+
+    /// <summary>The DELETE (exposed for SQL text tests).</summary>
+    internal KeyedWritePlan GetDeletePlan(IEntityType entityType, MicroContext context) => GetDeletePlan(GetPlans(entityType), context);
+
+    private KeyedWritePlan GetUpdatePlan(EntityWritePlans plans, MicroContext context)
+        => plans.Update ??= CreateUpdatePlan(plans, null, context);
+
+    private KeyedWritePlan GetDeletePlan(EntityWritePlans plans, MicroContext context)
+        => plans.Delete ??= CreateDeletePlan(plans, context);
+
+    private KeyedWritePlan GetPartialUpdatePlan(EntityWritePlans plans, LambdaExpression properties, MicroContext context)
+    {
+        EnsureWritable(plans.EntityType, "updated");
+        var selected = PartialUpdateSelector.Resolve(plans.EntityType, properties);
+        var columns = plans.EntityType.ColumnProperties;
+        var key = new StringBuilder();
+        foreach (var property in selected)
+        {
+            key.Append(IndexOf(columns, property)).Append(',');
+        }
+
+        var cacheKey = key.ToString();
+        if (plans.PartialUpdates.TryGetValue(cacheKey, out var plan))
+        {
+            return plan;
+        }
+
+        plan = CreateUpdatePlan(plans, selected, context);
+        return plans.PartialUpdates.GetOrAdd(cacheKey, plan);
+    }
+
+    private KeyedWritePlan CreateUpdatePlan(EntityWritePlans plans, IReadOnlyList<IProperty>? selected, MicroContext context)
+    {
+        var entityType = plans.EntityType;
+        EnsureWritable(entityType, "updated");
+        var sql = services.Provider.SqlExpressionFactory;
+        var parameters = new List<EntityParameter>();
+        var setters = new List<ColumnValueSetter>();
+        foreach (var property in selected ?? entityType.ColumnProperties.Where(IsUpdatable).ToArray())
+        {
+            setters.Add(new ColumnValueSetter(Column(property), AddParameter(parameters, property)));
+        }
+
+        // CON-2: SET Version = @v + 1 ... WHERE ... AND Version = @v; the entity is incremented only after success.
+        var token = entityType.ConcurrencyToken;
+        var versionCounter = token is { ConcurrencyTokenKind: ConcurrencyTokenKind.VersionCounter } ? token : null;
+        SqlParameterExpression? tokenParameter = null;
+        if (versionCounter is not null)
+        {
+            tokenParameter = AddParameter(parameters, versionCounter);
+            var one = sql.Constant(versionCounter.ClrType == typeof(long) ? 1L : 1, versionCounter.ClrType, versionCounter.TypeMapping);
+            setters.Add(new ColumnValueSetter(Column(versionCounter), sql.MakeBinary(SqlBinaryOperator.Add, tokenParameter, one)));
+        }
+
+        if (setters.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: '{entityType.DisplayName}' has no columns that UpdateAsync can write: every column is part of the key or generated by the database.");
+        }
+
+        var filter = plans.GetFilter(WriteFilterTranslator, context);
+        var predicate = KeyPredicate(entityType, parameters, tokenParameter, filter);
+        var returning = entityType.ColumnProperties.Where(p => !p.IsPrimaryKey && IsStoreGeneratedOnUpdate(p)).ToArray();
+        var command = new UpdateCommand(Table(entityType), setters, predicate, returning.Select(Column).ToArray(), entityType.Triggers.Count > 0);
+        return CreateKeyedPlan("UPDATE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, returning, versionCounter);
+    }
+
+    private KeyedWritePlan CreateDeletePlan(EntityWritePlans plans, MicroContext context)
+    {
+        var entityType = plans.EntityType;
+        EnsureWritable(entityType, "deleted");
+        var parameters = new List<EntityParameter>();
+        var filter = plans.GetFilter(WriteFilterTranslator, context);
+        var predicate = KeyPredicate(entityType, parameters, null, filter);
+        var command = new DeleteCommand(Table(entityType), predicate, entityType.Triggers.Count > 0);
+        return CreateKeyedPlan("DELETE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, [], null);
+    }
+
+    private KeyedWritePlan CreateKeyedPlan(
+        string operation,
+        SqlCommandExpression command,
+        GeneratedSql sql,
+        List<EntityParameter> parameters,
+        WriteFilter? filter,
+        IReadOnlyList<IProperty> returning,
+        IProperty? versionCounter)
+    {
+        var entityParameterNames = parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        return new KeyedWritePlan
+        {
+            Operation = operation,
+            Sql = sql,
+            ParameterPrefix = ParameterPrefix,
+            EntityParameters = parameters,
+            FilterParameters = sql.Parameters.Where(p => !entityParameterNames.Contains(p.Name)).ToArray(),
+            Filter = filter,
+            Returning = returning,
+            VersionCounter = versionCounter,
+            SelectsRowCount = returning.Count == 0 && services.Provider.UpdateSqlGenerator.SelectsRowCount(command),
+        };
+    }
+
+    /// <summary>
+    /// <c>key = @k [AND token = @t] [AND write filters]</c> (WRT-3, WRT-4, CON-1, CON-2, FLT-5), post-processed by the
+    /// provider (SQL Server needs boolean columns in filters as search conditions).
+    /// </summary>
+    private SqlExpression KeyPredicate(IEntityType entityType, List<EntityParameter> parameters, SqlParameterExpression? versionCounterParameter, WriteFilter? filter)
+    {
+        var sql = services.Provider.SqlExpressionFactory;
+        SqlExpression? predicate = null;
+        foreach (var keyProperty in entityType.PrimaryKey!.Properties)
+        {
+            predicate = sql.AndAlsoOptional(predicate, sql.Equal(Column(keyProperty), AddParameter(parameters, keyProperty, nullable: false)));
+        }
+
+        if (entityType.ConcurrencyToken is { } token)
+        {
+            var tokenParameter = versionCounterParameter ?? AddParameter(parameters, token);
+            predicate = sql.AndAlso(predicate!, sql.Equal(Column(token), tokenParameter));
+        }
+
+        if (filter is not null)
+        {
+            predicate = sql.AndAlso(predicate!, filter.Predicate);
+        }
+
+        var wrapper = new SelectExpression([], [Table(entityType)], predicate);
+        return ((SelectExpression)services.Provider.PostProcess(wrapper)).Predicate!;
+    }
+
+    private static async Task ExecuteKeyedAsync(MicroContext context, IEntityType entityType, KeyedWritePlan plan, object entity, CancellationToken cancellationToken)
+    {
+        // Read every value before leasing a connection, so invalid entities fail without touching the database.
+        var entityValues = new object?[plan.EntityParameters.Count];
+        for (var i = 0; i < entityValues.Length; i++)
+        {
+            entityValues[i] = ReadValue(plan.EntityParameters[i].Property, entity);
+        }
+
+        Dictionary<string, object?>? filterValues = null;
+        if (plan.Filter is not null)
+        {
+            filterValues = new Dictionary<string, object?>(StringComparer.Ordinal);
+            plan.Filter.AddParameterValues(context, filterValues);
+        }
+
+        await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(plan.Sql.CommandText, context.Options.Provider!.CommandTimeout);
+        for (var i = 0; i < entityValues.Length; i++)
+        {
+            var parameter = plan.EntityParameters[i];
+            command.Parameters.Add(parameter.Property.TypeMapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, entityValues[i], parameter.IsNullable));
+        }
+
+        foreach (var parameter in plan.FilterParameters)
+        {
+            if (!filterValues!.TryGetValue(parameter.Name, out var value))
+            {
+                throw new InvalidOperationException($"EF Micro: no value was evaluated for the write filter parameter '{parameter.Name}'.");
+            }
+
+            var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the write filter parameter '{parameter.Name}' has no type mapping.");
+            command.Parameters.Add(mapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, value, parameter.IsNullable));
+        }
+
+        var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
+        var scope = await CommandScope.StartAsync(context, command, new CommandInfo(plan.Operation, entityType.TableName), cancellationToken).ConfigureAwait(false);
+        scope.Begin();
+        int rows;
+        try
+        {
+            if (plan.Returning.Count > 0)
+            {
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                rows = 0;
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows = 1;
+                    for (var i = 0; i < generated.Length; i++)
+                    {
+                        generated[i] = plan.Returning[i].TypeMapping.ReadValue(reader, i);
+                    }
+                }
+            }
+            else if (plan.SelectsRowCount)
+            {
+                rows = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e)
+        {
+            await scope.FailAsync(e).ConfigureAwait(false);
+            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", cancellationToken) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
+            throw;
+        }
+
+        await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
+        if (rows == 0)
+        {
+            throw ConcurrencyFailure(entityType, plan, entity);
+        }
+
+        WriteBack(plan.Returning, entity, generated, 0);
+        if (plan.VersionCounter is { } versionCounter)
+        {
+            var current = versionCounter.Accessor.GetValue(entity);
+            SetValue(versionCounter, entity, current is long l ? l + 1 : (object)((int)current! + 1));
+        }
+    }
+
+    /// <summary>
+    /// CON-3, FLT-5: the same message for a missing row, a changed token and a row outside a write filter, so the
+    /// exception reveals nothing about rows the filter hides.
+    /// </summary>
+    private static MicroConcurrencyException ConcurrencyFailure(IEntityType entityType, KeyedWritePlan plan, object entity)
+    {
+        var keyValues = KeyValues(entityType, entity);
+        var verb = plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync";
+        var reasons = new List<string> { "the row does not exist (it may have been deleted)" };
+        if (entityType.ConcurrencyToken is { } token)
+        {
+            reasons.Add($"its concurrency token '{token.Name}' changed since the entity was read");
+        }
+
+        if (plan.Filter is not null)
+        {
+            reasons.Add("it is excluded by a query filter applied to writes");
+        }
+
+        var message = $"EF Micro: {verb} on '{entityType.DisplayName}' with key ({FormatKey(entityType, keyValues)}) affected 0 rows: "
+                      + string.Join(", or ", reasons) + ". Reload the entity and retry.";
+        return new MicroConcurrencyException(message, entityType.ClrType, keyValues);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private EntityWritePlans GetPlans(Type clrType) => GetPlans(services.Model.GetEntityType(clrType));
+
+    private EntityWritePlans GetPlans(IEntityType entityType) => _plans.GetOrAdd(entityType, static e => new EntityWritePlans(e));
+
+    private string ParameterPrefix => field ??= services.Provider.CreateQuerySqlGenerator().ParameterPrefix;
+
+    private static TableExpression Table(IEntityType entityType) => new(entityType.TableName, entityType.Schema, string.Empty);
+
+    private static ColumnExpression Column(IProperty property)
+        => new(property.ColumnName, string.Empty, property.ClrType, property.TypeMapping, IsNullableColumn(property));
+
+    private static SqlParameterExpression CreateParameter(int index, IProperty property)
+        => new("p" + index.ToString(CultureInfo.InvariantCulture), property.ClrType, property.TypeMapping, IsNullableColumn(property));
+
+    private static SqlParameterExpression AddParameter(List<EntityParameter> parameters, IProperty property, bool? nullable = null)
+    {
+        var isNullable = nullable ?? IsNullableColumn(property);
+        var parameter = new SqlParameterExpression("p" + parameters.Count.ToString(CultureInfo.InvariantCulture), property.ClrType, property.TypeMapping, isNullable);
+        parameters.Add(new EntityParameter(parameter.Name, property, isNullable));
+        return parameter;
+    }
+
+    /// <summary>A column can hold NULL when the property is nullable or sits inside an optional complex type (VAL-2).</summary>
+    private static bool IsNullableColumn(IProperty property)
+    {
+        if (property.IsNullable)
+        {
+            return true;
+        }
+
+        foreach (var complex in property.ComplexPath)
+        {
+            if (complex.IsNullable)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int IndexOf(IReadOnlyList<IProperty> list, IProperty property)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (ReferenceEquals(list[i], property))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static bool IsStoreGeneratedOnInsert(IProperty property)
         => property.IsRowVersion || (property.ValueGenerated != ValueGenerated.Never && !property.IsClientGenerated);
 
+    private static bool IsStoreGeneratedOnUpdate(IProperty property)
+        => property.IsRowVersion || (property.ValueGenerated == ValueGenerated.OnAddOrUpdate && !property.IsClientGenerated);
+
+    /// <summary>WRT-3: every mapped column except the key, store-generated columns and the concurrency token.</summary>
+    private static bool IsUpdatable(IProperty property)
+        => !property.IsPrimaryKey && !property.IsConcurrencyToken && !IsStoreGeneratedOnInsert(property);
+
+    private static void EnsureWritable(IEntityType entityType, string verb)
+    {
+        if (entityType.IsKeyless)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: '{entityType.DisplayName}' is keyless{(entityType.IsView ? " (mapped to a view)" : string.Empty)} and cannot be {verb}. Keyless entity types are read-only (MAP-8).");
+        }
+    }
+
+    /// <summary>
+    /// Reads a column value from the entity, walking complex properties. A null optional complex property yields NULL
+    /// for all its columns (VAL-2); a null required one is an error.
+    /// </summary>
+    private static object? ReadValue(IProperty property, object entity)
+    {
+        var current = entity;
+        var path = property.ComplexPath;
+        for (var i = 0; i < path.Count; i++)
+        {
+            var complex = path[i];
+            var next = complex.Accessor.GetValue(current);
+            if (next is null)
+            {
+                if (!complex.IsNullable)
+                {
+                    throw new InvalidOperationException(
+                        $"EF Micro: the required complex property '{complex.DeclaringType.DisplayName}.{complex.Name}' is null. Set it, or make it optional (nullable) to store NULL in all its columns (VAL-2).");
+                }
+
+                return null;
+            }
+
+            current = next;
+        }
+
+        return property.Accessor.GetValue(current);
+    }
+
+    /// <summary>Assigns version 7 Guids to client-generated keys that are still empty (MAP-10).</summary>
     private static void GenerateClientValues(InsertPlan plan, object entity)
     {
+        if (!plan.HasClientGeneratedValues)
+        {
+            return;
+        }
+
         foreach (var property in plan.Values)
         {
-            if (property.IsClientGenerated && ModelFinalizer.Unwrap(property.ClrType) == typeof(Guid))
+            if (!property.IsClientGenerated || (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) != typeof(Guid))
             {
-                var current = ((Property)property).GetValueFromEntity(entity);
-                if (current is null || (Guid)current == Guid.Empty)
+                continue;
+            }
+
+            var owner = entity;
+            foreach (var complex in property.ComplexPath)
+            {
+                owner = complex.Accessor.GetValue(owner);
+                if (owner is null)
                 {
-                    SetValue(property, entity, Guid.CreateVersion7());
+                    break;
                 }
+
+                if (owner.GetType().IsValueType)
+                {
+                    throw new InvalidOperationException(
+                        $"EF Micro: '{property.DeclaringType.DisplayName}.{property.Name}' is client-generated inside a struct complex type, so the generated value cannot be stored. Assign it yourself or make the complex type a class.");
+                }
+            }
+
+            if (owner is not null && IsEmptyGuid(property.Accessor.GetValue(owner)))
+            {
+                SetValue(property, owner, Guid.CreateVersion7());
             }
         }
     }
 
-    private static void SetValue(IProperty property, object entity, object? value)
+    private static bool IsEmptyGuid(object? value) => value is null || (value is Guid guid && guid == Guid.Empty);
+
+    private static void WriteBack(IReadOnlyList<IProperty> properties, object entity, object?[] values, int row)
+    {
+        var start = row * properties.Count;
+        for (var i = 0; i < properties.Count; i++)
+        {
+            SetValue(properties[i], entity, values[start + i]);
+        }
+    }
+
+    private static void SetValue(IProperty property, object instance, object? value)
     {
         if (!property.Accessor.CanSet)
         {
             throw new InvalidOperationException(
-                $"EF Micro: cannot write the generated value of '{property.DeclaringType.DisplayName}.{property.Name}' back to the entity because it has no setter or backing field. Add a setter (it may be private or init).");
+                $"EF Micro: cannot write the value of '{property.DeclaringType.DisplayName}.{property.Name}' back to the entity because it has no setter or backing field. Add a setter (it may be private or init).");
         }
 
-        property.Accessor.SetValue(entity, value);
+        property.Accessor.SetValue(instance, value);
     }
 
-    private static object?[] KeyValues(IEntityType entityType, object entity)
-        => entityType.PrimaryKey is { } key ? key.Properties.Select(p => ((Property)p).GetValueFromEntity(entity)).ToArray() : [];
-}
+    private static object?[] KeyValues(IEntityType entityType, object? entity)
+    {
+        if (entity is null || entityType.PrimaryKey is not { } key)
+        {
+            return [];
+        }
 
-/// <summary>A cached INSERT for one entity type.</summary>
-internal sealed record InsertPlan(GeneratedSql Sql, string ParameterPrefix, IReadOnlyList<IProperty> Values, IReadOnlyList<IProperty> Returning);
+        var values = new object?[key.Properties.Count];
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = key.Properties[i].Accessor.GetValue(entity);
+        }
+
+        return values;
+    }
+
+    private static string FormatKey(IEntityType entityType, object?[] values)
+    {
+        var key = entityType.PrimaryKey!.Properties;
+        var builder = new StringBuilder();
+        for (var i = 0; i < key.Count; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(", ");
+            }
+
+            builder.Append(key[i].Name).Append(" = ");
+            builder.Append(values[i] switch
+            {
+                null => "NULL",
+                string s => "'" + s + "'",
+                IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+                var v => v.ToString(),
+            });
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved. A provider error
+    /// caused by cancellation becomes <see cref="OperationCanceledException"/>.
+    /// </summary>
+    private static Exception? Wrap(Exception exception, IEntityType entityType, object? entity, string verb, CancellationToken cancellationToken)
+    {
+        if (exception is not DbException dbException)
+        {
+            return null;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new OperationCanceledException("EF Micro: the write was canceled.", dbException, cancellationToken);
+        }
+
+        var subject = entity is null ? $"'{entityType.DisplayName}' entities" : $"a '{entityType.DisplayName}'";
+        return new MicroUpdateException(
+            $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed: {dbException.Message}",
+            entityType.ClrType,
+            KeyValues(entityType, entity),
+            dbException);
+    }
+
+    private static IReadOnlyList<object> Slice<TEntity>(IReadOnlyList<TEntity> list, int offset, int count)
+        where TEntity : class
+    {
+        var slice = new object[count];
+        for (var i = 0; i < count; i++)
+        {
+            slice[i] = list[offset + i];
+        }
+
+        return slice;
+    }
+}

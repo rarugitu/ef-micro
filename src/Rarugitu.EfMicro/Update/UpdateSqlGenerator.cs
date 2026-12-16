@@ -5,8 +5,9 @@ using Rarugitu.EfMicro.Query.Sql;
 namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
-/// Renders single-row write commands with read-back of generated values (WRT-1, WRT-3, WRT-4). Columns in write
-/// predicates have an empty table alias and render unqualified. Providers override the read-back clauses.
+/// Renders single-row write commands with read-back of generated values (WRT-1, WRT-3, WRT-4), and batches of inserts
+/// (WRT-2). Columns in write predicates have an empty table alias and render unqualified. Providers override the
+/// read-back clauses. Stateless and thread-safe: every call creates its own <see cref="RenderContext"/>.
 /// </summary>
 [Experimental("EFMICRO001")]
 public abstract class UpdateSqlGenerator
@@ -20,6 +21,35 @@ public abstract class UpdateSqlGenerator
         AppendInsert(context, command);
         return context.ToGeneratedSql();
     }
+
+    /// <summary>
+    /// Renders several single-row INSERTs as one batched command (WRT-2). Each statement reads back its own generated
+    /// values as a separate result set, in statement order, so values map to rows by position.
+    /// </summary>
+    public virtual GeneratedSql GenerateBatch(IReadOnlyList<InsertCommand> commands)
+    {
+        ArgumentNullException.ThrowIfNull(commands);
+        var context = new RenderContext(CreateQuerySqlGenerator());
+        for (var i = 0; i < commands.Count; i++)
+        {
+            if (i > 0)
+            {
+                context.Sql.Append('\n');
+            }
+
+            context.CommandIndex = i;
+            AppendInsert(context, commands[i]);
+        }
+
+        return context.ToGeneratedSql();
+    }
+
+    /// <summary>
+    /// Whether the rendered <paramref name="command"/> ends with a <c>SELECT</c> of the affected row count instead of
+    /// relying on the ADO.NET rows-affected value (SQL Server counts rows changed by triggers too, WRT-7). Only consulted
+    /// for commands without read-back columns.
+    /// </summary>
+    public virtual bool SelectsRowCount(SqlCommandExpression command) => false;
 
     public virtual GeneratedSql Generate(UpdateCommand command)
     {
@@ -131,6 +161,9 @@ public abstract class UpdateSqlGenerator
         private readonly HashSet<string> _names = new(StringComparer.Ordinal);
 
         public QuerySqlGenerator Generator { get; } = generator;
+
+        /// <summary>The index of the statement being rendered within a batch (0 for single commands).</summary>
+        public int CommandIndex { get; set; }
 
         public StringBuilder Sql { get; } = new();
 

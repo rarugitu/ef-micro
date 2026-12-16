@@ -39,16 +39,6 @@ public class TranslationErrorTests
     }
 
     [Fact]
-    public async Task Writes_beyond_insert_are_not_implemented_yet()
-    {
-        var ct = TestContext.Current.CancellationToken;
-
-        Assert.Contains("(WRT-3)", (await Assert.ThrowsAsync<NotImplementedException>(() => _db.Products.UpdateAsync(new Product(), ct))).Message);
-        Assert.Contains("(WRT-4)", (await Assert.ThrowsAsync<NotImplementedException>(() => _db.Products.DeleteAsync(new Product(), ct))).Message);
-        Assert.Contains("(WRT-2)", (await Assert.ThrowsAsync<NotImplementedException>(() => _db.Products.InsertRangeAsync([], ct))).Message);
-    }
-
-    [Fact]
     public async Task Keyless_types_cannot_be_inserted()
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(

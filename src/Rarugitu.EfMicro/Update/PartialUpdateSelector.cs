@@ -1,0 +1,160 @@
+using System.Linq.Expressions;
+using Rarugitu.EfMicro.Metadata;
+
+namespace Rarugitu.EfMicro.Update;
+
+/// <summary>
+/// Resolves the property selector of a partial update (WRT-9): <c>e =&gt; new { e.Status, e.Total }</c>, a tuple
+/// <c>e =&gt; (e.Status, e.Total)</c>, or a single member <c>e =&gt; e.Status</c>. Members may be scalar properties,
+/// complex properties (all their columns) or members of complex properties (<c>e.Address.City</c>). Keys,
+/// store-generated properties, concurrency tokens, navigations and unmapped members are rejected.
+/// </summary>
+internal static class PartialUpdateSelector
+{
+    /// <summary>Returns the selected column properties in model column order (so equal selections share one plan).</summary>
+    public static IReadOnlyList<IProperty> Resolve(IEntityType entityType, LambdaExpression selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        if (selector.Parameters.Count != 1)
+        {
+            throw Invalid(selector, "the selector must have exactly one parameter, the entity.");
+        }
+
+        var parameter = selector.Parameters[0];
+        var body = StripConvert(selector.Body);
+        var members = body switch
+        {
+            NewExpression @new => @new.Arguments,
+            MemberExpression => [body],
+            _ => throw Invalid(selector, "use a member access (e => e.Status) or an anonymous type of members (e => new { e.Status, e.Total })."),
+        };
+
+        if (members.Count == 0)
+        {
+            throw Invalid(selector, "select at least one property.");
+        }
+
+        var selected = new HashSet<IProperty>(ReferenceEqualityComparer.Instance);
+        foreach (var member in members)
+        {
+            foreach (var property in ResolveMember(entityType, parameter, StripConvert(member), selector))
+            {
+                selected.Add(property);
+            }
+        }
+
+        return entityType.ColumnProperties.Where(selected.Contains).ToArray();
+    }
+
+    private static IEnumerable<IProperty> ResolveMember(IEntityType entityType, ParameterExpression parameter, Expression member, LambdaExpression selector)
+    {
+        var path = new List<string>();
+        var current = member;
+        while (current is MemberExpression access)
+        {
+            path.Add(access.Member.Name);
+            current = StripConvert(access.Expression!);
+        }
+
+        if (current != parameter || path.Count == 0)
+        {
+            throw Invalid(selector, $"'{member}' is not a member of the entity parameter '{parameter.Name}'.");
+        }
+
+        path.Reverse();
+        ITypeBase type = entityType;
+        var complexPath = new List<IComplexProperty>();
+        for (var i = 0; i < path.Count; i++)
+        {
+            var name = path[i];
+            var isLast = i == path.Count - 1;
+            if (type.FindProperty(name) is { } property)
+            {
+                if (!isLast)
+                {
+                    break;
+                }
+
+                Validate(entityType, property, selector);
+                return [property];
+            }
+
+            if (type.FindComplexProperty(name) is { } complex)
+            {
+                complexPath.Add(complex);
+                type = complex.ComplexType;
+                if (isLast)
+                {
+                    var columns = entityType.ColumnProperties.Where(p => StartsWith(p.ComplexPath, complexPath)).ToArray();
+                    foreach (var column in columns)
+                    {
+                        Validate(entityType, column, selector);
+                    }
+
+                    return columns;
+                }
+
+                continue;
+            }
+
+            if (type is IEntityType owner && owner.FindNavigation(name) is not null)
+            {
+                throw Invalid(selector, $"'{owner.DisplayName}.{name}' is a navigation. Writes are shallow (WRT-6): set the foreign key property instead.");
+            }
+
+            throw Invalid(selector, $"'{type.DisplayName}.{name}' is not a mapped property.");
+        }
+
+        throw Invalid(selector, $"'{member}' is not a mapped property.");
+    }
+
+    private static void Validate(IEntityType entityType, IProperty property, LambdaExpression selector)
+    {
+        var name = $"{property.DeclaringType.DisplayName}.{property.Name}";
+        if (property.IsPrimaryKey)
+        {
+            throw Invalid(selector, $"'{name}' is part of the primary key of '{entityType.DisplayName}'; keys identify the row and cannot be updated.");
+        }
+
+        if (property.IsConcurrencyToken)
+        {
+            throw Invalid(selector, $"'{name}' is the concurrency token; it is checked (and a version counter incremented) automatically.");
+        }
+
+        if (property.IsRowVersion || (property.ValueGenerated != ValueGenerated.Never && !property.IsClientGenerated))
+        {
+            throw Invalid(selector, $"'{name}' is generated by the database and cannot be written.");
+        }
+    }
+
+    private static bool StartsWith(IReadOnlyList<IComplexProperty> path, List<IComplexProperty> prefix)
+    {
+        if (path.Count < prefix.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < prefix.Count; i++)
+        {
+            if (!ReferenceEquals(path[i], prefix[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static Expression StripConvert(Expression expression)
+    {
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs } unary)
+        {
+            expression = unary.Operand;
+        }
+
+        return expression;
+    }
+
+    private static ArgumentException Invalid(LambdaExpression selector, string reason)
+        => new($"EF Micro: the property selector '{selector}' of UpdateAsync is invalid: {reason}", "properties");
+}
