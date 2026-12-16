@@ -39,7 +39,8 @@
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+  <!-- Packaged code only: CI builds map source paths to /_/, which would break tests that locate files via [CallerFilePath]. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(IsSrcProject)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
