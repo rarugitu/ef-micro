@@ -13,6 +13,12 @@ namespace Rarugitu.EfMicro.IntegrationTests.Spec;
 /// <summary>DIA: diagnostics. PRV: providers (runtime-observable parts).</summary>
 public abstract class DiaSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
 {
+    // Listeners match the test source by name: comparing against the static field inside ShouldListenTo can run
+    // while the field is still being initialized (creating the source calls back into the listeners).
+    private const string TestSourceName = "Spec.DiaSpecTests";
+
+    private static readonly ActivitySource TestSource = new(TestSourceName);
+
     private const string Secret = "s3cr3t-value-7781";
 
     private ShopDb LoggedShop(ILoggerFactory factory, bool sensitive = false)
@@ -132,33 +138,64 @@ public abstract class DiaSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
     [Trait("Requirement", "DIA-2")]
     public async Task Commands_emit_activities_with_database_semantic_convention_tags()
     {
+        // Activity listeners are process-global: spans from tests running in parallel are captured too,
+        // so only spans that are children of this test's own parent activity are considered.
         var activities = new List<Activity>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = s => s.Name.Contains("EfMicro", StringComparison.OrdinalIgnoreCase),
+            ShouldListenTo = s => s.Name == TestSourceName || s.Name.Contains("EfMicro", StringComparison.OrdinalIgnoreCase),
             Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = a => { lock (activities) { activities.Add(a); } },
         };
         ActivitySource.AddActivityListener(listener);
         await using var db = Fixture.Shop();
 
-        Assert.Equal(7, await db.Orders.CountAsync(Ct));
-
-        Activity[] snapshot;
-        lock (activities)
+        using (var parent = TestSource.StartActivity(nameof(Commands_emit_activities_with_database_semantic_convention_tags)))
         {
-            snapshot = [.. activities];
-        }
+            Assert.NotNull(parent);
+            Assert.Equal(7, await db.Orders.CountAsync(Ct));
 
-        var activity = Assert.Single(snapshot, a => (a.GetTagItem("db.query.text") as string ?? a.GetTagItem("db.statement") as string ?? string.Empty).Contains("Orders", StringComparison.Ordinal));
-        Assert.NotNull(activity.GetTagItem("db.system.name") ?? activity.GetTagItem("db.system"));
+            Activity[] mine;
+            lock (activities)
+            {
+                mine = [.. activities.Where(a => a.TraceId == parent.TraceId && a.ParentSpanId == parent.SpanId)];
+            }
+
+            var activity = Assert.Single(mine);
+            Assert.Contains("Orders", activity.GetTagItem("db.query.text") as string ?? activity.GetTagItem("db.statement") as string ?? string.Empty, StringComparison.Ordinal);
+            Assert.Equal(ActivityKind.Client, activity.Kind);
+            Assert.NotNull(activity.GetTagItem("db.system.name") ?? activity.GetTagItem("db.system"));
+        }
     }
 
     [Fact]
     [Trait("Requirement", "DIA-2")]
     public async Task Commands_record_duration_metrics()
     {
+        // Meter listeners are process-global as well. Measurements are recorded synchronously in the flow of the
+        // command, so the ambient activity identifies the ones caused by this test.
         var measurements = new List<string>();
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == TestSourceName,
+            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(activityListener);
+        using var parent = TestSource.StartActivity(nameof(Commands_record_duration_metrics));
+        Assert.NotNull(parent);
+        var traceId = parent.TraceId;
+
+        void Capture(Instrument instrument)
+        {
+            if (Activity.Current?.TraceId == traceId)
+            {
+                lock (measurements)
+                {
+                    measurements.Add(instrument.Name);
+                }
+            }
+        }
+
         using var listener = new MeterListener
         {
             InstrumentPublished = (instrument, l) =>
@@ -169,18 +206,17 @@ public abstract class DiaSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
                 }
             },
         };
-        listener.SetMeasurementEventCallback<double>((i, _, _, _) => { lock (measurements) { measurements.Add(i.Name); } });
-        listener.SetMeasurementEventCallback<long>((i, _, _, _) => { lock (measurements) { measurements.Add(i.Name); } });
-        listener.SetMeasurementEventCallback<int>((i, _, _, _) => { lock (measurements) { measurements.Add(i.Name); } });
+        listener.SetMeasurementEventCallback<double>((i, _, _, _) => Capture(i));
+        listener.SetMeasurementEventCallback<long>((i, _, _, _) => Capture(i));
+        listener.SetMeasurementEventCallback<int>((i, _, _, _) => Capture(i));
         listener.Start();
         await using var db = Fixture.Shop();
 
         Assert.Equal(5, await db.Customers.CountAsync(Ct));
-        listener.RecordObservableInstruments();
 
         lock (measurements)
         {
-            Assert.Contains(measurements, n => n.Contains("duration", StringComparison.OrdinalIgnoreCase));
+            Assert.Single(measurements, n => n.Contains("duration", StringComparison.OrdinalIgnoreCase));
         }
     }
 
