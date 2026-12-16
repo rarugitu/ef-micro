@@ -153,18 +153,29 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Address>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string>("Street", static e => e.Street, static (e, v) => Set_Street(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string>("City", static e => e.City, static (e, v) => Set_City(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string?>("PostCode", static e => e.PostCode, static (e, v) => Set_PostCode(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Street", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("City", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("PostCode", global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "Street", "City" }, new global::System.Type[] { typeof(string), typeof(string) }, static args => new global::Shop.Domain.Address((string)args[0]!, (string)args[1]!), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "Street", "City" }, new global::System.Type[] { typeof(string), typeof(string) }, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string>("Street", static e => e.Street, static (e, v) => Set_Street(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string>("City", static e => e.City, static (e, v) => Set_City(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Address, string?>("PostCode", static e => e.PostCode, static (e, v) => Set_PostCode(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Shop.Domain.Address((string)args[0]!, (string)args[1]!);
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "set_Street")]
         private static extern void Set_Street(global::Shop.Domain.Address instance, string value);
@@ -194,19 +205,31 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Catalog.Product>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, string>("Name", static e => e.Name, static (e, v) => e.Name = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, global::Shop.Domain.Catalog.Product[]>("Related", static e => e.Related, static (e, v) => e.Related = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.Catalog.Product>(null)),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, int?>("ProductId", static e => e.ProductId, static (e, v) => e.ProductId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Name", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Related", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("ProductId", global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => new global::Shop.Domain.Catalog.Product(), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, string>("Name", static e => e.Name, static (e, v) => e.Name = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, global::Shop.Domain.Catalog.Product[]>("Related", static e => e.Related, static (e, v) => e.Related = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.Catalog.Product>(null)),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Catalog.Product, int?>("ProductId", static e => e.ProductId, static (e, v) => e.ProductId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Shop.Domain.Catalog.Product();
     }
 }
 
@@ -227,29 +250,42 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Customer>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, int>("Id", static e => e.Id, static (e, v) => Set_Id(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, string>("Name", static e => e.Name, static (e, v) => Set_Name(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, string?>("Email", static e => e.Email, static (e, v) => e.Email = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, global::Shop.Domain.Address>("Address", static e => e.Address, static (e, v) => e.Address = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, global::System.Collections.Generic.List<global::Shop.Domain.Order>>("Orders", static e => e.Orders, static (e, v) => e.Orders = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.Order>(static n => new global::System.Collections.Generic.List<global::Shop.Domain.Order>(n))),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Name", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Email", global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Address", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Orders", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => Constructor_0(), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, int>("Id", static e => e.Id, static (e, v) => Set_Id(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, string>("Name", static e => e.Name, static (e, v) => Set_Name(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, string?>("Email", static e => e.Email, static (e, v) => e.Email = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, global::Shop.Domain.Address>("Address", static e => e.Address, static (e, v) => e.Address = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Customer, global::System.Collections.Generic.List<global::Shop.Domain.Order>>("Orders", static e => e.Orders, static (e, v) => e.Orders = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.Order>(static n => new global::System.Collections.Generic.List<global::Shop.Domain.Order>(n))),
+            };
+
+        private static object Construct_0(object?[] args) => Constructor_0();
+
+        [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]
+        private static extern global::Shop.Domain.Customer Constructor_0();
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "set_Id")]
         private static extern void Set_Id(global::Shop.Domain.Customer instance, int value);
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "set_Name")]
         private static extern void Set_Name(global::Shop.Domain.Customer instance, string value);
-
-        [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]
-        private static extern global::Shop.Domain.Customer Constructor_0();
     }
 }
 
@@ -270,17 +306,27 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Dimensions>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedStructPropertyAccessor<global::Shop.Domain.Dimensions, int>("Width", static e => e.Width, static (ref global::Shop.Domain.Dimensions e, int v) => e.Width = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedStructPropertyAccessor<global::Shop.Domain.Dimensions, int>("Height", static e => e.Height, static (ref global::Shop.Domain.Dimensions e, int v) => e.Height = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Width", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Height", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => default(global::Shop.Domain.Dimensions), true, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, true),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedStructPropertyAccessor<global::Shop.Domain.Dimensions, int>("Width", static e => e.Width, static (ref global::Shop.Domain.Dimensions e, int v) => e.Width = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull),
+                new global::Rarugitu.EfMicro.Internal.GeneratedStructPropertyAccessor<global::Shop.Domain.Dimensions, int>("Height", static e => e.Height, static (ref global::Shop.Domain.Dimensions e, int v) => e.Height = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull),
+            };
+
+        private static object Construct_0(object?[] args) => default(global::Shop.Domain.Dimensions);
     }
 }
 
@@ -301,27 +347,39 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Note>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Note, int>("Id", static e => e.Id, static (e, v) => Field_Id(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Note, string>("Text", static e => e.Text, static (e, v) => Field_Text(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Text", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => Constructor_0(), false, false),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "id", "text" }, new global::System.Type[] { typeof(int), typeof(string) }, static args => new global::Shop.Domain.Note((int)args[0]!, (string)args[1]!), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), false, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "id", "text" }, new global::System.Type[] { typeof(int), typeof(string) }, new global::System.Func<object?[], object>(Construct_1), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Note, int>("Id", static e => e.Id, static (e, v) => Field_Id(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Note, string>("Text", static e => e.Text, static (e, v) => Field_Text(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+            };
+
+        private static object Construct_0(object?[] args) => Constructor_0();
+
+        private static object Construct_1(object?[] args) => new global::Shop.Domain.Note((int)args[0]!, (string)args[1]!);
+
+        [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]
+        private static extern global::Shop.Domain.Note Constructor_0();
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "<Id>k__BackingField")]
         private static extern ref int Field_Id(global::Shop.Domain.Note instance);
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "<Text>k__BackingField")]
         private static extern ref string Field_Text(global::Shop.Domain.Note instance);
-
-        [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]
-        private static extern global::Shop.Domain.Note Constructor_0();
     }
 }
 
@@ -342,18 +400,29 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.OrderLine>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, int>("OrderId", static e => e.OrderId, static (e, v) => e.OrderId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, string>("Sku", static e => e.Sku, static (e, v) => Field_Sku(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("OrderId", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Sku", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => new global::Shop.Domain.OrderLine(), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, int>("OrderId", static e => e.OrderId, static (e, v) => e.OrderId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.OrderLine, string>("Sku", static e => e.Sku, static (e, v) => Field_Sku(e) = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Shop.Domain.OrderLine();
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_sku")]
         private static extern ref string Field_Sku(global::Shop.Domain.OrderLine instance);
@@ -377,21 +446,35 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Order>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, int>("CustomerId", static e => e.CustomerId, static (e, v) => e.CustomerId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::Shop.Domain.Customer?>("Customer", static e => e.Customer, static (e, v) => e.Customer = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, decimal>("Total", static e => e.Total, static (e, v) => Set_Total(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::Shop.Domain.Dimensions>("Size", static e => e.Size, static (e, v) => e.Size = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::System.Collections.Generic.HashSet<global::Shop.Domain.OrderLine>>("Lines", static e => e.Lines, static (e, v) => e.Lines = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.OrderLine>(static n => new global::System.Collections.Generic.HashSet<global::Shop.Domain.OrderLine>(n))),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("CustomerId", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Customer", global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Total", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Size", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Lines", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, static _ => new global::Shop.Domain.Order(), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(global::System.Array.Empty<string>(), global::System.Type.EmptyTypes, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, int>("Id", static e => e.Id, static (e, v) => e.Id = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, int>("CustomerId", static e => e.CustomerId, static (e, v) => e.CustomerId = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::Shop.Domain.Customer?>("Customer", static e => e.Customer, static (e, v) => e.Customer = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.Nullable, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, decimal>("Total", static e => e.Total, static (e, v) => Set_Total(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::Shop.Domain.Dimensions>("Size", static e => e.Size, static (e, v) => e.Size = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Order, global::System.Collections.Generic.HashSet<global::Shop.Domain.OrderLine>>("Lines", static e => e.Lines, static (e, v) => e.Lines = v, global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, new global::Rarugitu.EfMicro.Internal.GeneratedCollectionFactory<global::Shop.Domain.OrderLine>(static n => new global::System.Collections.Generic.HashSet<global::Shop.Domain.OrderLine>(n))),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Shop.Domain.Order();
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "set_Total")]
         private static extern void Set_Total(global::Shop.Domain.Order instance, decimal value);
@@ -415,17 +498,27 @@ namespace Rarugitu.EfMicro.Generated
         internal static void Register()
         {
             global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(new global::Rarugitu.EfMicro.Internal.GeneratedEntityInfo<global::Shop.Domain.Tag>(
-                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+                new global::Rarugitu.EfMicro.Internal.GeneratedMember[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Tag, int>("Id", static e => e.Id, static (e, v) => Set_Id(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
-                    new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Tag, string>("Label", static e => e.Label, static (e, v) => Set_Label(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Id", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedMember("Label", global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, true),
                 },
+                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(CreateAccessors),
                 new global::Rarugitu.EfMicro.Internal.GeneratedConstructor[]
                 {
-                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "Id", "Label" }, new global::System.Type[] { typeof(int), typeof(string) }, static args => new global::Shop.Domain.Tag((int)args[0]!, (string)args[1]!), true, false),
+                    new global::Rarugitu.EfMicro.Internal.GeneratedConstructor(new string[] { "Id", "Label" }, new global::System.Type[] { typeof(int), typeof(string) }, new global::System.Func<object?[], object>(Construct_0), true, false),
                 },
                 true));
         }
+
+        private static global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor> CreateAccessors()
+            => new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor[]
+            {
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Tag, int>("Id", static e => e.Id, static (e, v) => Set_Id(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+                new global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor<global::Shop.Domain.Tag, string>("Label", static e => e.Label, static (e, v) => Set_Label(e, v), global::Rarugitu.EfMicro.Internal.GeneratedNullability.NotNull, null),
+            };
+
+        private static object Construct_0(object?[] args) => new global::Shop.Domain.Tag((int)args[0]!, (string)args[1]!);
 
         [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "set_Id")]
         private static extern void Set_Id(global::Shop.Domain.Tag instance, int value);

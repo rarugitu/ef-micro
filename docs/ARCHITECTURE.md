@@ -202,7 +202,12 @@ public static class GeneratedCodeRegistry                    // [EditorBrowsable
     static bool TryGetContext<TContext>(out GeneratedContextInfo<TContext>? info);
     // internal: FindEntity(Type) / FindContext(Type), used by the model builder
 }
-GeneratedEntityInfo<T>(properties, constructors = null, isComplete = true)
+GeneratedEntityInfo<T>(members, createProperties, constructors = null, isComplete = true)
+  (or GeneratedEntityInfo<T>(properties, constructors, isComplete) with the accessors created up front)
+  - Members: GeneratedMember(name, nullability, canSet) per accessor, which is all the model builder reads. The
+      accessors come from createProperties (a static method of the generated class), called once on first use, so
+      start-up neither JIT-compiles nor instantiates the typed accessors of every type (cold start, PRD §9).
+      Constructor factories are named static methods too, so registration loads no closure class.
   - Properties: GeneratedPropertyAccessor<TDeclaring, TProperty>(name, getter, setter, nullability, collection)
       setter: direct for accessible setters; [UnsafeAccessor] for private/protected/init setters and for the
       backing field of get-only auto properties (or an explicit _name/m_name field). Struct complex types use

@@ -454,7 +454,7 @@ internal sealed class ModelFinalizer
             }
 
             member.Kind = MemberKind.Navigation;
-            var navigation = new Navigation(member, dependent, principal, isCollection: false, foreignKey, isOnDependent: true, dependent.CreateAccessor(member));
+            var navigation = new Navigation(member, dependent, principal, isCollection: false, foreignKey, isOnDependent: true, new LazyAccessor(dependent, member));
             dependent.NavigationList.Add(navigation);
             foreignKey.DependentToPrincipalInternal = navigation;
         }
@@ -472,7 +472,7 @@ internal sealed class ModelFinalizer
             }
 
             member.Kind = MemberKind.Navigation;
-            var navigation = new Navigation(member, principal, dependent, isCollection, foreignKey, isOnDependent: false, principal.CreateAccessor(member));
+            var navigation = new Navigation(member, principal, dependent, isCollection, foreignKey, isOnDependent: false, new LazyAccessor(principal, member));
             principal.NavigationList.Add(navigation);
             foreignKey.PrincipalToDependentInternal = navigation;
         }
@@ -662,7 +662,7 @@ internal sealed class ModelFinalizer
             complex.IsNullable = complex.ConfiguredIsRequired == true
                 ? false
                 : complex.ConfiguredIsRequired == false || (complex.ClrType.IsValueType ? Nullable.GetUnderlyingType(complex.ClrType) is not null : IsReferenceNullable(type, complex.Member));
-            complex.Accessor = type.CreateAccessor(complex.Member);
+            complex.AccessorSource = new LazyAccessor(type, complex.Member);
             FinalizeProperties(complex.ComplexTypeInternal, [.. path, complex]);
         }
     }
@@ -771,13 +771,13 @@ internal sealed class ModelFinalizer
             property.TypeMapping = mapping.WithConverter(converter);
         }
 
-        property.Accessor = type.CreateAccessor(property.Member);
+        property.AccessorSource = new LazyAccessor(type, property.Member);
     }
 
     private bool IsReferenceNullable(TypeBase type, MemberEntry member)
     {
         // Generated code knows the compiler's annotation; NullabilityInfoContext is disabled by default in trimmed apps.
-        switch (type.Generated?.FindAccessor(member.Name)?.Nullability)
+        switch (type.Generated?.FindMember(member.Name)?.Nullability)
         {
             case Internal.GeneratedNullability.NotNull:
                 return false;
@@ -862,8 +862,8 @@ internal sealed class ModelFinalizer
             BindConstructors(complex.ComplexTypeInternal);
         }
 
-        var unsettable = type.PropertyList.Where(p => !p.Accessor.CanSet).Select(p => p.Name)
-            .Concat(type.ComplexPropertyList.Where(c => !c.Accessor.CanSet).Select(c => c.Name))
+        var unsettable = type.PropertyList.Where(p => !p.AccessorSource.CanSet).Select(p => p.Name)
+            .Concat(type.ComplexPropertyList.Where(c => !c.AccessorSource.CanSet).Select(c => c.Name))
             .ToHashSet(StringComparer.Ordinal);
 
         if (type.Generated?.Constructors is { } generated)
