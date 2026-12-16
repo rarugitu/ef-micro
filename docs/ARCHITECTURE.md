@@ -261,6 +261,7 @@ It was not started: (1) needs the query pipeline (owned by the Query workstream)
   - Containers are shared per test collection. Tests isolate data by unique keys or by rolling back transactions.
 - Every requirement ID in the PRD (CTX-*, MAP-*, QRY-*, …) has at least one test, named or traited with the ID.
 - **AOT:** `samples/Rarugitu.EfMicro.AotSample` publishes with `PublishAot=true` with **zero warnings**, and running it against PostgreSQL exercises every V1 feature (exit code 0 = pass).
+  The sample's own query code suppresses the compiler-side IL2026/IL3050 warnings of anonymous-type and member-init projections and array literals, with justifications (`AotJustification` in `SampleRunner.cs`): those warnings come from the C# compiler's expression-tree factory calls, not from EF Micro. Applications see them too; the README's NativeAOT notes list the workarounds. The sample is PostgreSQL-only; SQL Server under NativeAOT works but `Microsoft.Data.SqlClient` brings its own trim warnings.
 
 ## 10. Ownership during parallel work
 
