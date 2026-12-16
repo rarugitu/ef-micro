@@ -160,9 +160,10 @@ public class SqlExpressionFactory
 
     public CaseExpression Case(IReadOnlyList<CaseWhenClause> whenClauses, SqlExpression? elseResult)
     {
+        // No result has a mapping (only constants and parameters): leave the CASE without one, so the other side of a
+        // comparison or the target column of a setter supplies it (a value converter must not be lost to the CLR default).
         var mapping = whenClauses.Select(c => c.Result.TypeMapping).FirstOrDefault(m => m is not null) ?? elseResult?.TypeMapping;
         var type = whenClauses.Count > 0 ? whenClauses[0].Result.Type : elseResult?.Type ?? typeof(object);
-        mapping ??= TypeMappingSource.FindMapping(type);
         return new CaseExpression(
             null,
             whenClauses.Select(c => new CaseWhenClause(ApplyTypeMapping(c.Test, _boolMapping), ApplyTypeMapping(c.Result, mapping))).ToList(),

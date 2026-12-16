@@ -46,6 +46,13 @@ internal sealed class PlanCompiler
         var hasCollections = QueryTranslator.HasCollections(root.Projection);
         if (hasCollections)
         {
+            if ((root.Select.Limit is not null || root.Select.Offset is not null) && root.Identifier is not null)
+            {
+                // The page must be the same rows every time it is evaluated (once per split statement, REL-5a): the key
+                // breaks ties of a partial ordering, or orders an unordered Take.
+                root.Select = root.Select.WithOrderings(AppendOrderings(root.Select.Orderings, [], root.Identifier));
+            }
+
             if (root.Select.Limit is not null || root.Select.Offset is not null || root.Select.IsDistinct || root.Select.GroupBy.Count > 0)
             {
                 root = _translator.Pushdown(root);
@@ -170,7 +177,7 @@ internal sealed class PlanCompiler
     private Expression ReadScalar(ScalarBinding scalar, Level level, string? nameHint, bool allowNull = false)
     {
         var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
-        if (_context.Provider.SupportsBooleanPredicatesInProjection && IsCondition(sql) && SqlNullability.IsNullable(sql))
+        if (_context.Provider.SupportsBooleanPredicatesInProjection && sql.Type == typeof(bool) && IsCondition(sql) && SqlNullability.IsNullable(sql))
         {
             // A comparison with NULL is unknown; C# results are false.
             sql = Sql.Function("COALESCE", [sql, new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping)], typeof(bool), Sql.BoolTypeMapping, isNullable: false);

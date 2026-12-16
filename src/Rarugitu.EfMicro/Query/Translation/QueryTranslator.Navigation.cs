@@ -700,7 +700,8 @@ internal sealed partial class QueryTranslator
                 case UnaryExpression { NodeType: ExpressionType.Convert } convert:
                     return convert.Update(Rebuild(convert.Operand));
                 case ConstantExpression or QueryParameterExpression:
-                    return node;
+                    // Flatten(forDistinct: true) made the value a column: each branch of a set operation has its own.
+                    return new ScalarBinding(columns[index++], node.Type);
                 default:
                     throw new InvalidOperationException("EF Micro: unexpected projection node.");
             }
@@ -722,9 +723,10 @@ internal sealed partial class QueryTranslator
 
         try
         {
+            using var attempt = TranslationErrors.Attempt();
             return Flatten(key, origin).Select(p => p.Sql).ToList();
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException e) when (e is not QueryInternalException)
         {
             return [TranslateSql(key)];
         }

@@ -40,6 +40,82 @@ internal sealed partial class QueryTranslator
         return sql;
     }
 
+    /// <summary>Whether <paramref name="sql"/> is a predicate (a comparison, AND/OR/NOT, LIKE, IN, EXISTS, IS NULL).</summary>
+    internal static bool IsPredicate(SqlExpression sql)
+        => sql switch
+        {
+            SqlBinaryExpression binary => binary.IsCondition,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } not => IsPredicate(not.Operand),
+            SqlUnaryExpression unary => unary.IsCondition,
+            LikeExpression or InExpression or ExistsExpression => true,
+            _ => false,
+        };
+
+    /// <summary>
+    /// A predicate used as a value (a projection, an ORDER BY or GROUP BY key, a CASE result, an operand of a comparison).
+    /// A C# <see cref="bool"/> is never null, but a SQL predicate over a NULL is unknown: it reads as <c>false</c> (QRY-7),
+    /// as <c>COALESCE(p, FALSE)</c>, or <c>CASE WHEN p THEN 1 ELSE 0 END</c> where predicates are not values (SQL Server).
+    /// </summary>
+    internal SqlExpression AsValue(SqlExpression sql)
+    {
+        if (sql.Type != typeof(bool) || !IsPredicate(sql) || !SqlNullability.IsNullable(sql))
+        {
+            return sql;
+        }
+
+        var @false = new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping);
+        return _context.Provider.SupportsBooleanPredicatesInProjection
+            ? Sql.Function("COALESCE", [sql, @false], typeof(bool), Sql.BoolTypeMapping, isNullable: false)
+            : Sql.Case([new CaseWhenClause(sql, new SqlConstantExpression(true, typeof(bool), Sql.BoolTypeMapping))], @false);
+    }
+
+    /// <summary>
+    /// Operands of a comparison of two booleans. Predicates are compared as values (unknown reads as false), and a
+    /// value-converted boolean (e.g. stored as 0/1) meeting a boolean of another store type is compared as a predicate
+    /// (<c>x = 1</c>), so both sides have the same store type (VAL-5).
+    /// </summary>
+    private (SqlExpression Left, SqlExpression Right) BooleanOperands(SqlExpression left, SqlExpression right)
+    {
+        if (!IsBooleanType(left.Type) || !IsBooleanType(right.Type))
+        {
+            return (left, right);
+        }
+
+        var differentStoreTypes = left.TypeMapping is { } l && right.TypeMapping is { } r && (IsConvertedBoolean(l) || IsConvertedBoolean(r)) && !ReferenceEquals(l.Converter, r.Converter);
+        if (!differentStoreTypes && !IsPredicate(left) && !IsPredicate(right))
+        {
+            return (left, right);
+        }
+
+        return (Operand(left), Operand(right));
+
+        SqlExpression Operand(SqlExpression operand)
+        {
+            if (!IsPredicate(operand) && operand.TypeMapping is { } mapping && IsConvertedBoolean(mapping))
+            {
+                operand = AsCondition(operand);
+            }
+
+            return AsValue(operand);
+        }
+    }
+
+    /// <summary>C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>.</summary>
+    private SqlExpression LiftedNotEqual(SqlExpression left, SqlExpression right)
+    {
+        (left, right) = BooleanOperands(left, right);
+        return Sql.NotEqual(left, right);
+    }
+
+    private static bool IsEnumStoredAsText(SqlExpression sql)
+        => sql.TypeMapping?.Converter is { } converter
+           && (Nullable.GetUnderlyingType(converter.ModelClrType) ?? converter.ModelClrType).IsEnum
+           && converter.ProviderClrType == typeof(string);
+
+    private static bool IsBooleanType(Type type) => type == typeof(bool) || type == typeof(bool?);
+
+    private static bool IsConvertedBoolean(Storage.TypeMapping mapping) => mapping.Converter is not null && mapping.ProviderClrType != typeof(bool);
+
     /// <summary>Translates <paramref name="expression"/> to SQL or throws a QRY-8 error.</summary>
     internal SqlExpression TranslateSql(Expression expression)
     {
@@ -366,6 +442,15 @@ internal sealed partial class QueryTranslator
             return Concat(leftSql, rightSql);
         }
 
+        if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            && (IsEnumStoredAsText(leftSql) || IsEnumStoredAsText(rightSql)))
+        {
+            throw TranslationErrors.Untranslatable(
+                binary,
+                "the enum is stored as text, so the database would compare the names alphabetically, not the enum values.",
+                "Compare with == or Contains (e.g. new[] { Status.Paid, Status.Shipped }.Contains(o.Status)), or store the enum as a number.");
+        }
+
         return binary.NodeType switch
         {
             ExpressionType.GreaterThan => Sql.GreaterThan(leftSql, rightSql),
@@ -379,6 +464,8 @@ internal sealed partial class QueryTranslator
             ExpressionType.Modulo => Sql.MakeBinary(SqlBinaryOperator.Modulo, leftSql, rightSql, binary.Type),
             ExpressionType.And => Sql.MakeBinary(SqlBinaryOperator.BitwiseAnd, leftSql, rightSql, binary.Type),
             ExpressionType.Or => Sql.MakeBinary(SqlBinaryOperator.BitwiseOr, leftSql, rightSql, binary.Type),
+            ExpressionType.ExclusiveOr when binary.Type == typeof(bool) => Negate(Equal(leftSql, rightSql)),
+            ExpressionType.ExclusiveOr when binary.Type == typeof(bool?) => LiftedNotEqual(leftSql, rightSql),
             ExpressionType.ExclusiveOr => Sql.MakeBinary(SqlBinaryOperator.ExclusiveOr, leftSql, rightSql, binary.Type),
             _ => throw TranslationErrors.Untranslatable(binary, $"the operator '{binary.NodeType}' is not supported."),
         };
@@ -519,8 +606,8 @@ internal sealed partial class QueryTranslator
             return TranslateSql(constant ? conditional.IfTrue : conditional.IfFalse);
         }
 
-        var ifTrue = TranslateSql(conditional.IfTrue);
-        var ifFalse = TranslateSql(conditional.IfFalse);
+        var ifTrue = AsValue(TranslateSql(conditional.IfTrue));
+        var ifFalse = AsValue(TranslateSql(conditional.IfFalse));
         var mapping = ifTrue.TypeMapping ?? ifFalse.TypeMapping;
         return Sql.Case([new CaseWhenClause(test, Sql.ApplyTypeMapping(ifTrue, mapping))], Sql.ApplyTypeMapping(ifFalse, mapping));
     }
@@ -711,6 +798,12 @@ internal sealed partial class QueryTranslator
             return Sql.IsNull(right);
         }
 
+        // C#: NaN equals nothing, itself included (PostgreSQL would say NaN = NaN).
+        if (left is SqlConstantExpression { Value: double.NaN or float.NaN } || right is SqlConstantExpression { Value: double.NaN or float.NaN })
+        {
+            return Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping);
+        }
+
         // b == true / b == false on a non-nullable boolean.
         if (right is SqlConstantExpression { Value: bool rightBool } && left.Type == typeof(bool) && !SqlNullability.IsNullable(left) && left.TypeMapping?.Converter is null)
         {
@@ -722,6 +815,7 @@ internal sealed partial class QueryTranslator
             return leftBool ? AsCondition(right) : Negate(AsCondition(right));
         }
 
+        (left, right) = BooleanOperands(left, right);
         var equal = Sql.Equal(left, right);
         if (!SqlNullability.IsNullable(left) || !SqlNullability.IsNullable(right))
         {
@@ -833,7 +927,9 @@ internal sealed partial class QueryTranslator
                     return Negate(condition);
                 }
 
-                return SqlNullability.IsNullable(sql) ? Sql.OrElse(Sql.Not(sql), Sql.IsNull(sql)) : Sql.Not(sql);
+                // A boolean value, not a comparison: NOT NULL is NULL, as C#'s lifted ! on bool? (and x.Value of a null
+                // throws in C#), so no "OR x IS NULL" is added.
+                return Sql.Not(sql);
             }
 
             default:

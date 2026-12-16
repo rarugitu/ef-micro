@@ -70,6 +70,11 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
 
     protected override string GetStringConcatOperator() => "+";
 
+    protected override string GenerateNonFiniteLiteral(double value, Rarugitu.EfMicro.Storage.TypeMapping mapping)
+        => throw new InvalidOperationException(
+            $"EF Micro: SQL Server's float and real types cannot hold {value.ToString(System.Globalization.CultureInfo.InvariantCulture)}, so the query cannot use it. "
+            + "Test for it on the client (double.IsNaN, double.IsInfinity), or compare with a finite bound.");
+
     protected override SqlExpression VisitFunction(SqlFunctionExpression node)
     {
         if (node.Name == "COUNT" && node.Type == typeof(long) && node.Schema is null)

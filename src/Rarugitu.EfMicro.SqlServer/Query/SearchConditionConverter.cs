@@ -107,7 +107,7 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
         var context = _isSearchCondition;
         switch (node.OperatorType)
         {
-            case SqlUnaryOperator.Not when node.Type == typeof(bool):
+            case SqlUnaryOperator.Not when IsBoolean(node.Type):
             {
                 if (IsCondition(node.Operand))
                 {
@@ -115,8 +115,14 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
                     return Apply(new SqlUnaryExpression(SqlUnaryOperator.Not, operand, node.Type, node.TypeMapping), isCondition: true, context);
                 }
 
-                // NOT on a bit value: x = CAST(0 AS bit).
                 var value = Process(node.Operand, false)!;
+                if (!context && node.Type == typeof(bool?))
+                {
+                    // A bool? value negated as a value (C#'s lifted !): ~x keeps NULL as NULL.
+                    return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, value, node.Type, node.TypeMapping);
+                }
+
+                // NOT on a bit value used as a condition: x = CAST(0 AS bit).
                 var equalsFalse = new SqlBinaryExpression(SqlBinaryOperator.Equal, value, sql.Constant(false, typeof(bool), sql.BoolTypeMapping), typeof(bool), sql.BoolTypeMapping);
                 return Apply(equalsFalse, isCondition: true, context);
             }
@@ -179,15 +185,17 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
         => expression switch
         {
             SqlBinaryExpression binary => binary.IsCondition,
-            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } unary => unary.Type == typeof(bool),
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } unary => IsBoolean(unary.Type),
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull } => true,
             LikeExpression or InExpression or ExistsExpression => true,
             _ => false,
         };
 
+    private static bool IsBoolean(Type type) => type == typeof(bool) || type == typeof(bool?);
+
     private SqlExpression Apply(SqlExpression expression, bool isCondition, bool searchCondition)
     {
-        if (searchCondition && !isCondition && expression.Type == typeof(bool))
+        if (searchCondition && !isCondition && IsBoolean(expression.Type))
         {
             return new SqlBinaryExpression(
                 SqlBinaryOperator.Equal, expression, sql.Constant(true, typeof(bool), sql.BoolTypeMapping), typeof(bool), sql.BoolTypeMapping);

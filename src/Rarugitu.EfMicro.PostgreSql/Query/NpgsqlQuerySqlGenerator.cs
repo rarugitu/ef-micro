@@ -141,7 +141,7 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
             var items = enumerable.Cast<object?>()
                 .Select(v => v is null ? "NULL" : Convert.ToString(parameter.TypeMapping?.ToProviderValue(v) ?? v, CultureInfo.InvariantCulture))
                 .ToList();
-            return $"-- {ParameterPrefix}{parameter.Name}='{{{string.Join(",", items)}}}'";
+            return $"-- {ParameterPrefix}{parameter.Name}='{EscapeForLineComment("{" + string.Join(",", items) + "}")}'";
         }
 
         return base.GenerateParameterDeclaration(parameter, value);

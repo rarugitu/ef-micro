@@ -90,7 +90,7 @@ internal sealed partial class QueryTranslator
 
         if (TryTranslateSql(expression, out var sql))
         {
-            return new ScalarBinding(sql!, expression.Type);
+            return new ScalarBinding(AsValue(sql!), expression.Type);
         }
 
         // Client evaluation, allowed only in the projection: translate the parts and keep the C# node.

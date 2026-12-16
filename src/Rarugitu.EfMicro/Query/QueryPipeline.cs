@@ -14,8 +14,8 @@ namespace Rarugitu.EfMicro.Query;
 /// </summary>
 internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
 {
-    private readonly QueryPlanCache _cache = new();
-    private readonly ConcurrentDictionary<Expression, WritePlan> _writeCache = new(ExpressionEqualityComparer.Instance);
+    private readonly PlanCache<QueryPlan> _cache = new();
+    private readonly PlanCache<WritePlan> _writeCache = new();
     private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
 
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
@@ -180,16 +180,23 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
     }
 }
 
-/// <summary>Caches compiled plans by the structural shape of the parameterized expression (QRY-10).</summary>
-internal sealed class QueryPlanCache
+/// <summary>
+/// Caches compiled query and write plans by the structural shape of the parameterized expression (QRY-10). Bounded:
+/// past 10,000 shapes (queries built from unbounded inputs, e.g. dynamic expression trees) plans are compiled per
+/// execution instead of growing memory without limit.
+/// </summary>
+internal sealed class PlanCache<TPlan>
+    where TPlan : class
 {
-    private const int MaxEntries = 10_000;
-    private readonly ConcurrentDictionary<Expression, QueryPlan> _plans = new(ExpressionEqualityComparer.Instance);
+    internal const int MaxEntries = 10_000;
+    private readonly ConcurrentDictionary<Expression, TPlan> _plans = new(ExpressionEqualityComparer.Instance);
     private int _compiled;
 
     public int CompiledCount => _compiled;
 
-    public QueryPlan GetOrAdd(Expression query, Func<Expression, QueryPlan> compile)
+    public int Count => _plans.Count;
+
+    public TPlan GetOrAdd(Expression query, Func<Expression, TPlan> compile)
     {
         if (_plans.TryGetValue(query, out var plan))
         {
