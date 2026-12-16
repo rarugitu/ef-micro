@@ -1,0 +1,26 @@
+<Project>
+  <!--
+    Versioning (docs/RELEASING.md): the major version is the .NET major the package targets, as with EF Core and
+    Microsoft.Extensions.*: net10.0 ships as 10.x.y, net11.0 as 11.x.y. Untagged commits get at least <major>.0.0-alpha.0.<height>,
+    and a tag whose major is different fails the pack, so a version can never disagree with the target framework.
+  -->
+  <PropertyGroup Condition="'$(IsPackable)' == 'true'">
+    <_EfMicroDotNetMajor>$([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)', 1))</_EfMicroDotNetMajor>
+    <MinVerMinimumMajorMinor>$(_EfMicroDotNetMajor).0</MinVerMinimumMajorMinor>
+  </PropertyGroup>
+
+  <Target Name="CheckVersionMatchesDotNetMajor" AfterTargets="MinVer" Condition="'$(IsPackable)' == 'true'">
+    <Error Condition="'$(MinVerMajor)' != '$(_EfMicroDotNetMajor)'"
+           Text="EF Micro: version $(MinVerVersion) does not match $(TargetFramework). The major version must be $(_EfMicroDotNetMajor) (tag v$(_EfMicroDotNetMajor).x.y)." />
+  </Target>
+
+  <!--
+    Provider packages depend on the exact core version they were built with ([X.Y.Z]): the provider SPI is
+    experimental, so a provider must never be combined with a different core release.
+  -->
+  <Target Name="PinProjectReferenceVersions" AfterTargets="_GetProjectReferenceVersions" Condition="'$(IsPackable)' == 'true'">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)" ProjectVersion="[%(_ProjectReferencesWithVersions.ProjectVersion)]" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -2,6 +2,10 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
+  <ItemGroup Label="Build">
+    <!-- Versions come from git tags (vX.Y.Z); MinVer runs the git CLI, which handles this repository's SHA-256 object IDs. -->
+    <PackageVersion Include="MinVer" Version="8.0.0" />
+  </ItemGroup>
   <ItemGroup Label="Runtime">
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />

@@ -1,0 +1,2 @@
+<!-- Stops the repository-wide Directory.Build.props from applying: this app consumes the packed NuGet packages like an outside user. -->
+<Project />

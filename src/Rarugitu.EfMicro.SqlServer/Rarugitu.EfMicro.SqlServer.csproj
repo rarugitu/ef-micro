@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>true</IsPackable>
     <RootNamespace>Rarugitu.EfMicro.SqlServer</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Rarugitu.EfMicro.SqlServer</PackageId>
+    <Description>SQL Server provider for EF Micro (Entity Framework Micro), built on Microsoft.Data.SqlClient. Not affiliated with Microsoft or the Entity Framework team.</Description>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" />
@@ -11,6 +13,7 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" />
+    <!-- PrivateAssets="none": the core package's source generator must flow to apps that reference only the provider. -->
+    <ProjectReference Include="..\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" PrivateAssets="none" />
   </ItemGroup>
 </Project>
