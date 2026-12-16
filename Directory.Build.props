@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Authors>rarugitu</Authors>
+    <Copyright>Copyright (c) rarugitu</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/rarugitu/ef-micro</RepositoryUrl>
+    <Description>EF Micro (Entity Framework Micro): LINQ data access without change tracking or migrations, Native AOT-first. Not affiliated with Microsoft or the Entity Framework team.</Description>
+    <!-- The provider SPI is public but experimental (PRV-3); the repository itself uses it freely. -->
+    <NoWarn>$(NoWarn);EFMICRO001</NoWarn>
+    <IsSrcProject Condition="$(MSBuildProjectDirectory.Replace('\', '/').Contains('/src/'))">true</IsSrcProject>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsSrcProject)' == 'true'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Missing XML docs are not errors during V1 development. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

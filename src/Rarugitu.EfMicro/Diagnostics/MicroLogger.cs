@@ -1,0 +1,189 @@
+using System.Data.Common;
+using System.Globalization;
+using System.Text;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Rarugitu.EfMicro.Diagnostics;
+
+/// <summary>Logger categories used by EF Micro.</summary>
+public static class MicroLoggerCategories
+{
+    public const string Command = "Rarugitu.EfMicro.Database.Command";
+    public const string Transaction = "Rarugitu.EfMicro.Database.Transaction";
+    public const string Query = "Rarugitu.EfMicro.Query";
+    public const string Model = "Rarugitu.EfMicro.Model";
+}
+
+/// <summary>Event IDs of EF Micro log messages.</summary>
+public static class MicroEventId
+{
+    public static readonly EventId CommandExecuted = new(20101, "Rarugitu.EfMicro.Database.Command.CommandExecuted");
+    public static readonly EventId CommandError = new(20102, "Rarugitu.EfMicro.Database.Command.CommandError");
+    public static readonly EventId TransactionStarted = new(20200, "Rarugitu.EfMicro.Database.Transaction.TransactionStarted");
+    public static readonly EventId TransactionCommitted = new(20202, "Rarugitu.EfMicro.Database.Transaction.TransactionCommitted");
+    public static readonly EventId TransactionRolledBack = new(20204, "Rarugitu.EfMicro.Database.Transaction.TransactionRolledBack");
+    public static readonly EventId MultipleCollectionIncludeWarning = new(20504, "Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning");
+}
+
+/// <summary>
+/// Logs executed SQL with duration and row count (DIA-1). Parameter values are shown only with sensitive data logging.
+/// Uses <see cref="LoggerMessage"/> templates, so it is NativeAOT-safe and allocation-light when disabled.
+/// </summary>
+internal sealed class MicroLogger
+{
+    private static readonly Action<ILogger, string, int, string, string, int, string, Exception?> CommandExecutedMessage =
+        LoggerMessage.Define<string, int, string, string, int, string>(
+            LogLevel.Information,
+            MicroEventId.CommandExecuted,
+            "Executed DbCommand ({Elapsed}ms, {Rows} rows) [Parameters=[{Parameters}], CommandType='{CommandType}', CommandTimeout='{CommandTimeout}']\n{CommandText}");
+
+    private static readonly Action<ILogger, string, string, string, int, string, Exception?> CommandErrorMessage =
+        LoggerMessage.Define<string, string, string, int, string>(
+            LogLevel.Error,
+            MicroEventId.CommandError,
+            "Failed executing DbCommand ({Elapsed}ms) [Parameters=[{Parameters}], CommandType='{CommandType}', CommandTimeout='{CommandTimeout}']\n{CommandText}");
+
+    private static readonly Action<ILogger, string, Exception?> TransactionStartedMessage =
+        LoggerMessage.Define<string>(LogLevel.Debug, MicroEventId.TransactionStarted, "Began transaction with isolation level '{IsolationLevel}'.");
+
+    private static readonly Action<ILogger, Exception?> TransactionCommittedMessage =
+        LoggerMessage.Define(LogLevel.Debug, MicroEventId.TransactionCommitted, "Committed transaction.");
+
+    private static readonly Action<ILogger, Exception?> TransactionRolledBackMessage =
+        LoggerMessage.Define(LogLevel.Debug, MicroEventId.TransactionRolledBack, "Rolled back transaction.");
+
+    private static readonly Action<ILogger, string, Exception?> MultipleCollectionIncludeWarningMessage =
+        LoggerMessage.Define<string>(
+            LogLevel.Warning,
+            MicroEventId.MultipleCollectionIncludeWarning,
+            "The query loads two or more collection navigations in a single SQL statement, which can multiply the rows returned (cartesian explosion). "
+            + "Consider calling AsSplitQuery() to load each collection with its own statement (REL-5). Query: {Query}");
+
+    private readonly ILogger _command;
+    private readonly ILogger _transaction;
+    private readonly ILogger _query;
+
+    public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging, string? providerName = null)
+    {
+        _command = loggerFactory?.CreateLogger(MicroLoggerCategories.Command) ?? NullLogger.Instance;
+        _transaction = loggerFactory?.CreateLogger(MicroLoggerCategories.Transaction) ?? NullLogger.Instance;
+        _query = loggerFactory?.CreateLogger(MicroLoggerCategories.Query) ?? NullLogger.Instance;
+        SensitiveDataLogging = sensitiveDataLogging;
+        DbSystemName = MicroTelemetry.DbSystemName(providerName);
+    }
+
+    public bool SensitiveDataLogging { get; }
+
+    /// <summary>REL-5: a single query includes two or more collection navigations.</summary>
+    public void MultipleCollectionIncludeWarning(Func<string> query)
+    {
+        if (_query.IsEnabled(LogLevel.Warning))
+        {
+            MultipleCollectionIncludeWarningMessage(_query, query(), null);
+        }
+    }
+
+    /// <summary>The OpenTelemetry <c>db.system.name</c> of the configured provider (DIA-2).</summary>
+    public string DbSystemName { get; }
+
+    /// <summary>
+    /// Logs a successful command and records its span and metrics after the fact (DIA-1, DIA-2). Used by callers that
+    /// do not wrap execution in a <see cref="CommandScope"/>; the span gets the correct start time and parent.
+    /// </summary>
+    public void CommandExecuted(DbCommand command, long startTimestamp, int rows)
+    {
+        LogCommandExecuted(command, startTimestamp, rows);
+        RecordAfterTheFact(command, startTimestamp, rows, null);
+    }
+
+    /// <summary>Logs a failed command and records its span and metrics after the fact (see <see cref="CommandExecuted"/>).</summary>
+    public void CommandError(DbCommand command, long startTimestamp, Exception exception)
+    {
+        LogCommandError(command, startTimestamp, exception);
+        RecordAfterTheFact(command, startTimestamp, 0, exception);
+    }
+
+    /// <summary>Logs a successful command only (DIA-1).</summary>
+    public void LogCommandExecuted(DbCommand command, long startTimestamp, int rows)
+    {
+        if (_command.IsEnabled(LogLevel.Information))
+        {
+            CommandExecutedMessage(_command, Elapsed(startTimestamp), rows, FormatParameters(command), command.CommandType.ToString(), command.CommandTimeout, command.CommandText, null);
+        }
+    }
+
+    /// <summary>Logs a failed command only (DIA-1).</summary>
+    public void LogCommandError(DbCommand command, long startTimestamp, Exception exception)
+    {
+        if (_command.IsEnabled(LogLevel.Error))
+        {
+            CommandErrorMessage(_command, Elapsed(startTimestamp), FormatParameters(command), command.CommandType.ToString(), command.CommandTimeout, command.CommandText, exception);
+        }
+    }
+
+    private void RecordAfterTheFact(DbCommand command, long startTimestamp, int rows, Exception? exception)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp);
+        var info = CommandInfo.Infer(command.CommandText);
+        var activity = MicroTelemetry.StartActivity(DbSystemName, command, info, includeQueryText: true, DateTimeOffset.UtcNow - elapsed);
+        MicroTelemetry.Record(DbSystemName, command, info, elapsed, rows, exception, activity);
+    }
+
+    public void TransactionStarted(System.Data.IsolationLevel isolationLevel) => TransactionStartedMessage(_transaction, isolationLevel.ToString(), null);
+
+    public void TransactionCommitted() => TransactionCommittedMessage(_transaction, null);
+
+    public void TransactionRolledBack() => TransactionRolledBackMessage(_transaction, null);
+
+    private static string Elapsed(long startTimestamp)
+        => System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture);
+
+    /// <summary>Formats parameters as <c>@p0='value'</c>, or <c>@p0='?'</c> without sensitive data logging.</summary>
+    public string FormatParameters(DbCommand command)
+    {
+        if (command.Parameters.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder();
+        for (var i = 0; i < command.Parameters.Count; i++)
+        {
+            var parameter = command.Parameters[i];
+            if (i > 0)
+            {
+                builder.Append(", ");
+            }
+
+            var name = parameter.ParameterName;
+            if (name.Length > 0 && name[0] != '@' && name[0] != ':' && name[0] != '$')
+            {
+                builder.Append('@');
+            }
+
+            builder.Append(name).Append('=');
+            if (SensitiveDataLogging)
+            {
+                builder.Append('\'').Append(FormatValue(parameter.Value)).Append('\'');
+            }
+            else
+            {
+                builder.Append("'?'");
+            }
+
+            builder.Append(" (DbType = ").Append(parameter.DbType).Append(')');
+        }
+
+        return builder.ToString();
+    }
+
+    private static string FormatValue(object? value)
+        => value switch
+        {
+            null or DBNull => "NULL",
+            byte[] bytes => "0x" + Convert.ToHexString(bytes.AsSpan(0, Math.Min(bytes.Length, 32))) + (bytes.Length > 32 ? "..." : string.Empty),
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? string.Empty,
+        };
+}

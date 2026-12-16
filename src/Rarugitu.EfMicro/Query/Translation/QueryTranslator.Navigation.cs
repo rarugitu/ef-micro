@@ -1,0 +1,749 @@
+using System.Linq.Expressions;
+using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Sql;
+
+namespace Rarugitu.EfMicro.Query.Translation;
+
+/// <summary>Query roots, global query filters (FLT-1..FLT-4), navigations (REL-2), Include (REL-3, REL-6) and pushdown.</summary>
+internal sealed partial class QueryTranslator
+{
+    // ------------------------------------------------------------------ roots and filters
+
+    /// <summary>Creates <c>SELECT … FROM table</c> for an entity type with its active query filters applied.</summary>
+    public ShapedQuery CreateRoot(IEntityType entityType, bool applyFilters = true)
+    {
+        var alias = _context.CreateTableAlias(entityType.ClrType.Name);
+        var table = new TableExpression(entityType.TableName, entityType.Schema, alias);
+        var query = new ShapedQuery(new SelectExpression([], [table]), Expression.Empty());
+        var binding = new EntityBinding(entityType, CreateColumns(entityType, alias, nullable: false), isNullable: false, query);
+        query.Projection = binding;
+        query.Identifier = entityType.PrimaryKey is { } key ? key.Properties.Select(p => binding.Columns[p]).ToList() : null;
+        if (applyFilters)
+        {
+            ApplyFilters(query, binding);
+        }
+
+        return query;
+    }
+
+    private static Dictionary<IProperty, SqlExpression> CreateColumns(IEntityType entityType, string alias, bool nullable)
+    {
+        var columns = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
+        foreach (var property in entityType.ColumnProperties)
+        {
+            var isNullable = nullable || property.IsNullable || property.ComplexPath.Any(c => c.IsNullable);
+            columns[property] = new ColumnExpression(property.ColumnName, alias, property.ClrType, property.TypeMapping, isNullable);
+        }
+
+        return columns;
+    }
+
+    /// <summary>ANDs the entity type's active filters (FLT-1, FLT-2) into the query's WHERE clause.</summary>
+    private void ApplyFilters(ShapedQuery query, EntityBinding binding)
+    {
+        if (TranslateFilters(binding) is { } predicate)
+        {
+            query.Select = query.Select.WithPredicate(Sql.AndAlsoOptional(query.Select.Predicate, predicate));
+        }
+    }
+
+    /// <summary>
+    /// Translates the active filters of <paramref name="binding"/>'s entity type over its columns. Captured context
+    /// members become runtime parameters evaluated against the executing context (FLT-3).
+    /// </summary>
+    internal SqlExpression? TranslateFilters(EntityBinding binding, Func<IQueryFilter, bool>? include = null)
+    {
+        var entityType = binding.EntityType;
+        SqlExpression? predicate = null;
+        if (!_context.TryEnterFilter(entityType))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (var filter in _context.ActiveFilters(entityType))
+            {
+                if (include is not null && !include(filter))
+                {
+                    continue;
+                }
+
+                var lambda = _context.GetParameterizedFilter(filter);
+                predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(lambda, binding)));
+            }
+        }
+        finally
+        {
+            _context.ExitFilter(entityType);
+        }
+
+        return predicate;
+    }
+
+    // ------------------------------------------------------------------ navigations
+
+    /// <summary>The dependents of a collection navigation as a correlated query (<c>WHERE o.CustomerId = c.Id</c>).</summary>
+    internal ShapedQuery CreateNavigationQuery(EntityBinding parent, INavigation navigation)
+    {
+        var query = CreateRoot(navigation.TargetEntityType);
+        var target = (EntityBinding)query.Projection;
+        var correlation = NavigationPredicate(parent, target, navigation);
+        query.Select = query.Select.WithPredicate(Sql.AndAlsoOptional(correlation, query.Select.Predicate));
+        return query;
+    }
+
+    private SqlExpression NavigationPredicate(EntityBinding source, EntityBinding target, INavigation navigation)
+    {
+        var foreignKey = navigation.ForeignKey;
+        SqlExpression? predicate = null;
+        for (var i = 0; i < foreignKey.Properties.Count; i++)
+        {
+            var (left, right) = navigation.IsOnDependent
+                ? (source.Columns[foreignKey.Properties[i]], target.Columns[foreignKey.PrincipalKey.Properties[i]])
+                : (source.Columns[foreignKey.PrincipalKey.Properties[i]], target.Columns[foreignKey.Properties[i]]);
+            predicate = Sql.AndAlsoOptional(predicate, Sql.Equal(left, right));
+        }
+
+        return predicate!;
+    }
+
+    /// <summary>
+    /// Joins a reference navigation (REL-2): INNER JOIN when the relationship is required, LEFT JOIN when it is optional,
+    /// the source may be absent or the target has query filters (then the target is a filtered derived table).
+    /// Reference joins never change the number of rows, so they can be added to any query.
+    /// </summary>
+    internal EntityBinding BindReferenceNavigation(EntityBinding source, INavigation navigation)
+    {
+        if (source.JoinedReferences.TryGetValue(navigation, out var joined))
+        {
+            return joined.WithOwner(source.Owner);
+        }
+
+        var targetType = navigation.TargetEntityType;
+        var filtered = _context.ActiveFilters(targetType).Any();
+        var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired || filtered;
+        TableExpressionBase table;
+        IReadOnlyDictionary<IProperty, SqlExpression> columns;
+        if (filtered)
+        {
+            var root = Pushdown(CreateRoot(targetType), keepOrderings: false);
+            table = root.Select.Tables[0];
+            columns = ((EntityBinding)root.Projection).Columns;
+        }
+        else
+        {
+            var alias = _context.CreateTableAlias(targetType.ClrType.Name);
+            table = new TableExpression(targetType.TableName, targetType.Schema, alias);
+            columns = CreateColumns(targetType, alias, nullable: false);
+        }
+
+        var target = new EntityBinding(targetType, columns, isNullable: false, source.Owner);
+        var predicate = NavigationPredicate(source, target, navigation);
+        if (optional)
+        {
+            target = (EntityBinding)MakeNullable(target);
+        }
+
+        var owner = source.Owner;
+        owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
+        source.JoinedReferences[navigation] = target;
+        return target;
+    }
+
+    // ------------------------------------------------------------------ Include
+
+    private ShapedQuery TranslateInclude(MethodCallExpression call)
+    {
+        var source = TranslateSequence(call.Arguments[0]);
+        if (source.Projection is not EntityBinding entity)
+        {
+            throw TranslationErrors.Untranslatable(call, "Include can only be applied to a query returning entities.", "Apply Include before Select.");
+        }
+
+        if (call.Method.Name == nameof(MicroQueryableExtensions.Include))
+        {
+            if (call.Arguments[1] is ConstantExpression { Value: string path })
+            {
+                var node = entity.Includes;
+                ITypeBase type = entity.EntityType;
+                foreach (var name in path.Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var navigation = FindNavigation((IEntityType)type, name, call);
+                    node = node.GetOrAdd(navigation);
+                    type = navigation.TargetEntityType;
+                }
+
+                source.LastInclude = node;
+                return source;
+            }
+
+            var lambda = GetLambda(call, 1);
+            source.LastInclude = ParseIncludePath(lambda, entity.EntityType, entity.Includes);
+            return source;
+        }
+
+        var previous = source.LastInclude?.Navigation
+                       ?? throw TranslationErrors.Untranslatable(call, "ThenInclude must follow Include.");
+        source.LastInclude = ParseIncludePath(GetLambda(call, 1), previous.TargetEntityType, source.LastInclude);
+        return source;
+    }
+
+    private static IncludeNode ParseIncludePath(LambdaExpression lambda, IEntityType entityType, IncludeNode node)
+    {
+        var filters = new List<MethodCallExpression>();
+        var current = StripConvert(lambda.Body);
+        while (current is MethodCallExpression call && IsSequenceOperator(call.Method)
+               && call.Method.Name is nameof(Queryable.Where) or nameof(Queryable.OrderBy) or nameof(Queryable.OrderByDescending)
+                   or nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending) or nameof(Queryable.Skip) or nameof(Queryable.Take)
+                   or nameof(Enumerable.AsEnumerable))
+        {
+            if (call.Method.Name != nameof(Enumerable.AsEnumerable))
+            {
+                filters.Insert(0, call);
+            }
+
+            current = StripConvert(call.Arguments[0]);
+        }
+
+        var members = new List<string>();
+        while (current is MemberExpression member)
+        {
+            members.Insert(0, member.Member.Name);
+            current = StripConvert(member.Expression!);
+        }
+
+        if (current != lambda.Parameters[0] || members.Count == 0)
+        {
+            throw TranslationErrors.Untranslatable(
+                lambda,
+                "an Include path must be a chain of navigations, optionally ending with Where/OrderBy/Skip/Take on a collection.",
+                "Use Include(o => o.Customer) or Include(c => c.Orders.Where(o => o.Total > 10)) and ThenInclude for further levels.");
+        }
+
+        var type = entityType;
+        foreach (var name in members)
+        {
+            var navigation = FindNavigation(type, name, lambda);
+            node = node.GetOrAdd(navigation);
+            type = navigation.TargetEntityType;
+        }
+
+        if (filters.Count > 0)
+        {
+            if (!node.Navigation!.IsCollection)
+            {
+                throw TranslationErrors.Untranslatable(lambda, "only collection navigations can be filtered in Include.");
+            }
+
+            var key = string.Join("|", filters.Select(f => ExpressionPrinter.Print(f, int.MaxValue)));
+            if (node.FilterKey is not null && node.FilterKey != key)
+            {
+                throw TranslationErrors.Untranslatable(
+                    lambda,
+                    $"the navigation '{node.Navigation.Name}' is included with different filters.",
+                    "Use the same filter for every Include of a navigation, or apply it only once.");
+            }
+
+            node.Filters.Clear();
+            node.Filters.AddRange(filters);
+            node.FilterKey = key;
+        }
+
+        return node;
+    }
+
+    private static INavigation FindNavigation(IEntityType entityType, string name, Expression origin)
+        => entityType.FindNavigation(name)
+           ?? throw TranslationErrors.Untranslatable(
+               origin,
+               $"'{entityType.DisplayName}.{name}' is not a navigation.",
+               entityType.Navigations.Count == 0
+                   ? $"'{entityType.DisplayName}' has no navigations."
+                   : $"The navigations of '{entityType.DisplayName}' are: {string.Join(", ", entityType.Navigations.Select(n => n.Name))}.");
+
+    private static Expression StripConvert(Expression expression)
+    {
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs or ExpressionType.Quote } unary)
+        {
+            expression = unary.Operand;
+        }
+
+        return expression;
+    }
+
+    /// <summary>The query loading an included collection: the correlated navigation query plus the filtered-Include operators.</summary>
+    internal ShapedQuery CreateIncludeQuery(EntityBinding parent, IncludeNode node)
+    {
+        var query = CreateNavigationQuery(parent, node.Navigation!);
+        foreach (var filter in node.Filters)
+        {
+            query = filter.Method.Name switch
+            {
+                nameof(Queryable.Where) => TranslateWhere(query, GetLambda(filter, 1)),
+                nameof(Queryable.OrderBy) => TranslateOrderBy(query, GetLambda(filter, 1), ascending: true, thenBy: false),
+                nameof(Queryable.OrderByDescending) => TranslateOrderBy(query, GetLambda(filter, 1), ascending: false, thenBy: false),
+                nameof(Queryable.ThenBy) => TranslateOrderBy(query, GetLambda(filter, 1), ascending: true, thenBy: true),
+                nameof(Queryable.ThenByDescending) => TranslateOrderBy(query, GetLambda(filter, 1), ascending: false, thenBy: true),
+                nameof(Queryable.Skip) => TranslateSkip(query, filter.Arguments[1]),
+                _ => TranslateTake(query, filter.Arguments[1]),
+            };
+        }
+
+        return query;
+    }
+
+    // ------------------------------------------------------------------ pushdown
+
+    /// <summary>
+    /// Wraps the query in a derived table (<c>SELECT … FROM (SELECT …) AS alias</c>) so further operators apply to its
+    /// result rows (operators after Take/Skip/Distinct/GroupBy). Every SQL value the projection, the identifier, the
+    /// orderings and correlated collection queries use is projected under a unique name and remapped.
+    /// </summary>
+    internal ShapedQuery Pushdown(ShapedQuery query, bool keepOrderings = true)
+    {
+        if (query.IsGrouping)
+        {
+            throw TranslationErrors.Untranslatable(
+                query.Projection,
+                "this operator cannot follow GroupBy directly.",
+                "Project the groups first: GroupBy(...).Select(g => new { g.Key, Count = g.Count() }).");
+        }
+
+        var select = query.Select;
+        var firstAlias = select.Tables.Count > 0 ? select.Tables[0].Alias : null;
+        var alias = _context.CreateTableAlias(firstAlias ?? "s");
+        var outer = new ShapedQuery(new SelectExpression([], []), query.Projection)
+        {
+            Cardinality = query.Cardinality,
+            ThrowOnEmptyScalar = query.ThrowOnEmptyScalar,
+            LastInclude = query.LastInclude,
+        };
+
+        var remapper = new PushdownRemapper(this, alias, AliasesOf(select), outer);
+        outer.Projection = remapper.Visit(query.Projection)!;
+        outer.Identifier = query.Identifier?.Select(e => (SqlExpression)remapper.Remap(e, null)).ToList();
+        var paged = select.Limit is not null || select.Offset is not null;
+        var orderings = keepOrderings
+            ? select.Orderings.Select(o => new OrderingExpression(remapper.Remap(o.Expression, null), o.IsAscending)).ToArray()
+            : [];
+
+        var projections = remapper.Projections;
+        if (projections.Count == 0)
+        {
+            projections.Add(new ProjectionExpression(Sql.ApplyDefaultTypeMapping(Sql.Constant(1)), "c"));
+        }
+
+        var inner = select.WithProjections(projections).WithOrderings(paged ? select.Orderings : []).WithAlias(alias).WithTags([]);
+        outer.Select = new SelectExpression([], [inner], orderings: orderings);
+        return outer;
+    }
+
+    /// <summary>The aliases of the tables in a SELECT's FROM clause (including joined ones).</summary>
+    internal static HashSet<string> AliasesOf(SelectExpression select)
+    {
+        var aliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var table in select.Tables)
+        {
+            var actual = table is JoinExpression join ? join.Table : table;
+            if (actual.Alias is { } alias)
+            {
+                aliases.Add(alias);
+            }
+        }
+
+        return aliases;
+    }
+
+    /// <summary>Remaps a projection into a derived table and collects the projected SQL values.</summary>
+    private sealed class PushdownRemapper(QueryTranslator translator, string alias, HashSet<string> innerAliases, ShapedQuery owner) : ExpressionVisitor
+    {
+        private readonly Dictionary<SqlExpression, ColumnExpression> _map = new(SqlExpressionKeyComparer.Instance);
+        private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+        private string? _nameHint;
+
+        public List<ProjectionExpression> Projections { get; } = [];
+
+        public ColumnExpression Remap(SqlExpression expression, string? nameHint)
+        {
+            if (_map.TryGetValue(expression, out var column))
+            {
+                return column;
+            }
+
+            expression = translator.Sql.ApplyDefaultTypeMapping(expression);
+            var name = UniqueName(_names, expression is ColumnExpression c ? c.Name : nameHint ?? "c");
+            Projections.Add(new ProjectionExpression(expression, name));
+            column = new ColumnExpression(name, alias, expression.Type, expression.TypeMapping, SqlNullability.IsNullable(expression));
+            _map[expression] = column;
+            return column;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            switch (node)
+            {
+                case ScalarBinding scalar:
+                    return new ScalarBinding(Remap(scalar.Sql, _nameHint), scalar.Type);
+
+                case EntityBinding entity:
+                {
+                    var columns = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
+                    foreach (var (property, sql) in entity.Columns)
+                    {
+                        columns[property] = Remap(sql, property.ColumnName);
+                    }
+
+                    return entity.WithColumns(columns, owner);
+                }
+
+                case ComplexBinding complex:
+                {
+                    var columns = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
+                    foreach (var property in AllProperties(complex.ComplexType))
+                    {
+                        columns[property] = Remap(complex.Columns[property], property.ColumnName);
+                    }
+
+                    return new ComplexBinding(complex.ComplexProperty, columns, complex.IsNullable);
+                }
+
+                case CollectionBinding collection:
+                {
+                    var outerReferences = new OuterReferenceRemapper(this, innerAliases);
+                    var inner = collection.Inner;
+                    inner.Select = (SelectExpression)outerReferences.Visit(inner.Select)!;
+                    inner.Projection = outerReferences.VisitProjection(inner.Projection);
+                    return collection;
+                }
+
+                case GroupJoinBinding group:
+                    return new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type);
+
+                case GroupingBinding:
+                    throw TranslationErrors.Untranslatable(node, "a group cannot be used here.");
+
+                case NewExpression @new when @new.Members is not null:
+                {
+                    var arguments = new Expression[@new.Arguments.Count];
+                    for (var i = 0; i < arguments.Length; i++)
+                    {
+                        _nameHint = @new.Members[i].Name;
+                        arguments[i] = Visit(@new.Arguments[i])!;
+                    }
+
+                    _nameHint = null;
+                    return @new.Update(arguments);
+                }
+
+                default:
+                    return base.Visit(node);
+            }
+        }
+
+        protected override MemberAssignment VisitMemberAssignment(MemberAssignment node)
+        {
+            _nameHint = node.Member.Name;
+            var result = base.VisitMemberAssignment(node);
+            _nameHint = null;
+            return result;
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    /// <summary>Remaps the columns a correlated inner query reads from the outer query into the outer derived table.</summary>
+    private sealed class OuterReferenceRemapper(PushdownRemapper remapper, HashSet<string> outerAliases) : SqlExpressionVisitor
+    {
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+            => outerAliases.Contains(node.TableAlias) ? remapper.Remap(node, null) : node;
+
+        public Expression VisitProjection(Expression projection) => new ProjectionSqlVisitor(this).Visit(projection)!;
+    }
+
+    /// <summary>Applies a SQL visitor to every SQL value inside a projection.</summary>
+    internal sealed class ProjectionSqlVisitor(SqlExpressionVisitor visitor) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+        {
+            switch (node)
+            {
+                case ScalarBinding scalar:
+                    return new ScalarBinding(visitor.Visit(scalar.Sql)!, scalar.Type);
+                case EntityBinding entity:
+                    return entity.WithColumns(entity.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), entity.Owner);
+                case ComplexBinding complex:
+                    return new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), complex.IsNullable);
+                case CollectionBinding collection:
+                    collection.Inner.Select = (SelectExpression)visitor.Visit(collection.Inner.Select)!;
+                    collection.Inner.Projection = Visit(collection.Inner.Projection)!;
+                    return collection;
+                case GroupJoinBinding group:
+                    return new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type);
+                case GroupingBinding grouping:
+                    return new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type);
+                default:
+                    return base.Visit(node);
+            }
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    internal static IEnumerable<IProperty> AllProperties(ITypeBase type)
+    {
+        foreach (var property in type.Properties)
+        {
+            yield return property;
+        }
+
+        foreach (var complex in type.ComplexProperties)
+        {
+            foreach (var property in AllProperties(complex.ComplexType))
+            {
+                yield return property;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ projection utilities
+
+    /// <summary>Moves every entity binding to <paramref name="owner"/> (after its tables were merged into it).</summary>
+    internal static Expression ReplaceOwner(Expression projection, ShapedQuery owner) => new OwnerReplacer(owner).Visit(projection)!;
+
+    private sealed class OwnerReplacer(ShapedQuery owner) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+            => node switch
+            {
+                EntityBinding entity => entity.WithOwner(owner),
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type),
+                GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
+                _ => base.Visit(node),
+            };
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    /// <summary>Marks every SQL value of a projection as nullable (the right side of a LEFT JOIN).</summary>
+    internal static Expression MakeNullable(Expression projection) => new NullableMaker().Visit(projection)!;
+
+    private sealed class NullableMaker : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+            => node switch
+            {
+                ScalarBinding scalar => new ScalarBinding(Nullable(scalar.Sql), scalar.Type),
+                EntityBinding entity => new EntityBinding(entity.EntityType, entity.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true, entity.Owner)
+                {
+                    Includes = entity.Includes,
+                },
+                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true),
+                _ => base.Visit(node),
+            };
+
+        private static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    /// <summary>Whether a projection loads collections (collection projections or collection Includes).</summary>
+    internal static bool HasCollections(Expression projection)
+    {
+        var finder = new CollectionFinder();
+        finder.Visit(projection);
+        return finder.Found;
+    }
+
+    private sealed class CollectionFinder : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            switch (node)
+            {
+                case CollectionBinding:
+                    Found = true;
+                    return node;
+                case EntityBinding entity:
+                    Found |= entity.Includes.CountCollections() > 0;
+                    return node;
+                default:
+                    return base.Visit(node);
+            }
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    /// <summary>
+    /// The SQL values of a projection made only of scalars, entities, complex values and anonymous/DTO types, in a
+    /// deterministic order (used for DISTINCT, set operations and composite keys).
+    /// </summary>
+    internal List<(SqlExpression Sql, string Name)> Flatten(Expression projection, Expression origin, bool forDistinct = false)
+    {
+        var result = new List<(SqlExpression, string)>();
+        Collect(projection, null);
+        return result;
+
+        void Collect(Expression node, string? name)
+        {
+            switch (node)
+            {
+                case ScalarBinding scalar:
+                    result.Add((scalar.Sql, scalar.Sql is ColumnExpression column ? column.Name : name ?? "c"));
+                    break;
+                case EntityBinding entity:
+                    foreach (var property in entity.EntityType.ColumnProperties)
+                    {
+                        result.Add((entity.Columns[property], property.ColumnName));
+                    }
+
+                    break;
+                case ComplexBinding complex:
+                    foreach (var property in AllProperties(complex.ComplexType))
+                    {
+                        result.Add((complex.Columns[property], property.ColumnName));
+                    }
+
+                    break;
+                case NewExpression @new:
+                    for (var i = 0; i < @new.Arguments.Count; i++)
+                    {
+                        Collect(@new.Arguments[i], @new.Members?[i].Name);
+                    }
+
+                    break;
+                case MemberInitExpression init:
+                    Collect(init.NewExpression, null);
+                    foreach (var binding in init.Bindings)
+                    {
+                        if (binding is not MemberAssignment assignment)
+                        {
+                            throw TranslationErrors.Untranslatable(origin, "only member assignments are supported in this projection.");
+                        }
+
+                        Collect(assignment.Expression, assignment.Member.Name);
+                    }
+
+                    break;
+                case UnaryExpression { NodeType: ExpressionType.Convert } convert:
+                    Collect(convert.Operand, name);
+                    break;
+                case ConstantExpression or QueryParameterExpression when !forDistinct:
+                    break;
+                case ConstantExpression or QueryParameterExpression:
+                    result.Add((TranslateSql(node), name ?? "c"));
+                    break;
+                default:
+                    throw TranslationErrors.Untranslatable(
+                        origin,
+                        "this projection contains values computed on the client or collections, which cannot be used here.",
+                        "Use only columns, entities and anonymous types before this operator.");
+            }
+        }
+    }
+
+    /// <summary>Rebuilds a projection flattened by <see cref="Flatten"/> over new columns (in the same order).</summary>
+    private static Expression RemapFlattened(Expression projection, IReadOnlyList<SqlExpression> columns, ShapedQuery owner)
+    {
+        var index = 0;
+        return Rebuild(projection);
+
+        Expression Rebuild(Expression node)
+        {
+            switch (node)
+            {
+                case ScalarBinding scalar:
+                    return new ScalarBinding(columns[index++], scalar.Type);
+                case EntityBinding entity:
+                {
+                    var map = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
+                    foreach (var property in entity.EntityType.ColumnProperties)
+                    {
+                        map[property] = columns[index++];
+                    }
+
+                    return new EntityBinding(entity.EntityType, map, entity.IsNullable, owner) { Includes = entity.Includes };
+                }
+
+                case ComplexBinding complex:
+                {
+                    var map = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
+                    foreach (var property in AllProperties(complex.ComplexType))
+                    {
+                        map[property] = columns[index++];
+                    }
+
+                    return new ComplexBinding(complex.ComplexProperty, map, complex.IsNullable);
+                }
+
+                case NewExpression @new:
+                    return @new.Update(@new.Arguments.Select(Rebuild).ToArray());
+                case MemberInitExpression init:
+                {
+                    var @new = (NewExpression)Rebuild(init.NewExpression);
+                    return init.Update(@new, init.Bindings.Select(b => (MemberBinding)((MemberAssignment)b).Update(Rebuild(((MemberAssignment)b).Expression))).ToArray());
+                }
+
+                case UnaryExpression { NodeType: ExpressionType.Convert } convert:
+                    return convert.Update(Rebuild(convert.Operand));
+                case ConstantExpression or QueryParameterExpression:
+                    // Flatten(forDistinct: true) made the value a column: each branch of a set operation has its own.
+                    return new ScalarBinding(columns[index++], node.Type);
+                default:
+                    throw new InvalidOperationException("EF Micro: unexpected projection node.");
+            }
+        }
+    }
+
+    /// <summary>The SQL values of an ordering or grouping key (a scalar, or the members of an anonymous type).</summary>
+    private IEnumerable<SqlExpression> FlattenKey(Expression key, Expression origin)
+    {
+        if (key is ScalarBinding scalar)
+        {
+            return [scalar.Sql];
+        }
+
+        if (key is EntityBinding or GroupingBinding or CollectionBinding)
+        {
+            throw TranslationErrors.Untranslatable(origin, "a whole entity cannot be used as a key.", "Use its properties, e.g. OrderBy(o => o.Customer.Name).");
+        }
+
+        try
+        {
+            using var attempt = TranslationErrors.Attempt();
+            return Flatten(key, origin).Select(p => p.Sql).ToList();
+        }
+        catch (InvalidOperationException e) when (e is not QueryInternalException)
+        {
+            return [TranslateSql(key)];
+        }
+    }
+}
+
+/// <summary>Compares SQL values for de-duplication: columns by table alias and name, everything else by reference.</summary>
+internal sealed class SqlExpressionKeyComparer : IEqualityComparer<SqlExpression>
+{
+    public static readonly SqlExpressionKeyComparer Instance = new();
+
+    public bool Equals(SqlExpression? x, SqlExpression? y)
+        => ReferenceEquals(x, y)
+           || (x is ColumnExpression a && y is ColumnExpression b && a.TableAlias == b.TableAlias && a.Name == b.Name);
+
+    public int GetHashCode(SqlExpression obj)
+        => obj is ColumnExpression column
+            ? HashCode.Combine(column.TableAlias, column.Name)
+            : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+}

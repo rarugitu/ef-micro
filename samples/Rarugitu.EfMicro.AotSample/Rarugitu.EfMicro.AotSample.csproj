@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- DI and logging implementations for the DI and diagnostics sections (the library only needs the abstractions). -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.PostgreSql\Rarugitu.EfMicro.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.Generator\Rarugitu.EfMicro.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

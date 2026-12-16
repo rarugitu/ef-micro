@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <Optimize>true</Optimize>
+    <RootNamespace>EfMicro.Benchmarks</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Dapper" />
+    <PackageReference Include="linq2db" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.SqlServer\Rarugitu.EfMicro.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.PostgreSql\Rarugitu.EfMicro.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.Generator\Rarugitu.EfMicro.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+</Project>

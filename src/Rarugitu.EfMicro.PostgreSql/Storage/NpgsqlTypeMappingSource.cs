@@ -1,0 +1,303 @@
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using Npgsql;
+using NpgsqlTypes;
+using Rarugitu.EfMicro.Storage;
+
+namespace Rarugitu.EfMicro.PostgreSql.Storage;
+
+/// <summary>PostgreSQL type mappings for every MAP-9 type.</summary>
+[Experimental("EFMICRO001")]
+public sealed class NpgsqlTypeMappingSource : TypeMappingSource
+{
+    public static readonly NpgsqlTypeMappingSource Instance = new();
+
+    private static readonly TypeMapping Bool = new BoolTypeMapping("boolean");
+    private static readonly TypeMapping Short = new ShortTypeMapping("smallint");
+    private static readonly TypeMapping Int = new IntTypeMapping("integer");
+    private static readonly TypeMapping Long = new LongTypeMapping("bigint");
+    private static readonly TypeMapping Float = new FloatTypeMapping("real");
+    private static readonly TypeMapping Double = new DoubleTypeMapping("double precision");
+    private static readonly TypeMapping Text = new StringTypeMapping("text", unicode: true);
+    private static readonly TypeMapping Guid = new NpgsqlGuidTypeMapping();
+    private static readonly TypeMapping Bytea = new NpgsqlByteArrayTypeMapping();
+    private static readonly TypeMapping DateTime = new NpgsqlDateTimeTypeMapping();
+    private static readonly TypeMapping DateTimeOffset = new NpgsqlDateTimeOffsetTypeMapping();
+    private static readonly TypeMapping DateOnly = new NpgsqlDateOnlyTypeMapping();
+    private static readonly TypeMapping TimeOnly = new NpgsqlTimeOnlyTypeMapping();
+    private static readonly TypeMapping Interval = new NpgsqlIntervalTypeMapping();
+    private static readonly TypeMapping Xid = new NpgsqlXidTypeMapping();
+
+    private NpgsqlTypeMappingSource()
+    {
+    }
+
+    protected override TypeMapping? FindMappingCore(in TypeMappingInfo info)
+    {
+        var mapping = FindDefault(info);
+        if (mapping is not null && info.StoreTypeName is { } storeType)
+        {
+            mapping = mapping.WithFacets(storeType: storeType);
+        }
+
+        return mapping;
+    }
+
+    private TypeMapping? FindDefault(in TypeMappingInfo info)
+    {
+        var type = info.ClrType;
+        if (type == typeof(bool)) return Bool;
+        if (type == typeof(short)) return Short;
+        if (type == typeof(int)) return Int;
+        if (type == typeof(long)) return Long;
+        if (type == typeof(float)) return Float;
+        if (type == typeof(double)) return Double;
+        if (type == typeof(Guid)) return Guid;
+        if (type == typeof(byte[])) return Bytea;
+        if (type == typeof(DateTime)) return DateTime;
+        if (type == typeof(DateTimeOffset)) return DateTimeOffset;
+        if (type == typeof(DateOnly)) return DateOnly;
+        if (type == typeof(TimeOnly)) return TimeOnly;
+        if (type == typeof(TimeSpan)) return Interval;
+
+        if (type == typeof(uint))
+        {
+            // The xmin row version (CON-1) is an xid; other uint values are stored as bigint.
+            return info.IsRowVersion ? Xid : MapThrough(info, typeof(long));
+        }
+
+        if (type == typeof(decimal))
+        {
+            return info.Precision is { } precision
+                ? new DecimalTypeMapping($"numeric({precision},{info.Scale ?? 0})", precision: precision, scale: info.Scale ?? 0)
+                : new DecimalTypeMapping("numeric");
+        }
+
+        if (type == typeof(string))
+        {
+            return info.Size is { } size ? new StringTypeMapping($"character varying({size})", size: size, unicode: true) : Text;
+        }
+
+        // Types PostgreSQL has no native column type for are stored through a wider type (MAP-9).
+        if (type == typeof(byte)) return MapThrough(info, typeof(short));
+        if (type == typeof(sbyte)) return MapThrough(info, typeof(short));
+        if (type == typeof(ushort)) return MapThrough(info, typeof(int));
+        if (type == typeof(ulong)) return MapThrough(info with { Precision = 20, Scale = 0 }, typeof(decimal));
+        if (type == typeof(char)) return MapThrough(info with { Size = 1 }, typeof(string));
+
+        return null;
+    }
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlGuidTypeMapping : GuidTypeMapping
+{
+    public NpgsqlGuidTypeMapping()
+        : base("uuid")
+    {
+    }
+
+    private NpgsqlGuidTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlGuidTypeMapping(parameters);
+
+    protected override string GenerateNonNullSqlLiteral(object value) => $"'{(Guid)value}'::uuid";
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlByteArrayTypeMapping : ByteArrayTypeMapping
+{
+    public NpgsqlByteArrayTypeMapping()
+        : base("bytea")
+    {
+    }
+
+    private NpgsqlByteArrayTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlByteArrayTypeMapping(parameters);
+
+    protected override string GenerateNonNullSqlLiteral(object value) => $"'\\x{Convert.ToHexString((byte[])value)}'::bytea";
+}
+
+/// <summary><c>timestamp with time zone</c>; Npgsql requires UTC <see cref="DateTime"/> values.</summary>
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
+{
+    public NpgsqlDateTimeTypeMapping()
+        : base("timestamp with time zone", System.Data.DbType.DateTime)
+    {
+    }
+
+    private NpgsqlDateTimeTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters);
+
+    /// <summary>
+    /// <c>timestamptz</c> stores an instant and Npgsql accepts only UTC values: a Local value is sent as the same instant
+    /// in UTC; an Unspecified one is rejected by Npgsql (the instant is ambiguous).
+    /// </summary>
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (parameter is NpgsqlParameter npgsqlParameter)
+        {
+            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
+            if (npgsqlParameter.Value is DateTime { Kind: DateTimeKind.Local } local)
+            {
+                npgsqlParameter.Value = local.ToUniversalTime();
+            }
+        }
+    }
+
+    /// <summary>The same rules as parameters: UTC as is, Local converted to UTC, Unspecified rejected.</summary>
+    protected override string GenerateNonNullSqlLiteral(object value)
+    {
+        var dateTime = (DateTime)value;
+        dateTime = dateTime.Kind switch
+        {
+            DateTimeKind.Utc => dateTime,
+            DateTimeKind.Local => dateTime.ToUniversalTime(),
+            _ => throw new InvalidOperationException(
+                $"EF Micro: the DateTime {dateTime.ToString("O", CultureInfo.InvariantCulture)} has Kind=Unspecified, but PostgreSQL's 'timestamp with time zone' stores an instant and only UTC values are supported. "
+                + "Use DateTime.SpecifyKind(value, DateTimeKind.Utc) or value.ToUniversalTime()."),
+        };
+        return $"TIMESTAMPTZ '{dateTime.ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
+    }
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlDateTimeOffsetTypeMapping : DateTimeOffsetTypeMapping
+{
+    public NpgsqlDateTimeOffsetTypeMapping()
+        : base("timestamp with time zone")
+    {
+    }
+
+    private NpgsqlDateTimeOffsetTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeOffsetTypeMapping(parameters);
+
+    /// <summary>
+    /// <c>timestamptz</c> stores an instant, and Npgsql only accepts offset 0: values with another offset are sent as the
+    /// same instant in UTC, so comparisons and writes keep their meaning (values read back have offset 0).
+    /// </summary>
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (parameter is NpgsqlParameter npgsqlParameter)
+        {
+            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
+        }
+
+        if (parameter.Value is DateTimeOffset { Offset.Ticks: not 0 } value)
+        {
+            parameter.Value = value.ToUniversalTime();
+        }
+    }
+
+    protected override string GenerateNonNullSqlLiteral(object value)
+        => $"TIMESTAMPTZ '{((DateTimeOffset)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFFzzz", CultureInfo.InvariantCulture)}'";
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlDateOnlyTypeMapping : DateOnlyTypeMapping
+{
+    public NpgsqlDateOnlyTypeMapping()
+        : base("date")
+    {
+    }
+
+    private NpgsqlDateOnlyTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateOnlyTypeMapping(parameters);
+
+    protected override string GenerateNonNullSqlLiteral(object value) => $"DATE '{((DateOnly)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'";
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlTimeOnlyTypeMapping : TimeOnlyTypeMapping
+{
+    public NpgsqlTimeOnlyTypeMapping()
+        : base("time without time zone")
+    {
+    }
+
+    private NpgsqlTimeOnlyTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlTimeOnlyTypeMapping(parameters);
+
+    protected override string GenerateNonNullSqlLiteral(object value) => $"TIME '{((TimeOnly)value).ToString("HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}'";
+}
+
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlIntervalTypeMapping : TimeSpanTypeMapping
+{
+    public NpgsqlIntervalTypeMapping()
+        : base("interval", dbType: null)
+    {
+    }
+
+    private NpgsqlIntervalTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlIntervalTypeMapping(parameters);
+
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (parameter is NpgsqlParameter npgsqlParameter)
+        {
+            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.Interval;
+        }
+    }
+
+    protected override string GenerateNonNullSqlLiteral(object value)
+        => $"INTERVAL '{((TimeSpan)value).ToString("c", CultureInfo.InvariantCulture)}'";
+}
+
+/// <summary>The <c>xid</c> type of the <c>xmin</c> row version (CON-1).</summary>
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlXidTypeMapping : TypeMapping
+{
+    public NpgsqlXidTypeMapping()
+        : base(new TypeMappingParameters(typeof(uint), "xid"))
+    {
+    }
+
+    private NpgsqlXidTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlXidTypeMapping(parameters);
+
+    public override object ReadProviderValue(DbDataReader reader, int ordinal) => reader.GetFieldValue<uint>(ordinal);
+
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (parameter is NpgsqlParameter npgsqlParameter)
+        {
+            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.Xid;
+        }
+    }
+
+    protected override string GenerateNonNullSqlLiteral(object value) => $"'{((uint)value).ToString(CultureInfo.InvariantCulture)}'::xid";
+}

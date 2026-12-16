@@ -1,0 +1,105 @@
+name: ci
+
+# The `main` ruleset requires a status check named exactly `ci`, so the whole pipeline is a single job called `ci`.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The repository uses SHA-256 object IDs, which actions/checkout cannot fetch, so check out with plain git.
+      - name: Check out (SHA-256 repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 -q .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$auth" fetch --depth=1 --no-tags origin "${{ github.sha }}"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Set up .NET 10 and 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Restore
+        run: dotnet restore EfMicro.slnx
+
+      - name: Build (warnings are errors)
+        run: dotnet build EfMicro.slnx -c Release --no-restore
+
+      - name: Pre-pull database images
+        run: |
+          docker pull postgres:15 &
+          docker pull mcr.microsoft.com/mssql/server:2022-latest &
+          wait
+
+      # Unit, generator and integration tests on net10.0 and net11.0, against PostgreSQL and SQL Server (x64 runner).
+      - name: Test
+        env:
+          EFMICRO_SQLSERVER: '1'
+        run: dotnet test -c Release --no-build --report-xunit-trx --results-directory "${{ github.workspace }}/test-results"
+        working-directory: ${{ github.workspace }}
+
+      # Failed tests as annotations, readable through the API without downloading logs or artifacts.
+      - name: Annotate failed tests
+        if: failure()
+        shell: python
+        run: |
+          import glob, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          failures = []
+          for path in glob.glob("test-results/**/*.trx", recursive=True):
+              root = ET.parse(path).getroot()
+              for r in root.iterfind(".//t:UnitTestResult", ns):
+                  if r.get("outcome") == "Failed":
+                      msg = r.find(".//t:Message", ns)
+                      text = (msg.text or "").strip().splitlines() if msg is not None else []
+                      failures.append(f"{r.get('testName')} :: {' '.join(text[:3])[:400]}")
+          failures = sorted(set(failures))
+          print(f"{len(failures)} failed tests")
+          chunk = 25
+          for i in range(0, min(len(failures), chunk * 9), chunk):
+              body = "%0A".join(f.replace("%", "%25").replace("\r", "").replace("\n", " ") for f in failures[i:i + chunk])
+              print(f"::error title=Failed tests {i + 1}-{min(i + chunk, len(failures))} of {len(failures)}::{body}")
+
+      - name: Publish NativeAOT sample (zero trim/AOT warnings)
+        run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o "${{ runner.temp }}/aot"
+
+      - name: Run NativeAOT sample against PostgreSQL
+        run: |
+          docker run -d --name aot-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:15
+          for i in $(seq 1 60); do docker exec aot-pg pg_isready -U postgres -q && break; sleep 1; done
+          EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
+            "${{ runner.temp }}/aot/Rarugitu.EfMicro.AotSample"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results
+          retention-days: 7

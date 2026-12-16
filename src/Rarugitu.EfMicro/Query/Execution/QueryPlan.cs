@@ -1,0 +1,366 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
+using System.Text;
+using Rarugitu.EfMicro.Providers;
+using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Query.Translation;
+using Rarugitu.EfMicro.Storage;
+
+namespace Rarugitu.EfMicro.Query.Execution;
+
+/// <summary>Per-execution state: the context and the parameter values (extracted and computed).</summary>
+internal sealed class QueryContext(MicroContext context, ParameterValues parameterValues)
+{
+    public MicroContext Context { get; } = context;
+
+    public ParameterValues ParameterValues { get; } = parameterValues;
+}
+
+/// <summary>One SQL statement of a plan (a plan has several with AsSplitQuery).</summary>
+internal sealed class StatementPlan
+{
+    private readonly ConcurrentDictionary<string, GeneratedSql> _byShape = new(StringComparer.Ordinal);
+    private readonly GeneratedSql? _sql;
+    private readonly DatabaseProvider _provider;
+    private readonly SqlParameterExpression[] _collectionParameters;
+
+    public StatementPlan(SelectExpression select, DatabaseProvider provider)
+    {
+        Select = select;
+        _provider = provider;
+        _collectionParameters = CollectionParameterFinder.Find(select);
+        var generator = provider.CreateQuerySqlGenerator();
+        ParameterPrefix = generator.ParameterPrefix;
+        if (_collectionParameters.Length == 0 || !generator.RequiresCollectionValues)
+        {
+            _sql = generator.Generate(select);
+        }
+    }
+
+    public SelectExpression Select { get; }
+
+    public string ParameterPrefix { get; }
+
+    /// <summary>
+    /// The SQL for an execution. It is fixed per plan unless the statement holds collection parameters whose rendering
+    /// depends on the values (SQL Server IN lists, QRY-9); those texts are cached per padded size.
+    /// </summary>
+    public GeneratedSql GetSql(IReadOnlyDictionary<string, object?> values)
+    {
+        if (_sql is not null)
+        {
+            return _sql;
+        }
+
+        var generator = _provider.CreateQuerySqlGenerator();
+        var key = generator.GetCollectionShapeKey(_collectionParameters, values, 0);
+        if (key is null)
+        {
+            return generator.Generate(Select, values);
+        }
+
+        if (_byShape.TryGetValue(key, out var sql))
+        {
+            return sql;
+        }
+
+        sql = generator.Generate(Select, values);
+        if (_byShape.Count < 64)
+        {
+            _byShape.TryAdd(key, sql);
+        }
+
+        return sql;
+    }
+
+    /// <summary>Creates the ADO.NET command with this execution's parameter values.</summary>
+    public DbCommand CreateCommand(ConnectionLease lease, QueryContext queryContext, int? commandTimeout)
+    {
+        var values = queryContext.ParameterValues;
+        var sql = GetSql(values);
+        var command = lease.CreateCommand(sql.CommandText, commandTimeout);
+        AddParameters(command, sql, values, ParameterPrefix, _provider);
+        return command;
+    }
+
+    internal static void AddParameters(DbCommand command, GeneratedSql sql, IReadOnlyDictionary<string, object?> values, string prefix, DatabaseProvider provider)
+    {
+        Dictionary<string, List<object?>>? collections = null;
+        var parameters = sql.Parameters;
+        var names = sql.PrefixedNames(prefix);
+        for (var i = 0; i < names.Length; i++)
+        {
+            var parameter = parameters[i];
+            var name = names[i];
+            var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the parameter '{parameter.Name}' has no type mapping.");
+            if (sql.CollectionParameters is { } sources && sources.TryGetValue(parameter.Name, out var source))
+            {
+                collections ??= new Dictionary<string, List<object?>>(StringComparer.Ordinal);
+                if (!collections.TryGetValue(source.CollectionName, out var items))
+                {
+                    items = NonNullItems(values.GetValueOrDefault(source.CollectionName));
+                    collections[source.CollectionName] = items;
+                }
+
+                switch (source.Kind)
+                {
+                    case CollectionParameterKind.Element:
+                        // Padding repeats the last value; the position is clamped at bind time (the SQL text is cached per padded size).
+                        command.Parameters.Add(source.ElementMapping.CreateParameter(command, name, items[source.ValueIndex(items.Count)], nullable: false));
+                        break;
+                    case CollectionParameterKind.Json:
+                        command.Parameters.Add(mapping.CreateParameter(command, name, ToJson(items, source.ElementMapping), nullable: false));
+                        break;
+                    default:
+                        command.Parameters.Add(provider.CreateQuerySqlGenerator().CreateCollectionParameter(command, name, source, values.GetValueOrDefault(source.CollectionName)));
+                        break;
+                }
+
+                continue;
+            }
+
+            if (!values.TryGetValue(parameter.Name, out var value))
+            {
+                throw new InvalidOperationException($"EF Micro: no value was extracted for the query parameter '{parameter.Name}'.");
+            }
+
+            command.Parameters.Add(mapping.CreateParameter(command, name, value, parameter.IsNullable));
+        }
+    }
+
+    private static List<object?> NonNullItems(object? value)
+    {
+        var items = new List<object?>();
+        if (value is System.Collections.IEnumerable enumerable)
+        {
+            foreach (var item in enumerable)
+            {
+                if (item is not null)
+                {
+                    items.Add(item);
+                }
+            }
+        }
+
+        return items;
+    }
+
+    /// <summary>A JSON array of provider values for OPENJSON (SQL Server lists too large for one parameter per element).</summary>
+    internal static string ToJson(List<object?> items, TypeMapping elementMapping)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new System.Text.Json.Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            foreach (var item in items)
+            {
+                switch (elementMapping.ToProviderValue(item))
+                {
+                    case null:
+                        writer.WriteNullValue();
+                        break;
+                    case string s:
+                        writer.WriteStringValue(s);
+                        break;
+                    case bool b:
+                        writer.WriteBooleanValue(b);
+                        break;
+                    case int i:
+                        writer.WriteNumberValue(i);
+                        break;
+                    case long l:
+                        writer.WriteNumberValue(l);
+                        break;
+                    case short s16:
+                        writer.WriteNumberValue(s16);
+                        break;
+                    case byte b8:
+                        writer.WriteNumberValue(b8);
+                        break;
+                    case decimal d:
+                        writer.WriteNumberValue(d);
+                        break;
+                    case double f:
+                        writer.WriteNumberValue(f);
+                        break;
+                    case float f32:
+                        writer.WriteNumberValue(f32);
+                        break;
+                    case Guid g:
+                        writer.WriteStringValue(g);
+                        break;
+                    case DateTime dt:
+                        writer.WriteStringValue(dt);
+                        break;
+                    case DateTimeOffset dto:
+                        writer.WriteStringValue(dto);
+                        break;
+                    case IFormattable formattable:
+                        writer.WriteStringValue(formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case var other:
+                        writer.WriteStringValue(other.ToString());
+                        break;
+                }
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private sealed class CollectionParameterFinder : SqlExpressionVisitor
+    {
+        private readonly List<SqlParameterExpression> _found = [];
+
+        public static SqlParameterExpression[] Find(SqlExpression expression)
+        {
+            var finder = new CollectionParameterFinder();
+            finder.Visit(expression);
+            return finder._found.DistinctBy(p => p.Name).ToArray();
+        }
+
+        protected internal override SqlExpression VisitIn(InExpression node)
+        {
+            if (node.ValuesParameter is { } parameter)
+            {
+                _found.Add(parameter);
+            }
+
+            return base.VisitIn(node);
+        }
+    }
+}
+
+/// <summary>How the rows of a plan become results.</summary>
+internal enum ShapingMode
+{
+    /// <summary>One result per row.</summary>
+    Simple,
+
+    /// <summary>Single query with collections: consecutive rows with the same root identifier make one result.</summary>
+    SingleQueryCollections,
+
+    /// <summary>AsSplitQuery: the root statement, then one statement per collection, stitched by identifiers.</summary>
+    Split,
+}
+
+/// <summary>
+/// A compiled query (QRY-10): the provider-rendered statements, the compiled shapers and the cardinality. Plans are
+/// immutable and shared by all executions with the same expression shape.
+/// </summary>
+internal sealed class QueryPlan
+{
+    public required StatementPlan[] Statements { get; init; }
+
+    public required Func<ShaperContext, DbDataReader, object?> Shaper { get; init; }
+
+    public required CollectionNode[] Nodes { get; init; }
+
+    public required ShapingMode Mode { get; init; }
+
+    /// <summary>The ordinals of the root identifier (SingleQueryCollections).</summary>
+    public int[] RootKeyOrdinals { get; init; } = [];
+
+    public required ResultCardinality Cardinality { get; init; }
+
+    public bool ThrowOnEmptyScalar { get; init; }
+
+    public required Type ElementType { get; init; }
+
+    /// <summary>Parameters computed per execution (filter values from the context, LIKE patterns, …), in dependency order.</summary>
+    public RuntimeParameter[] RuntimeParameters { get; init; } = [];
+
+    /// <summary>REL-5: the single query includes two or more collection navigations.</summary>
+    public bool WarnMultipleCollections { get; init; }
+
+    /// <summary>The query printed in the REL-5 warning; printed only when the warning is logged.</summary>
+    public System.Linq.Expressions.Expression? WarningQuery { get; init; }
+
+    private string? _warningQueryText;
+
+    /// <summary>The text of <see cref="WarningQuery"/>, printed once on first use.</summary>
+    public string WarningQueryText() => _warningQueryText ??= ExpressionPrinter.Print(WarningQuery);
+
+    /// <summary>The SQL of the first statement (the plan's main SQL).</summary>
+    public SelectExpression Select => Statements[0].Select;
+
+    public ShaperContext CreateShaperContext(QueryContext queryContext)
+        => new(queryContext, Nodes.Length) { Nodes = Nodes };
+}
+
+/// <summary>A compiled ExecuteUpdate/ExecuteDelete (WRT-5).</summary>
+internal sealed class WritePlan
+{
+    private readonly GeneratedSql? _sql;
+    private readonly DatabaseProvider _provider;
+
+    public WritePlan(SqlCommandExpression command, DatabaseProvider provider, RuntimeParameter[] runtimeParameters)
+    {
+        Command = command;
+        _provider = provider;
+        RuntimeParameters = runtimeParameters;
+        var generator = provider.CreateQuerySqlGenerator();
+        ParameterPrefix = generator.ParameterPrefix;
+        if (!HasCollectionParameters(command) || !generator.RequiresCollectionValues)
+        {
+            _sql = generator.Generate(command);
+        }
+    }
+
+    public SqlCommandExpression Command { get; }
+
+    public string ParameterPrefix { get; }
+
+    public RuntimeParameter[] RuntimeParameters { get; }
+
+    public GeneratedSql GetSql(IReadOnlyDictionary<string, object?> values)
+        => _sql ?? _provider.CreateQuerySqlGenerator().Generate(Command, values);
+
+    public DbCommand CreateCommand(ConnectionLease lease, QueryContext queryContext, int? commandTimeout)
+    {
+        var sql = GetSql(queryContext.ParameterValues);
+        var command = lease.CreateCommand(sql.CommandText, commandTimeout);
+        StatementPlan.AddParameters(command, sql, queryContext.ParameterValues, ParameterPrefix, _provider);
+        return command;
+    }
+
+    /// <summary>Applies the provider's post-processing to the source query and the setter values of a write command.</summary>
+    public static SqlCommandExpression PostProcess(SqlCommandExpression command, DatabaseProvider provider)
+    {
+        switch (command)
+        {
+            case DeleteFromQueryCommand delete:
+                return new DeleteFromQueryCommand(delete.Target, (SelectExpression)provider.PostProcess(delete.Source));
+            case UpdateFromQueryCommand update:
+            {
+                var values = (SelectExpression)provider.PostProcess(
+                    new SelectExpression(update.Setters.Select(s => new ProjectionExpression(s.Value, s.Column.Name)).ToList(), []));
+                var setters = update.Setters.Select((s, i) => new ColumnValueSetter(s.Column, values.Projections[i].Expression)).ToList();
+                return new UpdateFromQueryCommand(update.Target, (SelectExpression)provider.PostProcess(update.Source), setters);
+            }
+
+            default:
+                return command;
+        }
+    }
+
+    private static bool HasCollectionParameters(SqlExpression expression)
+    {
+        var finder = new InParameterFinder();
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    private sealed class InParameterFinder : SqlExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        protected internal override SqlExpression VisitIn(InExpression node)
+        {
+            Found |= node.ValuesParameter is not null;
+            return base.VisitIn(node);
+        }
+    }
+}

@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+TestResults/
+BenchmarkDotNet.Artifacts/
+*.nupkg
+artifacts/
+
+# Claude Code agent worktrees
+.claude/worktrees/

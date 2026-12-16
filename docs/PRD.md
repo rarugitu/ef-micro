@@ -242,7 +242,7 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| QRY-1 | `MicroSet<T>` implements `IQueryable<T>` and `IAsyncEnumerable<T>`. A LINQ query becomes one parameterized SQL statement. | Must |
+| QRY-1 | `MicroSet<T>` implements `IQueryable<T>`; `await foreach` works through `AsAsyncEnumerable()`. (`MicroSet<T>` deliberately does not implement `IAsyncEnumerable<T>`: with .NET 10's built-in async LINQ that makes every `Where`/`Select` call ambiguous.) A LINQ query becomes one parameterized SQL statement. | Must |
 | QRY-2 | Operators: `Where`; `Select` (entity, scalar, anonymous type, DTO/record constructor, member init); `OrderBy/ThenBy` and their `Descending` forms; `Skip`, `Take`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `LongCount`, `Sum`, `Min`, `Max`, `Average`, `Distinct`; `Contains` (including local collections); `Join`; `GroupJoin` + `SelectMany` + `DefaultIfEmpty` and .NET 10 `LeftJoin`/`RightJoin`; `GroupBy` with an aggregate projection; `?:` and `??`. | Must |
 | QRY-3 | `Union`, `Concat`, `Intersect`, `Except`; collection projections inside `Select` (`Lines = o.Lines.Select(...).ToList()`). | Should |
 | QRY-4 | Member and method translation: string (`Contains`, `StartsWith`, `EndsWith`, `ToUpper/ToLower`, `Trim`, `Length`, `Substring`, `IndexOf`, `Replace`, `IsNullOrEmpty/IsNullOrWhiteSpace`), `Math` (`Abs`, `Round`, `Floor`, `Ceiling`, `Max`, `Min`), date/time members and `Add*`, `Enum.HasFlag`, `MicroFunctions.Like`. The full list is documented per provider. | Must |
@@ -302,7 +302,7 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | FLT-3 | A filter can reference context members (`e => e.TenantId == TenantId`). The value is taken per context instance and sent as a parameter. | Must |
 | FLT-4 | `IgnoreQueryFilters()` turns off all filters, or the named ones. | Must |
 | FLT-5 | Filters can opt in to entity-based writes: `HasQueryFilter("Tenant", e => e.TenantId == TenantId, applyToWrites: true)` adds the filter to the WHERE clause of `UpdateAsync`/`DeleteAsync`. A row outside the filter counts as 0 affected rows and throws `MicroConcurrencyException`, which looks the same as a missing row, so it reveals nothing about other tenants. Filters without the flag (e.g. soft delete) don't apply to these writes, as in EF. | Must |
-| FLT-6 | Inserts are never constrained by filters. The docs say so prominently: the application sets `TenantId` on new entities. | Must |
+| FLT-6 | Inserts are never constrained by filters. The docs say so prominently: the application sets `TenantId` on new entities. Likewise, an `applyToWrites` filter checks the row *as stored*, so `UpdateAsync` can still change `TenantId` itself; the application must not let callers set it. | Must |
 
 ### 8.8 Optimistic concurrency (CON)
 
@@ -416,6 +416,8 @@ These differences go into the migration guide.
 | `Find` may return a tracked instance | `FindAsync` always queries the database. |
 | `SaveChanges()` and `SaveChangesAsync()` | Write APIs are async-only. |
 | Writes by key ignore global query filters | Same by default; a filter marked `applyToWrites: true` also constrains `UpdateAsync`/`DeleteAsync`. |
+| Provider differences leak through, as in EF Core | String comparisons follow the database collation (case-insensitive by default on SQL Server, case-sensitive on PostgreSQL). `NULL` sorts first on SQL Server and last on PostgreSQL for ascending order. `Math.Round` on a midpoint and `DATEADD` truncation follow the database's rules. |
+| Ordering comparisons on enums stored as strings compare names | Rejected with a translation error: store the enum as a number or compare for equality. |
 | Migrations / `EnsureCreated` / scaffolding | Not available; the schema is managed externally. |
 | `FromSql` / `ExecuteSql` | V2. Until then, share the connection with Dapper or ADO.NET (TX-4). |
 

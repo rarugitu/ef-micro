@@ -1,0 +1,1566 @@
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Sql;
+
+namespace Rarugitu.EfMicro.Query.Translation;
+
+/// <summary>
+/// Scalar translation: a C# expression over bindings becomes a SQL expression. Members map to columns (including
+/// complex type members and navigations), captured values are <see cref="QueryParameterExpression"/>s, methods go
+/// through the provider's translators, and C# null semantics are applied to comparisons and negation (QRY-7).
+/// </summary>
+internal sealed partial class QueryTranslator
+{
+    /// <summary>Translates a predicate (a boolean expression usable in WHERE/ON/HAVING).</summary>
+    internal SqlExpression TranslatePredicate(Expression body)
+    {
+        var sql = TranslateSql(body);
+        if (sql.Type != typeof(bool) && sql.Type != typeof(bool?))
+        {
+            throw TranslationErrors.Untranslatable(body, "the predicate does not produce a boolean value.");
+        }
+
+        return AsCondition(sql);
+    }
+
+    /// <summary>
+    /// A boolean value used as a condition. Value-converted booleans (e.g. stored as 0/1 integers) are compared with the
+    /// converted <see langword="true"/>; other boolean values are left to the provider (SQL Server adds <c>= CAST(1 AS bit)</c>).
+    /// </summary>
+    private SqlExpression AsCondition(SqlExpression sql)
+    {
+        if (sql.TypeMapping is { Converter: not null } mapping && mapping.ProviderClrType != typeof(bool)
+            && (sql.Type == typeof(bool) || sql.Type == typeof(bool?)))
+        {
+            return Sql.Equal(sql, new SqlConstantExpression(true, typeof(bool), mapping));
+        }
+
+        return sql;
+    }
+
+    /// <summary>Whether <paramref name="sql"/> is a predicate (a comparison, AND/OR/NOT, LIKE, IN, EXISTS, IS NULL).</summary>
+    internal static bool IsPredicate(SqlExpression sql)
+        => sql switch
+        {
+            SqlBinaryExpression binary => binary.IsCondition,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } not => IsPredicate(not.Operand),
+            SqlUnaryExpression unary => unary.IsCondition,
+            LikeExpression or InExpression or ExistsExpression => true,
+            _ => false,
+        };
+
+    /// <summary>
+    /// A predicate used as a value (a projection, an ORDER BY or GROUP BY key, a CASE result, an operand of a comparison).
+    /// A C# <see cref="bool"/> is never null, but a SQL predicate over a NULL is unknown: it reads as <c>false</c> (QRY-7),
+    /// as <c>COALESCE(p, FALSE)</c>, or <c>CASE WHEN p THEN 1 ELSE 0 END</c> where predicates are not values (SQL Server).
+    /// </summary>
+    internal SqlExpression AsValue(SqlExpression sql)
+    {
+        if (sql.Type != typeof(bool) || !IsPredicate(sql) || !SqlNullability.IsNullable(sql))
+        {
+            return sql;
+        }
+
+        var @false = new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping);
+        return _context.Provider.SupportsBooleanPredicatesInProjection
+            ? Sql.Function("COALESCE", [sql, @false], typeof(bool), Sql.BoolTypeMapping, isNullable: false)
+            : Sql.Case([new CaseWhenClause(sql, new SqlConstantExpression(true, typeof(bool), Sql.BoolTypeMapping))], @false);
+    }
+
+    /// <summary>
+    /// Operands of a comparison of two booleans. Predicates are compared as values (unknown reads as false), and a
+    /// value-converted boolean (e.g. stored as 0/1) meeting a boolean of another store type is compared as a predicate
+    /// (<c>x = 1</c>), so both sides have the same store type (VAL-5).
+    /// </summary>
+    private (SqlExpression Left, SqlExpression Right) BooleanOperands(SqlExpression left, SqlExpression right)
+    {
+        if (!IsBooleanType(left.Type) || !IsBooleanType(right.Type))
+        {
+            return (left, right);
+        }
+
+        var differentStoreTypes = left.TypeMapping is { } l && right.TypeMapping is { } r && (IsConvertedBoolean(l) || IsConvertedBoolean(r)) && !ReferenceEquals(l.Converter, r.Converter);
+        if (!differentStoreTypes && !IsPredicate(left) && !IsPredicate(right))
+        {
+            return (left, right);
+        }
+
+        return (Operand(left), Operand(right));
+
+        SqlExpression Operand(SqlExpression operand)
+        {
+            if (!IsPredicate(operand) && operand.TypeMapping is { } mapping && IsConvertedBoolean(mapping))
+            {
+                operand = AsCondition(operand);
+            }
+
+            return AsValue(operand);
+        }
+    }
+
+    /// <summary>C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>.</summary>
+    private SqlExpression LiftedNotEqual(SqlExpression left, SqlExpression right)
+    {
+        (left, right) = BooleanOperands(left, right);
+        return Sql.NotEqual(left, right);
+    }
+
+    private static bool IsEnumStoredAsText(SqlExpression sql)
+        => sql.TypeMapping?.Converter is { } converter
+           && (Nullable.GetUnderlyingType(converter.ModelClrType) ?? converter.ModelClrType).IsEnum
+           && converter.ProviderClrType == typeof(string);
+
+    private static bool IsBooleanType(Type type) => type == typeof(bool) || type == typeof(bool?);
+
+    private static bool IsConvertedBoolean(Storage.TypeMapping mapping) => mapping.Converter is not null && mapping.ProviderClrType != typeof(bool);
+
+    /// <summary>Translates <paramref name="expression"/> to SQL or throws a QRY-8 error.</summary>
+    internal SqlExpression TranslateSql(Expression expression)
+    {
+        switch (expression)
+        {
+            case ScalarBinding scalar:
+                return scalar.Sql;
+            case ConstantExpression constant:
+                return constant.Value is System.Collections.IEnumerable and not string and not byte[]
+                    ? throw TranslationErrors.Untranslatable(expression, "a collection cannot be used as a value.", "Use it with Contains.")
+                    : new SqlConstantExpression(constant.Value, constant.Type, null);
+            case QueryParameterExpression parameter:
+                return Sql.Parameter(parameter.Name, parameter.Type, null, IsNullableType(parameter.Type));
+            case MemberExpression member:
+                return TranslateMember(member);
+            case BinaryExpression binary:
+                return TranslateBinary(binary);
+            case UnaryExpression unary:
+                return TranslateUnary(unary);
+            case MethodCallExpression call:
+                return TranslateMethodCall(call);
+            case ConditionalExpression conditional:
+                return TranslateConditional(conditional);
+            case NewExpression @new when IsLiteral(@new):
+                return new SqlConstantExpression(Evaluate(@new), @new.Type, null);
+            case EntityBinding or ComplexBinding:
+                throw TranslationErrors.Untranslatable(
+                    expression,
+                    "a whole entity or complex value cannot be used as a SQL value here.",
+                    "Compare it with == / != (keys and members are compared), or use its properties.");
+            case CollectionBinding or CollectionNavigationBinding or GroupJoinBinding or GroupingBinding:
+                throw TranslationErrors.Untranslatable(
+                    expression,
+                    "a collection cannot be used as a value here.",
+                    "Use an aggregate (Any, Count, Sum, ...) or project it with ToList() in the final Select.");
+            case ParameterExpression parameter:
+                throw TranslationErrors.Untranslatable(expression, $"the lambda parameter '{parameter.Name}' is not bound to the query.");
+            default:
+                throw TranslationErrors.Untranslatable(expression, $"expressions of kind '{expression.NodeType}' are not supported.");
+        }
+    }
+
+    internal bool TryTranslateSql(Expression expression, out SqlExpression? sql)
+    {
+        using var attempt = TranslationErrors.Attempt();
+        try
+        {
+            sql = TranslateSql(expression);
+            return true;
+        }
+        catch (InvalidOperationException e) when (e is not QueryInternalException)
+        {
+            sql = null;
+            return false;
+        }
+    }
+
+    private static bool IsLiteral(Expression expression)
+        => expression switch
+        {
+            ConstantExpression => true,
+            NewExpression @new => @new.Arguments.All(IsLiteral),
+            UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert => IsLiteral(convert.Operand),
+            _ => false,
+        };
+
+    private static object? Evaluate(Expression expression)
+        => Expression.Lambda<Func<object?>>(Expression.Convert(expression, typeof(object)))
+            .Compile(preferInterpretation: true)();
+
+    // ------------------------------------------------------------------ binding resolution
+
+    /// <summary>
+    /// Resolves member accesses over bindings structurally: <c>x.Prop</c> on an entity becomes its column, a member of an
+    /// anonymous/DTO projection becomes the expression assigned to it, a reference navigation becomes a join.
+    /// Returns the input when nothing resolves.
+    /// </summary>
+    internal Expression Resolve(Expression expression)
+    {
+        switch (expression)
+        {
+            case MemberExpression { Expression: not null } member:
+            {
+                var instance = Resolve(member.Expression);
+                return BindMember(instance, member.Member, member) ?? (ReferenceEquals(instance, member.Expression) ? member : member.Update(instance));
+            }
+
+            case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } convert
+                when Resolve(convert.Operand) is BindingExpression binding && convert.Type.IsAssignableFrom(binding.Type):
+                return binding;
+
+            case MethodCallExpression call when IsSequenceOperator(call.Method) && IsSingleResultOperator(call.Method.Name) && !IsScalarType(call.Type):
+                return TranslateSingleResultReference(call);
+
+            default:
+                return expression;
+        }
+    }
+
+    private static bool IsSingleResultOperator(string name)
+        => name is nameof(Queryable.First) or nameof(Queryable.FirstOrDefault) or nameof(Queryable.Single) or nameof(Queryable.SingleOrDefault)
+            or nameof(Queryable.Last) or nameof(Queryable.LastOrDefault) or nameof(Queryable.ElementAt) or nameof(Queryable.ElementAtOrDefault);
+
+    /// <summary>Whether values of <paramref name="type"/> are scalars (not entities, complex values or anonymous types).</summary>
+    private bool IsScalarType(Type type)
+    {
+        var underlying = Nullable.GetUnderlyingType(type) ?? type;
+        return underlying.IsPrimitive || underlying.IsEnum || underlying == typeof(string) || underlying == typeof(decimal)
+               || underlying == typeof(byte[]) || _context.SqlFactory.TypeMappingSource.FindMapping(underlying) is not null;
+    }
+
+    private Expression? BindMember(Expression instance, MemberInfo member, Expression origin)
+    {
+        switch (instance)
+        {
+            case EntityBinding entity:
+                return BindEntityMember(entity, member.Name, origin);
+
+            case ComplexBinding complex:
+            {
+                if (complex.ComplexType.FindProperty(member.Name) is { } property)
+                {
+                    return new ScalarBinding(complex.Columns[property], property.ClrType);
+                }
+
+                if (complex.ComplexType.FindComplexProperty(member.Name) is { } nested)
+                {
+                    return new ComplexBinding(nested, complex.Columns, complex.IsNullable || nested.IsNullable);
+                }
+
+                throw TranslationErrors.Untranslatable(origin, $"'{complex.ComplexType.DisplayName}.{member.Name}' is not a mapped property.");
+            }
+
+            case NewExpression @new:
+            {
+                if (@new.Members is not null)
+                {
+                    for (var i = 0; i < @new.Members.Count; i++)
+                    {
+                        if (SameMember(@new.Members[i], member))
+                        {
+                            return @new.Arguments[i];
+                        }
+                    }
+                }
+
+                // DTO/record constructors: match parameters by name.
+                var parameters = @new.Constructor?.GetParameters() ?? [];
+                for (var i = 0; i < parameters.Length; i++)
+                {
+                    if (string.Equals(parameters[i].Name, member.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return @new.Arguments[i];
+                    }
+                }
+
+                return null;
+            }
+
+            case MemberInitExpression init:
+            {
+                foreach (var binding in init.Bindings)
+                {
+                    if (binding is MemberAssignment assignment && SameMember(assignment.Member, member))
+                    {
+                        return assignment.Expression;
+                    }
+                }
+
+                return BindMember(init.NewExpression, member, origin);
+            }
+
+            case GroupingBinding grouping when member.Name == "Key":
+                return grouping.Key;
+
+            case ScalarBinding scalar when member.Name == nameof(Nullable<int>.Value) && Nullable.GetUnderlyingType(scalar.Type) is not null:
+                return new ScalarBinding(scalar.Sql, Nullable.GetUnderlyingType(scalar.Type)!);
+
+            default:
+                return null;
+        }
+    }
+
+    private static bool SameMember(MemberInfo a, MemberInfo b)
+        => a == b || (a.Name == b.Name && (a.DeclaringType == b.DeclaringType || a is MethodInfo || b is MethodInfo
+                                            || a.DeclaringType?.IsAssignableFrom(b.DeclaringType) == true
+                                            || b.DeclaringType?.IsAssignableFrom(a.DeclaringType) == true));
+
+    private Expression BindEntityMember(EntityBinding entity, string name, Expression origin)
+    {
+        var entityType = entity.EntityType;
+        if (entityType.FindProperty(name) is { } property)
+        {
+            return new ScalarBinding(entity.Columns[property], property.ClrType);
+        }
+
+        if (entityType.FindComplexProperty(name) is { } complex)
+        {
+            return new ComplexBinding(complex, entity.Columns, entity.IsNullable || complex.IsNullable);
+        }
+
+        if (entityType.FindNavigation(name) is { } navigation)
+        {
+            return navigation.IsCollection
+                ? new CollectionNavigationBinding(entity, navigation)
+                : BindReferenceNavigation(entity, navigation);
+        }
+
+        throw TranslationErrors.Untranslatable(
+            origin,
+            $"'{entityType.DisplayName}.{name}' is not a mapped property.",
+            "Only mapped properties can be used in queries; unmapped ([NotMapped]/Ignore) and computed C# properties are evaluated on the client only in the final projection.");
+    }
+
+    // ------------------------------------------------------------------ members
+
+    private SqlExpression TranslateMember(MemberExpression member)
+    {
+        if (member.Expression is not null)
+        {
+            // collection.Count / array.Length over a navigation or subquery.
+            if (member.Member.Name is "Count" or "Length" && IsSequenceType(member.Expression.Type)
+                && Resolve(member.Expression) is CollectionNavigationBinding or GroupJoinBinding)
+            {
+                var query = TranslateSequence(member.Expression);
+                var count = Sql.Count(isLong: false);
+                return ToScalarSql(ScalarResult(count, typeof(int), query.Select.WithOrderings([]).WithProjections([])), member);
+            }
+
+            var resolved = Resolve(member);
+            if (!ReferenceEquals(resolved, member))
+            {
+                return TranslateSql(resolved);
+            }
+
+            var declaringType = member.Expression.Type;
+            if (Nullable.GetUnderlyingType(declaringType) is not null)
+            {
+                var operand = TranslateSql(member.Expression);
+                switch (member.Member.Name)
+                {
+                    case nameof(Nullable<int>.Value):
+                        return operand;
+                    case nameof(Nullable<int>.HasValue):
+                        return Sql.IsNotNull(operand);
+                }
+            }
+
+            var instance = TranslateSql(member.Expression);
+            if (TranslateMemberCall(instance, member.Member, member.Type) is { } translated)
+            {
+                return translated;
+            }
+        }
+        else if (TranslateMemberCall(null, member.Member, member.Type) is { } translatedStatic)
+        {
+            return translatedStatic;
+        }
+
+        throw TranslationErrors.Untranslatable(
+            member,
+            $"the member '{member.Member.DeclaringType?.Name}.{member.Member.Name}' has no SQL translation.",
+            "Use it on a value computed before the query (it is sent as a parameter), or move it to the final Select projection.");
+    }
+
+    private SqlExpression? TranslateMemberCall(SqlExpression? instance, MemberInfo member, Type returnType)
+    {
+        if (instance?.TypeMapping?.Converter is not null)
+        {
+            return null;
+        }
+
+        foreach (var translator in _context.Provider.MemberTranslators)
+        {
+            if (translator.Translate(instance, member, returnType, Sql) is { } translated)
+            {
+                return translated;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsSequenceType(Type type)
+        => type != typeof(string) && type != typeof(byte[]) && typeof(System.Collections.IEnumerable).IsAssignableFrom(type);
+
+    // ------------------------------------------------------------------ operators
+
+    private SqlExpression TranslateBinary(BinaryExpression binary)
+    {
+        switch (binary.NodeType)
+        {
+            case ExpressionType.Coalesce:
+            {
+                var left = TranslateSql(binary.Left);
+                var right = TranslateSql(binary.Right);
+                var mapping = left.TypeMapping ?? right.TypeMapping;
+                var (l, r) = (Sql.ApplyTypeMapping(left, mapping), Sql.ApplyTypeMapping(right, mapping));
+                return Sql.Function("COALESCE", [l, r], binary.Type, l.TypeMapping ?? r.TypeMapping, isNullable: SqlNullability.IsNullable(r));
+            }
+
+            case ExpressionType.Equal or ExpressionType.NotEqual:
+            {
+                var equal = TranslateEquality(binary.Left, binary.Right, binary);
+                return binary.NodeType == ExpressionType.Equal ? equal : Negate(equal);
+            }
+
+            case ExpressionType.AndAlso or ExpressionType.And when binary.Type == typeof(bool):
+                return Simplify(Sql.AndAlso(AsCondition(TranslateSql(binary.Left)), AsCondition(TranslateSql(binary.Right))));
+
+            case ExpressionType.OrElse or ExpressionType.Or when binary.Type == typeof(bool):
+                return Simplify(Sql.OrElse(AsCondition(TranslateSql(binary.Left)), AsCondition(TranslateSql(binary.Right))));
+
+            case ExpressionType.ArrayIndex:
+                throw TranslationErrors.Untranslatable(binary, "array indexing is not supported.");
+        }
+
+        var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
+        var leftSql = TranslateSql(leftOperand);
+        var rightSql = TranslateSql(rightOperand);
+
+        if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
+        {
+            return Concat(leftSql, rightSql);
+        }
+
+        if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            && (IsEnumStoredAsText(leftSql) || IsEnumStoredAsText(rightSql)))
+        {
+            throw TranslationErrors.Untranslatable(
+                binary,
+                "the enum is stored as text, so the database would compare the names alphabetically, not the enum values.",
+                "Compare with == or Contains (e.g. new[] { Status.Paid, Status.Shipped }.Contains(o.Status)), or store the enum as a number.");
+        }
+
+        return binary.NodeType switch
+        {
+            ExpressionType.GreaterThan => Sql.GreaterThan(leftSql, rightSql),
+            ExpressionType.GreaterThanOrEqual => Sql.GreaterThanOrEqual(leftSql, rightSql),
+            ExpressionType.LessThan => Sql.LessThan(leftSql, rightSql),
+            ExpressionType.LessThanOrEqual => Sql.LessThanOrEqual(leftSql, rightSql),
+            ExpressionType.Add or ExpressionType.AddChecked => Sql.MakeBinary(SqlBinaryOperator.Add, leftSql, rightSql, binary.Type),
+            ExpressionType.Subtract or ExpressionType.SubtractChecked => Sql.MakeBinary(SqlBinaryOperator.Subtract, leftSql, rightSql, binary.Type),
+            ExpressionType.Multiply or ExpressionType.MultiplyChecked => Sql.MakeBinary(SqlBinaryOperator.Multiply, leftSql, rightSql, binary.Type),
+            ExpressionType.Divide => Sql.MakeBinary(SqlBinaryOperator.Divide, leftSql, rightSql, binary.Type),
+            ExpressionType.Modulo => Sql.MakeBinary(SqlBinaryOperator.Modulo, leftSql, rightSql, binary.Type),
+            ExpressionType.And => Sql.MakeBinary(SqlBinaryOperator.BitwiseAnd, leftSql, rightSql, binary.Type),
+            ExpressionType.Or => Sql.MakeBinary(SqlBinaryOperator.BitwiseOr, leftSql, rightSql, binary.Type),
+            ExpressionType.ExclusiveOr when binary.Type == typeof(bool) => Negate(Equal(leftSql, rightSql)),
+            ExpressionType.ExclusiveOr when binary.Type == typeof(bool?) => LiftedNotEqual(leftSql, rightSql),
+            ExpressionType.ExclusiveOr => Sql.MakeBinary(SqlBinaryOperator.ExclusiveOr, leftSql, rightSql, binary.Type),
+            _ => throw TranslationErrors.Untranslatable(binary, $"the operator '{binary.NodeType}' is not supported."),
+        };
+    }
+
+    /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>
+    private SqlExpression Concat(SqlExpression left, SqlExpression right)
+    {
+        left = TextOperand(left);
+        right = TextOperand(right);
+        var mapping = left.TypeMapping ?? right.TypeMapping;
+        return Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string)) is var concat && concat.TypeMapping is null
+            ? new SqlBinaryExpression(concat.OperatorType, concat.Left, concat.Right, typeof(string), mapping)
+            : Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string));
+    }
+
+    private SqlExpression TextOperand(SqlExpression operand)
+    {
+        if (operand.Type != typeof(string))
+        {
+            operand = Sql.ToText(operand);
+        }
+
+        if (operand is SqlConstantExpression { Value: null })
+        {
+            return new SqlConstantExpression(string.Empty, typeof(string), null);
+        }
+
+        return SqlNullability.IsNullable(operand)
+            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping)], typeof(string), operand.TypeMapping, isNullable: false)
+            : operand;
+    }
+
+    /// <summary>
+    /// C# compiles <c>o.Status == OrderStatus.Paid</c> as <c>(int)o.Status == 2</c>. Undo that so the comparison uses
+    /// the enum property's mapping (and its converter, e.g. enum-to-string).
+    /// </summary>
+    private static (Expression Left, Expression Right) UnwrapEnumConversions(Expression left, Expression right)
+    {
+        if (UnwrapEnum(left) is { } leftEnum)
+        {
+            if (UnwrapEnum(right) is { } rightEnum)
+            {
+                return (leftEnum, rightEnum);
+            }
+
+            if (right is ConstantExpression constant)
+            {
+                return (leftEnum, ToEnumConstant(constant, leftEnum.Type));
+            }
+
+            if (right is QueryParameterExpression parameter)
+            {
+                return (leftEnum, new QueryParameterExpression(parameter.Name, parameter.Type));
+            }
+        }
+        else if (UnwrapEnum(right) is { } rightEnum2 && left is ConstantExpression leftConstant)
+        {
+            return (ToEnumConstant(leftConstant, rightEnum2.Type), rightEnum2);
+        }
+
+        return (left, right);
+    }
+
+    private static Expression? UnwrapEnum(Expression expression)
+        => expression is UnaryExpression { NodeType: ExpressionType.Convert } convert
+           && (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type).IsEnum
+            ? convert.Operand
+            : null;
+
+    private static ConstantExpression ToEnumConstant(ConstantExpression constant, Type enumType)
+    {
+        var underlying = Nullable.GetUnderlyingType(enumType) ?? enumType;
+        return Expression.Constant(constant.Value is null ? null : Enum.ToObject(underlying, constant.Value), enumType);
+    }
+
+    private SqlExpression TranslateUnary(UnaryExpression unary)
+    {
+        switch (unary.NodeType)
+        {
+            case ExpressionType.Not when unary.Type == typeof(bool):
+                return Negate(AsCondition(TranslateSql(unary.Operand)));
+            case ExpressionType.Not when unary.Type == typeof(bool?):
+                return Sql.Not(AsCondition(TranslateSql(unary.Operand)));
+            case ExpressionType.Not:
+                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, TranslateSql(unary.Operand), unary.Type, null);
+            case ExpressionType.Negate or ExpressionType.NegateChecked:
+                return Sql.Negate(TranslateSql(unary.Operand));
+            case ExpressionType.UnaryPlus or ExpressionType.Quote:
+                return TranslateSql(unary.Operand);
+            case ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs:
+                return TranslateConvert(unary);
+            case ExpressionType.ArrayLength when Resolve(unary.Operand) is CollectionNavigationBinding or GroupJoinBinding:
+            {
+                var query = TranslateSequence(unary.Operand);
+                return ToScalarSql(ScalarResult(Sql.Count(isLong: false), typeof(int), query.Select.WithOrderings([]).WithProjections([])), unary);
+            }
+
+            default:
+                throw TranslationErrors.Untranslatable(unary, $"the operator '{unary.NodeType}' is not supported.");
+        }
+    }
+
+    private SqlExpression TranslateConvert(UnaryExpression convert)
+    {
+        // (int?)null, (decimal)5: a literal of the target type, not a CAST.
+        if (convert.Method is null && IsLiteral(convert))
+        {
+            return new SqlConstantExpression(Evaluate(convert), convert.Type, null);
+        }
+
+        var operand = TranslateSql(convert.Operand);
+        var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        // Nullable lifting, boxing and enum <-> underlying conversions do not change the stored value.
+        if (from == to || to == typeof(object) || to.IsAssignableFrom(from)
+            || (from.IsEnum && Enum.GetUnderlyingType(from) == to) || (to.IsEnum && Enum.GetUnderlyingType(to) == from))
+        {
+            return operand;
+        }
+
+        if (operand.TypeMapping?.Converter is not null)
+        {
+            throw TranslationErrors.Untranslatable(convert, $"a value-converted property ('{from.Name}') cannot be cast to '{to.Name}' in SQL.");
+        }
+
+        var mapping = _context.SqlFactory.TypeMappingSource.FindMapping(to)
+                      ?? throw TranslationErrors.Untranslatable(convert, $"there is no store type for '{to.Name}'.");
+        return Sql.Convert(operand, convert.Type, mapping);
+    }
+
+    private SqlExpression TranslateConditional(ConditionalExpression conditional)
+    {
+        var test = AsCondition(TranslateSql(conditional.Test));
+        if (test is SqlConstantExpression { Value: bool constant })
+        {
+            return TranslateSql(constant ? conditional.IfTrue : conditional.IfFalse);
+        }
+
+        var ifTrue = AsValue(TranslateSql(conditional.IfTrue));
+        var ifFalse = AsValue(TranslateSql(conditional.IfFalse));
+        var mapping = ifTrue.TypeMapping ?? ifFalse.TypeMapping;
+        return Sql.Case([new CaseWhenClause(test, Sql.ApplyTypeMapping(ifTrue, mapping))], Sql.ApplyTypeMapping(ifFalse, mapping));
+    }
+
+    // ------------------------------------------------------------------ equality and null semantics (QRY-7)
+
+    /// <summary>
+    /// Translates <c>left == right</c> with C# semantics. Entities compare by key, complex values member by member
+    /// (VAL-1), anonymous types member by member; <c>null</c> comparisons become IS NULL.
+    /// </summary>
+    private SqlExpression TranslateEquality(Expression left, Expression right, Expression origin)
+    {
+        var leftResolved = ResolveOperand(left);
+        var rightResolved = ResolveOperand(right);
+        if (IsStructural(leftResolved) || IsStructural(rightResolved))
+        {
+            return StructuralEquality(leftResolved, rightResolved, origin);
+        }
+
+        var (leftOperand, rightOperand) = UnwrapEnumConversions(left, right);
+        return Equal(TranslateSql(leftOperand), TranslateSql(rightOperand));
+    }
+
+    private Expression ResolveOperand(Expression expression)
+    {
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } convert
+               && !convert.Type.IsValueType && !convert.Operand.Type.IsValueType)
+        {
+            expression = convert.Operand;
+        }
+
+        return Resolve(expression);
+    }
+
+    private static bool IsStructural(Expression expression)
+        => expression is EntityBinding or ComplexBinding or NewExpression { Members: not null } or MemberInitExpression;
+
+    private SqlExpression StructuralEquality(Expression left, Expression right, Expression origin)
+    {
+        if (IsNullConstant(right))
+        {
+            (left, right) = (right, left);
+        }
+
+        if (IsNullConstant(left))
+        {
+            return right switch
+            {
+                EntityBinding entity => AndAll(KeyOrAllColumns(entity).Select(c => (SqlExpression)Sql.IsNull(c))),
+                ComplexBinding complex => AndAll(AllProperties(complex.ComplexType).Select(p => (SqlExpression)Sql.IsNull(complex.Columns[p]))),
+                _ => throw TranslationErrors.Untranslatable(origin, "this value cannot be compared with null."),
+            };
+        }
+
+        var pairs = new List<(SqlExpression, SqlExpression)>();
+        switch (left, right)
+        {
+            case (EntityBinding a, EntityBinding b) when a.EntityType == b.EntityType && a.EntityType.PrimaryKey is { } key:
+                pairs.AddRange(key.Properties.Select(p => (a.Columns[p], b.Columns[p])));
+                break;
+            case (EntityBinding a, QueryParameterExpression p) when a.EntityType.PrimaryKey is { } key:
+                pairs.AddRange(key.Properties.Select(k => (a.Columns[k], (SqlExpression)DerivedParameter(p, k.Name, k.ClrType, v => k.Accessor.GetValue(v)))));
+                break;
+            case (QueryParameterExpression, EntityBinding):
+            case (QueryParameterExpression, ComplexBinding):
+                return StructuralEquality(right, left, origin);
+            case (ComplexBinding a, ComplexBinding b) when a.ComplexType.ClrType == b.ComplexType.ClrType:
+                var bProperties = AllProperties(b.ComplexType).ToList();
+                var aProperties = AllProperties(a.ComplexType).ToList();
+                for (var i = 0; i < aProperties.Count; i++)
+                {
+                    pairs.Add((a.Columns[aProperties[i]], b.Columns[bProperties[i]]));
+                }
+
+                break;
+            case (ComplexBinding a, QueryParameterExpression p):
+                foreach (var property in AllProperties(a.ComplexType))
+                {
+                    var getter = ComplexMemberGetter(a.ComplexProperty, property);
+                    pairs.Add((a.Columns[property], DerivedParameter(p, string.Join("_", ComplexPathNames(a.ComplexProperty, property)), property.ClrType, getter)));
+                }
+
+                break;
+            case (NewExpression or MemberInitExpression, NewExpression or MemberInitExpression):
+            {
+                var leftParts = Flatten(TranslateProjection(left), origin);
+                var rightParts = Flatten(TranslateProjection(right), origin);
+                if (leftParts.Count != rightParts.Count)
+                {
+                    throw TranslationErrors.Untranslatable(origin, "the compared values do not have the same shape.");
+                }
+
+                pairs.AddRange(leftParts.Select((p, i) => (p.Sql, rightParts[i].Sql)));
+                break;
+            }
+
+            default:
+                throw TranslationErrors.Untranslatable(
+                    origin,
+                    "these values cannot be compared in SQL.",
+                    "Compare keys or properties instead, e.g. o.Customer.Id == customerId.");
+        }
+
+        return AndAll(pairs.Select(p => Equal(p.Item1, p.Item2)));
+    }
+
+    private static IEnumerable<SqlExpression> KeyOrAllColumns(EntityBinding entity)
+        => entity.EntityType.PrimaryKey is { } key ? key.Properties.Select(p => entity.Columns[p]) : entity.Columns.Values;
+
+    private static IEnumerable<string> ComplexPathNames(IComplexProperty root, IProperty property)
+    {
+        var started = false;
+        foreach (var complex in property.ComplexPath)
+        {
+            if (started)
+            {
+                yield return complex.Name;
+            }
+
+            started |= ReferenceEquals(complex, root);
+        }
+
+        yield return property.Name;
+    }
+
+    /// <summary>Reads <paramref name="property"/> from an instance of <paramref name="root"/>'s complex type.</summary>
+    private static Func<object, object?> ComplexMemberGetter(IComplexProperty root, IProperty property)
+    {
+        var path = new List<IComplexProperty>();
+        var started = false;
+        foreach (var complex in property.ComplexPath)
+        {
+            if (started)
+            {
+                path.Add(complex);
+            }
+
+            started |= ReferenceEquals(complex, root);
+        }
+
+        return value =>
+        {
+            object? current = value;
+            foreach (var complex in path)
+            {
+                current = current is null ? null : complex.Accessor.GetValue(current);
+            }
+
+            return current is null ? null : property.Accessor.GetValue(current);
+        };
+    }
+
+    /// <summary>A runtime parameter computed per execution from a member of another parameter's value.</summary>
+    private SqlParameterExpression DerivedParameter(QueryParameterExpression source, string suffix, Type type, Func<object, object?> getter)
+    {
+        var name = source.Name + "_" + suffix;
+        var sourceName = source.Name;
+        return _context.AddRuntimeParameter(
+            name,
+            type,
+            (_, values) => values.GetValueOrDefault(sourceName) is { } value ? getter(value) : null);
+    }
+
+    private SqlExpression AndAll(IEnumerable<SqlExpression> predicates)
+    {
+        SqlExpression? result = null;
+        foreach (var predicate in predicates)
+        {
+            result = Sql.AndAlsoOptional(result, predicate);
+        }
+
+        return result ?? new SqlConstantExpression(true, typeof(bool), Sql.BoolTypeMapping);
+    }
+
+    private static bool IsNullConstant(Expression expression)
+        => expression is ConstantExpression { Value: null } || (expression is UnaryExpression { NodeType: ExpressionType.Convert } convert && IsNullConstant(convert.Operand));
+
+    /// <summary>Scalar equality with C# null semantics.</summary>
+    internal SqlExpression Equal(SqlExpression left, SqlExpression right)
+    {
+        if (IsNullConstant(right))
+        {
+            return IsNullConstant(left) ? Sql.Constant(true, typeof(bool), Sql.BoolTypeMapping) : Sql.IsNull(left);
+        }
+
+        if (IsNullConstant(left))
+        {
+            return Sql.IsNull(right);
+        }
+
+        // C#: NaN equals nothing, itself included (PostgreSQL would say NaN = NaN).
+        if (left is SqlConstantExpression { Value: double.NaN or float.NaN } || right is SqlConstantExpression { Value: double.NaN or float.NaN })
+        {
+            return Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping);
+        }
+
+        // b == true / b == false on a non-nullable boolean.
+        if (right is SqlConstantExpression { Value: bool rightBool } && left.Type == typeof(bool) && !SqlNullability.IsNullable(left) && left.TypeMapping?.Converter is null)
+        {
+            return rightBool ? AsCondition(left) : Negate(AsCondition(left));
+        }
+
+        if (left is SqlConstantExpression { Value: bool leftBool } && right.Type == typeof(bool) && !SqlNullability.IsNullable(right) && right.TypeMapping?.Converter is null)
+        {
+            return leftBool ? AsCondition(right) : Negate(AsCondition(right));
+        }
+
+        (left, right) = BooleanOperands(left, right);
+        var equal = Sql.Equal(left, right);
+        if (!SqlNullability.IsNullable(left) || !SqlNullability.IsNullable(right))
+        {
+            return equal;
+        }
+
+        // C#: null == null is true. SQL: NULL = NULL is unknown.
+        return Sql.OrElse(equal, Sql.AndAlso(Sql.IsNull(equal.Left), Sql.IsNull(equal.Right)));
+    }
+
+    private static bool IsNullConstant(SqlExpression expression) => expression is SqlConstantExpression { Value: null };
+
+    /// <summary>
+    /// Negates a condition with C# semantics: the result is true exactly when the condition is not true. Comparisons with
+    /// nullable operands add <c>OR x IS NULL</c>, AND/OR follow De Morgan, IS NULL flips (QRY-7).
+    /// </summary>
+    internal SqlExpression Negate(SqlExpression sql)
+    {
+        switch (sql)
+        {
+            case SqlConstantExpression { Value: bool value }:
+                return new SqlConstantExpression(!value, typeof(bool), sql.TypeMapping ?? Sql.BoolTypeMapping);
+
+            case SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } not when not.Type == typeof(bool):
+                return not.Operand.Type == typeof(bool?) && SqlNullability.IsNullable(not.Operand)
+                    ? Sql.OrElse(not.Operand, Sql.IsNull(not.Operand))
+                    : not.Operand;
+
+            case SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull } isNull:
+                return Sql.IsNotNull(isNull.Operand);
+
+            case SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNotNull } isNotNull:
+                return Sql.IsNull(isNotNull.Operand);
+
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.AndAlso } and:
+                return Sql.OrElse(Negate(and.Left), Negate(and.Right));
+
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } guardedOr when NegateGuardedComparison(guardedOr) is { } inverse:
+                return inverse;
+
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } or:
+                return Sql.AndAlso(Negate(or.Left), Negate(or.Right));
+
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan
+                or SqlBinaryOperator.LessThanOrEqual or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual } comparison:
+            {
+                var inverse = comparison.OperatorType switch
+                {
+                    SqlBinaryOperator.Equal => SqlBinaryOperator.NotEqual,
+                    SqlBinaryOperator.NotEqual => SqlBinaryOperator.Equal,
+                    SqlBinaryOperator.LessThan => SqlBinaryOperator.GreaterThanOrEqual,
+                    SqlBinaryOperator.LessThanOrEqual => SqlBinaryOperator.GreaterThan,
+                    SqlBinaryOperator.GreaterThan => SqlBinaryOperator.LessThanOrEqual,
+                    _ => SqlBinaryOperator.LessThan,
+                };
+                SqlExpression result = new SqlBinaryExpression(inverse, comparison.Left, comparison.Right, typeof(bool), comparison.TypeMapping);
+                if (SqlNullability.IsNullable(comparison.Left))
+                {
+                    result = Sql.OrElse(result, Sql.IsNull(comparison.Left));
+                }
+
+                if (SqlNullability.IsNullable(comparison.Right))
+                {
+                    result = Sql.OrElse(result, Sql.IsNull(comparison.Right));
+                }
+
+                return result;
+            }
+
+            case LikeExpression like:
+            {
+                SqlExpression result = Sql.Not(like);
+                if (SqlNullability.IsNullable(like.Match))
+                {
+                    result = Sql.OrElse(result, Sql.IsNull(like.Match));
+                }
+
+                if (SqlNullability.IsNullable(like.Pattern))
+                {
+                    result = Sql.OrElse(result, Sql.IsNull(like.Pattern));
+                }
+
+                return result;
+            }
+
+            case InExpression { ValuesParameter: not null } inParameter:
+                return inParameter.Negate();
+
+            case InExpression @in:
+            {
+                SqlExpression result = Sql.Not(@in);
+                if (SqlNullability.IsNullable(@in.Item))
+                {
+                    result = Sql.OrElse(result, Sql.IsNull(@in.Item));
+                }
+
+                return result;
+            }
+
+            case ExistsExpression exists:
+                return Sql.Not(exists);
+
+            case ColumnExpression or SqlParameterExpression or SqlFunctionExpression or ScalarSubqueryExpression or CaseExpression or SqlTemplateExpression
+                when sql.Type == typeof(bool) || sql.Type == typeof(bool?):
+            {
+                var condition = AsCondition(sql);
+                if (!ReferenceEquals(condition, sql))
+                {
+                    return Negate(condition);
+                }
+
+                // A boolean value, not a comparison: NOT NULL is NULL, as C#'s lifted ! on bool? (and x.Value of a null
+                // throws in C#), so no "OR x IS NULL" is added.
+                return Sql.Not(sql);
+            }
+
+            default:
+                return Sql.Not(sql);
+        }
+    }
+
+    /// <summary>
+    /// <c>NOT (x &lt;&gt; y OR x IS NULL)</c> (the C# form of a comparison with nullable operands) is the plain inverse
+    /// comparison <c>x = y</c> when every nullable operand is guarded: the comparison is then only true for non-null values.
+    /// </summary>
+    private SqlBinaryExpression? NegateGuardedComparison(SqlBinaryExpression or)
+    {
+        var guarded = new List<SqlExpression>();
+        SqlExpression current = or;
+        while (current is SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } next && next.Right is SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull } isNull)
+        {
+            guarded.Add(isNull.Operand);
+            current = next.Left;
+        }
+
+        if (current is not SqlBinaryExpression { OperatorType: SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan
+                or SqlBinaryOperator.LessThanOrEqual or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual } comparison
+            || !guarded.All(g => SameOperand(g, comparison.Left) || SameOperand(g, comparison.Right))
+            || (SqlNullability.IsNullable(comparison.Left) && !guarded.Exists(g => SameOperand(g, comparison.Left)))
+            || (SqlNullability.IsNullable(comparison.Right) && !guarded.Exists(g => SameOperand(g, comparison.Right))))
+        {
+            return null;
+        }
+
+        var inverse = comparison.OperatorType switch
+        {
+            SqlBinaryOperator.Equal => SqlBinaryOperator.NotEqual,
+            SqlBinaryOperator.NotEqual => SqlBinaryOperator.Equal,
+            SqlBinaryOperator.LessThan => SqlBinaryOperator.GreaterThanOrEqual,
+            SqlBinaryOperator.LessThanOrEqual => SqlBinaryOperator.GreaterThan,
+            SqlBinaryOperator.GreaterThan => SqlBinaryOperator.LessThanOrEqual,
+            _ => SqlBinaryOperator.LessThan,
+        };
+        return new SqlBinaryExpression(inverse, comparison.Left, comparison.Right, typeof(bool), comparison.TypeMapping);
+    }
+
+    private static bool SameOperand(SqlExpression guarded, SqlExpression operand)
+    {
+        while (operand is SqlUnaryExpression { OperatorType: SqlUnaryOperator.Convert } convert)
+        {
+            operand = convert.Operand;
+        }
+
+        return ReferenceEquals(guarded, operand)
+               || (guarded is ColumnExpression a && operand is ColumnExpression b && a.Name == b.Name && a.TableAlias == b.TableAlias);
+    }
+
+    /// <summary>Removes constant TRUE/FALSE operands of AND/OR.</summary>
+    private SqlExpression Simplify(SqlBinaryExpression binary)
+    {
+        var (left, right) = (binary.Left, binary.Right);
+        if (binary.OperatorType == SqlBinaryOperator.AndAlso)
+        {
+            if (left is SqlConstantExpression { Value: true })
+            {
+                return right;
+            }
+
+            if (right is SqlConstantExpression { Value: true })
+            {
+                return left;
+            }
+
+            if (left is SqlConstantExpression { Value: false } || right is SqlConstantExpression { Value: false })
+            {
+                return new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping);
+            }
+        }
+        else if (binary.OperatorType == SqlBinaryOperator.OrElse)
+        {
+            if (left is SqlConstantExpression { Value: false })
+            {
+                return right;
+            }
+
+            if (right is SqlConstantExpression { Value: false })
+            {
+                return left;
+            }
+
+            if (left is SqlConstantExpression { Value: true } || right is SqlConstantExpression { Value: true })
+            {
+                return new SqlConstantExpression(true, typeof(bool), Sql.BoolTypeMapping);
+            }
+        }
+
+        return binary;
+    }
+
+    private static bool IsNullableType(Type type) => !type.IsValueType || Nullable.GetUnderlyingType(type) is not null;
+
+    // ------------------------------------------------------------------ method calls
+
+    private SqlExpression TranslateMethodCall(MethodCallExpression call)
+    {
+        var method = call.Method;
+
+        if (IsSequenceOperator(method))
+        {
+            return TranslateSequenceMethod(call);
+        }
+
+        // MemoryExtensions.Contains(ReadOnlySpan<T>/Span<T>, T[, comparer]) — C# 14 array.Contains(x).
+        if (method.DeclaringType == typeof(MemoryExtensions) && method.Name == nameof(MemoryExtensions.Contains)
+            && (call.Arguments.Count == 2 || (call.Arguments.Count == 3 && call.Arguments[2] is ConstantExpression { Value: null })))
+        {
+            return TranslateContains(UnwrapSpan(call.Arguments[0]), call.Arguments[1], call);
+        }
+
+        if (method.DeclaringType == typeof(MemoryExtensions))
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                $"the span method 'MemoryExtensions.{method.Name}' has no SQL translation.",
+                "Only Contains on a local collection is supported; compute the rest before the query.");
+        }
+
+        // Instance Contains on local collections (List<T>, HashSet<T>, ...) or collection navigations.
+        if (!method.IsStatic && method.Name == nameof(List<int>.Contains) && call.Arguments.Count == 1 && call.Object is not null
+            && call.Object.Type != typeof(string) && IsSequenceType(call.Object.Type))
+        {
+            return TranslateContains(call.Object, call.Arguments[0], call);
+        }
+
+        if (method.DeclaringType == typeof(Enum) && method.Name == nameof(Enum.HasFlag) && call.Object is not null)
+        {
+            return TranslateHasFlag(call);
+        }
+
+        if (method.DeclaringType == typeof(MicroFunctions) && method.Name == nameof(MicroFunctions.Like))
+        {
+            var match = TranslateSql(call.Arguments[0]);
+            var pattern = Sql.ApplyTypeMapping(TranslateSql(call.Arguments[1]), match.TypeMapping)!;
+            var escape = call.Arguments.Count > 2 ? TranslateSql(call.Arguments[2]) : null;
+            return Sql.Like(match, pattern, escape is null ? null : Sql.ApplyTypeMapping(escape, match.TypeMapping));
+        }
+
+        if (method.DeclaringType == typeof(string) && !method.IsStatic && call.Object is not null && call.Arguments.Count == 1
+            && call.Arguments[0].Type == typeof(string)
+            && method.Name is nameof(string.Contains) or nameof(string.StartsWith) or nameof(string.EndsWith))
+        {
+            return TranslateStringMatch(method.Name, TranslateSql(call.Object), call.Arguments[0]);
+        }
+
+        if (method.Name == nameof(object.Equals) && method.ReturnType == typeof(bool))
+        {
+            if (call.Object is not null && call.Arguments.Count == 1)
+            {
+                return TranslateEquality(call.Object, call.Arguments[0], call);
+            }
+
+            if (call.Object is null && call.Arguments.Count == 2)
+            {
+                return TranslateEquality(call.Arguments[0], call.Arguments[1], call);
+            }
+        }
+
+        if (method.Name == nameof(Nullable<int>.GetValueOrDefault) && call.Object is not null && Nullable.GetUnderlyingType(call.Object.Type) is not null)
+        {
+            var value = TranslateSql(call.Object);
+            var fallback = call.Arguments.Count == 1
+                ? TranslateSql(call.Arguments[0])
+                : new SqlConstantExpression(DefaultValue(call.Type), call.Type, null);
+            return Sql.Function("COALESCE", [value, Sql.ApplyTypeMapping(fallback, value.TypeMapping)!], call.Type, value.TypeMapping, isNullable: false);
+        }
+
+        var instance = call.Object is null ? null : TranslateSql(call.Object);
+        var arguments = new SqlExpression[call.Arguments.Count];
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            arguments[i] = TranslateSql(call.Arguments[i]);
+        }
+
+        if (instance?.TypeMapping?.Converter is null && arguments.All(a => a.TypeMapping?.Converter is null))
+        {
+            foreach (var translator in _context.Provider.MethodTranslators)
+            {
+                if (translator.Translate(instance, method, arguments, Sql) is { } translated)
+                {
+                    return translated;
+                }
+            }
+        }
+
+        throw TranslationErrors.Untranslatable(
+            call,
+            $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.",
+            "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+    }
+
+    private static object? DefaultValue(Type type)
+        => type == typeof(int) ? 0 : type == typeof(long) ? 0L : type == typeof(decimal) ? 0m : type == typeof(double) ? 0d
+            : type == typeof(bool) ? false : type == typeof(short) ? (short)0 : type == typeof(float) ? 0f : type == typeof(byte) ? (byte)0
+            : type == typeof(Guid) ? Guid.Empty : type == typeof(DateTime) ? default(DateTime) : null;
+
+    private static Expression UnwrapSpan(Expression expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case MethodCallExpression { Method.Name: "op_Implicit", Arguments.Count: 1 } implicitCall when implicitCall.Type.IsByRefLike:
+                    expression = implicitCall.Arguments[0];
+                    continue;
+                case UnaryExpression { NodeType: ExpressionType.Convert } convert when convert.Type.IsByRefLike:
+                    expression = convert.Operand;
+                    continue;
+                case NewExpression { Arguments.Count: 1 } @new when @new.Type.IsByRefLike:
+                    expression = @new.Arguments[0];
+                    continue;
+                default:
+                    return expression;
+            }
+        }
+    }
+
+    private SqlExpression TranslateHasFlag(MethodCallExpression call)
+    {
+        var instance = TranslateSql(call.Object!);
+        var flagExpression = call.Arguments[0];
+        while (flagExpression is UnaryExpression { NodeType: ExpressionType.Convert } convert)
+        {
+            flagExpression = convert.Operand;
+        }
+
+        if (instance.TypeMapping?.Converter is { } converter && converter.ProviderClrType == typeof(string))
+        {
+            throw TranslationErrors.Untranslatable(call, "HasFlag cannot be translated for an enum stored as text.");
+        }
+
+        var flag = TranslateSql(flagExpression);
+        var and = Sql.MakeBinary(SqlBinaryOperator.BitwiseAnd, instance, flag, instance.Type);
+        return Sql.Equal(and, Sql.ApplyTypeMapping(flag, and.TypeMapping)!);
+    }
+
+    // ------------------------------------------------------------------ string matching (QRY-4)
+
+    /// <summary>
+    /// <c>Contains</c>/<c>StartsWith</c>/<c>EndsWith</c>: constants become escaped LIKE literals, parameters become a
+    /// LIKE pattern parameter computed per execution with wildcards escaped, columns use provider functions.
+    /// </summary>
+    private SqlExpression TranslateStringMatch(string kind, SqlExpression instance, Expression argument)
+    {
+        var value = TranslateSql(argument);
+        var factory = Sql;
+        switch (value)
+        {
+            case SqlConstantExpression { Value: string text }:
+            {
+                var escaped = factory.EscapeLikePattern(text);
+                var pattern = Wrap(kind, escaped);
+                var escape = escaped != text ? factory.LikeEscapeCharacter : null;
+                return factory.Like(instance, new SqlConstantExpression(pattern, typeof(string), null), escape is null ? null : factory.ApplyTypeMapping(escape, instance.TypeMapping));
+            }
+
+            case SqlConstantExpression { Value: null }:
+                return new SqlConstantExpression(false, typeof(bool), factory.BoolTypeMapping);
+
+            case SqlParameterExpression parameter:
+            {
+                var sourceName = parameter.Name;
+                var name = sourceName + "_" + kind.ToLowerInvariant();
+                var pattern = _context.AddRuntimeParameter(
+                    name,
+                    typeof(string),
+                    (_, values) => values.GetValueOrDefault(sourceName) is string s ? Wrap(kind, factory.EscapeLikePattern(s)) : null,
+                    parameter.IsNullable);
+                var escape = factory.LikeEscapeCharacter;
+                return factory.Like(instance, pattern, escape is null ? null : factory.ApplyTypeMapping(escape, instance.TypeMapping));
+            }
+
+            default:
+            {
+                var (i, v) = (factory.ApplyTypeMapping(instance, value.TypeMapping)!, factory.ApplyTypeMapping(value, instance.TypeMapping)!);
+                return kind switch
+                {
+                    nameof(string.Contains) => factory.StringContains(i, v),
+                    nameof(string.StartsWith) => factory.StringStartsWith(i, v),
+                    _ => factory.StringEndsWith(i, v),
+                };
+            }
+        }
+
+        static string Wrap(string kind, string escaped)
+            => kind switch
+            {
+                nameof(string.Contains) => "%" + escaped + "%",
+                nameof(string.StartsWith) => escaped + "%",
+                _ => "%" + escaped,
+            };
+    }
+
+    // ------------------------------------------------------------------ Contains (QRY-9)
+
+    /// <summary>
+    /// <c>collection.Contains(item)</c>: a local collection parameter becomes <c>IN</c> rendered per execution (QRY-9), a
+    /// literal array becomes <c>IN</c> with constants, a query becomes <c>IN (subquery)</c> or <c>EXISTS</c>.
+    /// </summary>
+    private SqlExpression TranslateContains(Expression source, Expression item, Expression origin)
+    {
+        source = UnwrapSpan(source);
+        while (source is UnaryExpression { NodeType: ExpressionType.Convert } convert)
+        {
+            source = convert.Operand;
+        }
+
+        switch (source)
+        {
+            case QueryParameterExpression parameter:
+            {
+                var itemSql = Sql.ApplyDefaultTypeMapping(TranslateSql(item));
+                var elementParameter = Sql.Parameter(parameter.Name, itemSql.Type, itemSql.TypeMapping, isNullable: false);
+                return Sql.In(itemSql, elementParameter);
+            }
+
+            case NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array:
+                return ContainsValues(array.Expressions.Select(Evaluate).ToList(), item);
+
+            case ListInitExpression list when list.Initializers.All(i => i.Arguments.Count == 1 && IsLiteral(i.Arguments[0])):
+                return ContainsValues(list.Initializers.Select(i => Evaluate(i.Arguments[0])).ToList(), item);
+
+            case ConstantExpression { Value: System.Collections.IEnumerable values } and not ConstantExpression { Value: string }:
+                return ContainsValues(values.Cast<object?>().ToList(), item);
+        }
+
+        var query = TranslateSequence(source);
+        return TranslateContainsSubquery(query, TranslateSql(item), origin);
+    }
+
+    private SqlExpression ContainsValues(List<object?> values, Expression item)
+    {
+        var itemSql = TranslateSql(item);
+        var hasNull = values.RemoveAll(v => v is null) > 0;
+        SqlExpression result = values.Count == 0
+            ? new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping)
+            : Sql.In(itemSql, values.Select(v => (SqlExpression)new SqlConstantExpression(v, itemSql.Type, null)).ToList());
+        if (hasNull && SqlNullability.IsNullable(itemSql))
+        {
+            result = result is SqlConstantExpression ? Sql.IsNull(itemSql) : Sql.OrElse(result, Sql.IsNull(itemSql));
+        }
+
+        return result;
+    }
+
+    private SqlExpression TranslateContainsSubquery(ShapedQuery query, SqlExpression item, Expression origin)
+    {
+        if (query.Projection is not ScalarBinding scalar)
+        {
+            throw TranslationErrors.Untranslatable(origin, "Contains over a subquery needs the subquery to select a single value.", "Select the value to compare, e.g. query.Select(o => o.Id).Contains(id).");
+        }
+
+        var select = query.Select;
+        if (select.Limit is null && select.Offset is null)
+        {
+            select = select.WithOrderings([]);
+        }
+
+        if (!SqlNullability.IsNullable(item) && !SqlNullability.IsNullable(scalar.Sql) && item.TypeMapping?.Converter is null)
+        {
+            var mapped = Sql.ApplyTypeMapping(item, scalar.Sql.TypeMapping)!;
+            return Sql.In(mapped, select.WithProjections([new ProjectionExpression(Sql.ApplyDefaultTypeMapping(scalar.Sql), string.Empty)]).WithAlias(null).WithTags([]));
+        }
+
+        if (select.Limit is not null || select.Offset is not null || select.IsDistinct || select.GroupBy.Count > 0)
+        {
+            query = Pushdown(query);
+            scalar = (ScalarBinding)query.Projection;
+            select = query.Select;
+        }
+
+        select = select.WithPredicate(Sql.AndAlsoOptional(select.Predicate, Equal(scalar.Sql, item)));
+        return Sql.Exists(select.WithProjections([]).WithOrderings([]).WithAlias(null).WithTags([]));
+    }
+
+    // ------------------------------------------------------------------ subqueries
+
+    private SqlExpression TranslateSequenceMethod(MethodCallExpression call)
+    {
+        var name = call.Method.Name;
+        if (name == nameof(Enumerable.Contains) && call.Arguments.Count == 2)
+        {
+            var source = UnwrapSpan(call.Arguments[0]);
+            if (source is QueryParameterExpression or NewArrayExpression or ListInitExpression or ConstantExpression
+                || (Resolve(source) is not (CollectionNavigationBinding or GroupJoinBinding or GroupingBinding) && !IsQueryExpression(source)))
+            {
+                return TranslateContains(source, call.Arguments[1], call);
+            }
+        }
+
+        if (IsGroupingChain(call.Arguments[0]))
+        {
+            return TranslateGroupingAggregate(call);
+        }
+
+        if (!IsScalarType(call.Type) && IsSingleResultOperator(name))
+        {
+            return TranslateSql(Resolve(call));
+        }
+
+        var query = TranslateSequence(call);
+        return ToScalarSql(query, call);
+    }
+
+    private static bool IsQueryExpression(Expression expression)
+        => expression switch
+        {
+            EntityQueryRootExpression => true,
+            MethodCallExpression call => (IsSequenceOperator(call.Method) || call.Method.DeclaringType == typeof(MicroQueryableExtensions))
+                                         && call.Arguments.Count > 0 && IsQueryExpression(call.Arguments[0]),
+            UnaryExpression { NodeType: ExpressionType.Convert } convert => IsQueryExpression(convert.Operand),
+            _ => false,
+        };
+
+    /// <summary>Turns a single-value query into SQL: a scalar subquery, or the scalar itself (EXISTS) when it has no FROM.</summary>
+    private SqlExpression ToScalarSql(ShapedQuery query, Expression origin)
+    {
+        switch (query.Cardinality)
+        {
+            case ResultCardinality.Scalar:
+            {
+                var scalar = (ScalarBinding)query.Projection;
+                if (query.Select.Tables.Count == 0)
+                {
+                    return scalar.Sql;
+                }
+
+                var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
+                return new ScalarSubqueryExpression(query.Select.WithProjections([new ProjectionExpression(sql, string.Empty)]).WithAlias(null).WithTags([]), scalar.Type, sql.TypeMapping);
+            }
+
+            case ResultCardinality.Enumerable:
+                throw TranslationErrors.Untranslatable(
+                    origin,
+                    "a collection cannot be used as a value.",
+                    "Use an aggregate (Any, Count, Sum, ...), or project it with ToList() in the final Select.");
+
+            default:
+            {
+                if (query.Projection is not ScalarBinding scalar)
+                {
+                    throw TranslationErrors.Untranslatable(origin, "only scalar results of a subquery can be used here.", "Select a property, e.g. .Select(o => o.Total).FirstOrDefault().");
+                }
+
+                var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
+                var select = query.Select.WithLimit(Sql.Constant(1, typeof(int)));
+                return new ScalarSubqueryExpression(select.WithProjections([new ProjectionExpression(sql, string.Empty)]).WithAlias(null).WithTags([]), scalar.Type, sql.TypeMapping);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A single entity (or anonymous object) from a correlated subquery used through its members
+    /// (<c>c.Orders.OrderBy(o => o.CreatedAt).First().Total</c>): joined with OUTER APPLY / LEFT JOIN LATERAL.
+    /// </summary>
+    private Expression TranslateSingleResultReference(MethodCallExpression call)
+    {
+        var query = TranslateSequence(call);
+        var owner = FindOwner(call.Arguments[0]) ?? throw TranslationErrors.Untranslatable(call, "this single-result subquery has no outer query to attach to.");
+        if (query.Projection is ScalarBinding)
+        {
+            return new ScalarBinding(ToScalarSql(query, call), call.Type);
+        }
+
+        query.Select = query.Select.WithLimit(Sql.Constant(1, typeof(int)));
+        var pushed = Pushdown(query, keepOrderings: false);
+        owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(JoinType.OuterApply, pushed.Select.Tables[0], null)]);
+        return MakeNullable(ReplaceOwner(pushed.Projection, owner));
+    }
+
+    /// <summary>The query owning the outer entity a correlated subquery starts from.</summary>
+    private ShapedQuery? FindOwner(Expression source)
+    {
+        while (true)
+        {
+            switch (Resolve(source))
+            {
+                case CollectionNavigationBinding navigation:
+                    return navigation.Parent.Owner;
+                case GroupJoinBinding group:
+                    return FindEntityOwner(group.OuterKey);
+                case MethodCallExpression call when call.Arguments.Count > 0:
+                    source = call.Arguments[0];
+                    continue;
+                default:
+                    return null;
+            }
+        }
+    }
+
+    private static ShapedQuery? FindEntityOwner(Expression expression)
+    {
+        var finder = new OwnerFinder();
+        finder.Visit(expression);
+        return finder.Owner;
+    }
+
+    private sealed class OwnerFinder : ExpressionVisitor
+    {
+        public ShapedQuery? Owner { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node is EntityBinding entity)
+            {
+                Owner ??= entity.Owner;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+    }
+
+    // ------------------------------------------------------------------ GroupBy aggregates
+
+    private bool IsGroupingChain(Expression expression)
+    {
+        while (true)
+        {
+            if (Resolve(expression) is GroupingBinding)
+            {
+                return true;
+            }
+
+            if (expression is MethodCallExpression call && IsSequenceOperator(call.Method)
+                && call.Method.Name is nameof(Enumerable.Where) or nameof(Enumerable.Select) or nameof(Enumerable.Distinct) or nameof(Enumerable.AsEnumerable))
+            {
+                expression = call.Arguments[0];
+                continue;
+            }
+
+            return false;
+        }
+    }
+
+    private void ParseGroupingChain(Expression expression, out Expression element, out SqlExpression? predicate, out bool distinct)
+    {
+        if (Resolve(expression) is GroupingBinding grouping)
+        {
+            element = grouping.Element;
+            predicate = null;
+            distinct = false;
+            return;
+        }
+
+        var call = (MethodCallExpression)expression;
+        ParseGroupingChain(call.Arguments[0], out element, out predicate, out distinct);
+        switch (call.Method.Name)
+        {
+            case nameof(Enumerable.Where):
+                predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(GetLambda(call, 1), element)));
+                break;
+            case nameof(Enumerable.Select):
+                element = TranslateProjection(Bind(GetLambda(call, 1), element));
+                break;
+            case nameof(Enumerable.Distinct):
+                distinct = true;
+                break;
+        }
+    }
+
+    /// <summary>Aggregates over the rows of a group: <c>g.Count()</c>, <c>g.Count(pred)</c>, <c>g.Sum(x => …)</c>, <c>g.Where(…).Max(…)</c>.</summary>
+    private SqlExpression TranslateGroupingAggregate(MethodCallExpression call)
+    {
+        ParseGroupingChain(call.Arguments[0], out var element, out var predicate, out var distinct);
+        var name = call.Method.Name;
+        switch (name)
+        {
+            case nameof(Enumerable.Count) or nameof(Enumerable.LongCount) or nameof(Enumerable.Any):
+            {
+                if (call.Arguments.Count == 2)
+                {
+                    predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(GetLambda(call, 1), element)));
+                }
+
+                SqlExpression count;
+                if (distinct)
+                {
+                    var value = ElementValue(element, call);
+                    count = Sql.Count(name == nameof(Enumerable.LongCount), predicate is null ? value : CaseWhen(predicate, value), distinct: true);
+                }
+                else
+                {
+                    count = predicate is null
+                        ? Sql.Count(name == nameof(Enumerable.LongCount))
+                        : Sql.Count(name == nameof(Enumerable.LongCount), CaseWhen(predicate, Sql.ApplyDefaultTypeMapping(Sql.Constant(1))));
+                }
+
+                return name == nameof(Enumerable.Any) ? Sql.GreaterThan(count, Sql.Constant(0, typeof(int))) : count;
+            }
+
+            case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average):
+            {
+                var valueExpression = call.Arguments.Count == 2 ? TranslateProjection(Bind(GetLambda(call, 1), element)) : element;
+                var value = ElementValue(valueExpression, call);
+                if (predicate is not null)
+                {
+                    value = CaseWhen(predicate, value);
+                }
+
+                if (distinct)
+                {
+                    value = new SqlTemplateExpression("DISTINCT {0}", [Sql.ApplyDefaultTypeMapping(value)], value.Type, value.TypeMapping);
+                }
+
+                return CreateAggregate(name, value, call.Type, call).Sql;
+            }
+
+            default:
+                throw TranslationErrors.Untranslatable(
+                    call,
+                    $"'{name}' cannot be applied to the elements of a group.",
+                    "Use Count, LongCount, Sum, Min, Max, Average or Any on groups.");
+        }
+    }
+
+    private SqlExpression ElementValue(Expression element, Expression origin)
+        => element is ScalarBinding scalar
+            ? scalar.Sql
+            : TryTranslateSql(element, out var sql) ? sql! : throw TranslationErrors.Untranslatable(origin, "the aggregated value must be a scalar.");
+
+    private CaseExpression CaseWhen(SqlExpression predicate, SqlExpression value)
+        => Sql.Case([new CaseWhenClause(predicate, Sql.ApplyDefaultTypeMapping(value))], null);
+}
+
+/// <summary>An internal control-flow exception that must not be swallowed by "try to translate" helpers.</summary>
+internal sealed class QueryInternalException(string message) : InvalidOperationException(message);

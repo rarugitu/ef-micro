@@ -4,7 +4,7 @@
 
 EF Micro is a lightweight .NET data-access library. You write LINQ against plain C# classes, and EF Micro translates it to SQL and maps rows to objects and back, the way EF Core does. It has **no change tracking and no migrations**: every call runs right away as a SQL statement you can predict.
 
-> **Status: design phase.** There is no code or NuGet package yet. The API shown below is the planned design from the [product requirements document](docs/PRD.md), and it may still change.
+> **Status: V1 implemented, not yet released.** The code for every V1 requirement in the [product requirements document](docs/PRD.md) is on the `feature/v1-implementation` branch, tested against PostgreSQL and SQL Server on .NET 10 and 11, and checked with NativeAOT. Nothing is on NuGet yet, and the API may still change before 1.0.
 
 ## Why
 
@@ -86,6 +86,17 @@ See the [differences from EF Core](docs/PRD.md#11-behavioral-differences-from-ef
 ## Documentation
 
 - [Product requirements (V1)](docs/PRD.md): scope, requirements, architecture principles, release plan, and an EF Core feature-by-feature comparison.
+- [Architecture](docs/ARCHITECTURE.md): how the implementation is organized.
+- [Benchmarks](docs/benchmarks.md): current numbers against Dapper, EF Core 10 and linq2db, with the PRD targets.
+- [Analyzer diagnostics](docs/diagnostics.md): the EFM10xx build-time warnings.
+
+## Building and testing
+
+```bash
+dotnet build EfMicro.slnx -c Release          # warnings are errors
+dotnet test -c Release                        # needs Docker (Testcontainers); PostgreSQL always runs
+EFMICRO_SQLSERVER=1 dotnet test -c Release    # also SQL Server (x64 Docker host)
+```
 
 ## License and affiliation
 

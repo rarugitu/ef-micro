@@ -1,0 +1,1035 @@
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Reflection;
+using Rarugitu.EfMicro.Metadata.Conventions;
+using Rarugitu.EfMicro.Providers;
+using Rarugitu.EfMicro.Storage;
+
+namespace Rarugitu.EfMicro.Metadata.Building;
+
+/// <summary>
+/// Turns the configured model into the final, validated, read-only model: classifies members, applies conventions
+/// (MAP-1, MAP-4, MAP-10), discovers relationships (REL-1), resolves converters and type mappings (VAL-3, MAP-9),
+/// binds constructors (MAP-5) and validates (MAP-11, CON-4).
+/// </summary>
+internal sealed class ModelFinalizer
+{
+    private readonly Model _model;
+    private readonly DatabaseProvider _provider;
+    private readonly List<string> _errors = [];
+    private readonly HashSet<(EntityType, string)> _consumedNavigations = [];
+    private readonly Dictionary<ForeignKey, RelationshipConfiguration> _relationships = [];
+    private readonly NullabilityInfoContext _nullability = new();
+
+    private ModelFinalizer(Model model, DatabaseProvider provider)
+    {
+        _model = model;
+        _provider = provider;
+    }
+
+    public static void FinalizeModel(Model model, DatabaseProvider provider) => new ModelFinalizer(model, provider).Run();
+
+    private void Run()
+    {
+        foreach (var ignored in _model.IgnoredTypes)
+        {
+            _model.RemoveEntityType(ignored);
+        }
+
+        ClassifyMembers();
+        ConfigureKeys();
+        ConfigureRelationships();
+        foreach (var entityType in _model.EntityTypeList)
+        {
+            FinalizeProperties(entityType, []);
+        }
+
+        FinalizeRelationships();
+        foreach (var entityType in _model.EntityTypeList)
+        {
+            ConfigureTableAndColumns(entityType);
+            BindConstructors(entityType);
+        }
+
+        ValidateFilters();
+        ModelValidator.Validate(_model, _provider, _errors);
+
+        if (_errors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the model for context '{_model.ContextName}' is invalid:{Environment.NewLine}"
+                + string.Join(Environment.NewLine, _errors.Distinct().Select(e => "- " + e)));
+        }
+
+        _model.Freeze();
+    }
+
+    // ---------------------------------------------------------------- members
+
+    private void ClassifyMembers()
+    {
+        var queue = new Queue<TypeBase>(_model.EntityTypeList);
+        var seen = new HashSet<TypeBase>();
+        while (queue.Count > 0)
+        {
+            var type = queue.Dequeue();
+            if (!seen.Add(type))
+            {
+                continue;
+            }
+
+            foreach (var member in type.Members)
+            {
+                if (member.Kind == MemberKind.Unknown)
+                {
+                    member.Kind = Classify(type, member, queue);
+                }
+
+                switch (member.Kind)
+                {
+                    case MemberKind.Scalar:
+                        type.GetOrCreateProperty(member.Name, explicitKind: false);
+                        break;
+
+                    case MemberKind.Complex:
+                        var complex = type.ComplexPropertyList.Find(c => c.Name == member.Name)
+                                      ?? type.GetOrCreateComplexProperty(member.Name, TypeDiscovery.ResolveMapped(Unwrap(member.ClrType)), explicitKind: false);
+                        queue.Enqueue(complex.ComplexTypeInternal);
+                        break;
+
+                    case MemberKind.Navigation when type is ComplexType:
+                        _errors.Add($"The property '{type.DisplayName}.{member.Name}' is a navigation inside a complex type. Complex types can contain only scalar and complex properties (VAL-1).");
+                        member.Kind = MemberKind.Ignored;
+                        break;
+
+                    case MemberKind.Navigation:
+                        var target = NavigationTargetType(member.ClrType);
+                        if (_model.FindEntityTypeInternal(target) is null)
+                        {
+                            if (_model.IgnoredTypes.Contains(target))
+                            {
+                                member.Kind = MemberKind.Ignored;
+                                break;
+                            }
+
+                            queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(target)));
+                        }
+
+                        break;
+                }
+            }
+        }
+    }
+
+    private MemberKind Classify(TypeBase owner, MemberEntry member, Queue<TypeBase> queue)
+    {
+        var type = Unwrap(member.ClrType);
+        if (_model.IgnoredTypes.Contains(type))
+        {
+            return MemberKind.Ignored;
+        }
+
+        if (IsScalarType(type))
+        {
+            return MemberKind.Scalar;
+        }
+
+        if (IsComplexType(type))
+        {
+            return MemberKind.Complex;
+        }
+
+        if (owner is EntityType)
+        {
+            if (TypeDiscovery.TryGetCollectionElementType(member.ClrType, out var element))
+            {
+                if (_model.IgnoredTypes.Contains(element))
+                {
+                    return MemberKind.Ignored;
+                }
+
+                if (IsEntityCandidate(element))
+                {
+                    if (_model.FindEntityTypeInternal(element) is null)
+                    {
+                        queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(element)));
+                    }
+
+                    return MemberKind.Navigation;
+                }
+            }
+            else if (IsEntityCandidate(type))
+            {
+                if (_model.FindEntityTypeInternal(type) is null)
+                {
+                    queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(type)));
+                }
+
+                return MemberKind.Navigation;
+            }
+        }
+
+        _errors.Add(
+            $"The property '{owner.DisplayName}.{member.Name}' of type '{TypeName(member.ClrType)}' cannot be mapped. "
+            + "Configure a value converter (HasConversion, or ConfigureConventions with Properties<T>().HaveConversion), "
+            + "mark the type as a complex type ([ComplexType] or ComplexProperty), or exclude the property ([NotMapped] or Ignore).");
+        return MemberKind.Ignored;
+    }
+
+    private bool IsScalarType(Type type)
+        => _model.Configuration.Find(type) is { } configuration && (configuration.Converter is not null || configuration.ConversionError is not null)
+           || _model.TypeMappingSource.FindMapping(type) is not null;
+
+    private bool IsComplexType(Type type)
+        => _model.Configuration.ComplexTypes.Contains(type) || type.IsDefined(typeof(ComplexTypeAttribute), inherit: true);
+
+    private bool IsEntityCandidate(Type type)
+        => type.IsClass
+           && type != typeof(string)
+           && !type.IsAbstract
+           && !type.IsGenericType
+           && !type.IsArray
+           && !(type.Namespace?.StartsWith("System", StringComparison.Ordinal) ?? false)
+           && !IsComplexType(type)
+           && !IsScalarType(type);
+
+    private static Type NavigationTargetType(Type type)
+        => TypeDiscovery.TryGetCollectionElementType(type, out var element) ? element : Unwrap(type);
+
+    // ---------------------------------------------------------------- keys
+
+    private void ConfigureKeys()
+    {
+        foreach (var entityType in _model.EntityTypeList)
+        {
+            var keyless = entityType.ConfiguredIsKeyless ?? entityType.ClrType.IsDefined(typeof(KeylessAttribute), inherit: true);
+            if (keyless)
+            {
+                continue;
+            }
+
+            var names = entityType.ConfiguredKey ?? entityType.ClrType.GetCustomAttribute<PrimaryKeyAttribute>(inherit: true)?.PropertyNames;
+            if (names is null)
+            {
+                var keyMembers = entityType.Members.Where(m => m.Kind == MemberKind.Scalar && m.HasAttribute<KeyAttribute>()).ToList();
+                if (keyMembers.Count > 1)
+                {
+                    _errors.Add($"The entity type '{entityType.DisplayName}' has [Key] on several properties. Use [PrimaryKey(...)] on the class or HasKey(e => new {{ ... }}) to define a composite key.");
+                    continue;
+                }
+
+                if (keyMembers.Count == 1)
+                {
+                    names = [keyMembers[0].Name];
+                }
+            }
+
+            names ??= entityType.Members.FirstOrDefault(m => m.Kind == MemberKind.Scalar && string.Equals(m.Name, "Id", StringComparison.OrdinalIgnoreCase)) is { } id
+                ? [id.Name]
+                : entityType.Members.FirstOrDefault(m => m.Kind == MemberKind.Scalar && string.Equals(m.Name, entityType.ClrType.Name + "Id", StringComparison.OrdinalIgnoreCase)) is { } typeId
+                    ? [typeId.Name]
+                    : null;
+
+            if (names is null)
+            {
+                _errors.Add(
+                    $"The entity type '{entityType.DisplayName}' has no primary key. Add an 'Id' or '{entityType.ClrType.Name}Id' property, "
+                    + "configure one with [Key], [PrimaryKey] or HasKey, or mark the type keyless with [Keyless] or HasNoKey() (keyless types are read-only).");
+                continue;
+            }
+
+            var properties = new List<Property>();
+            foreach (var name in names)
+            {
+                var member = entityType.FindMember(name);
+                if (member is null || member.Kind != MemberKind.Scalar)
+                {
+                    _errors.Add($"The key property '{entityType.DisplayName}.{name}' was not found or is not a mapped scalar property.");
+                    continue;
+                }
+
+                var property = entityType.GetOrCreateProperty(name, explicitKind: false);
+                property.IsPrimaryKey = true;
+                properties.Add(property);
+            }
+
+            if (properties.Count == names.Count)
+            {
+                entityType.PrimaryKeyInternal = new Key(entityType, properties);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- relationships
+
+    private void ConfigureRelationships()
+    {
+        foreach (var configuration in _model.Relationships)
+        {
+            CreateRelationship(configuration);
+        }
+
+        foreach (var entityType in _model.EntityTypeList.ToList())
+        {
+            foreach (var member in entityType.Members)
+            {
+                if (member.Kind == MemberKind.Navigation && !_consumedNavigations.Contains((entityType, member.Name)))
+                {
+                    DiscoverRelationship(entityType, member);
+                }
+            }
+        }
+    }
+
+    private void DiscoverRelationship(EntityType entityType, MemberEntry navigation)
+    {
+        var isCollection = TypeDiscovery.TryGetCollectionElementType(navigation.ClrType, out _);
+        var target = _model.FindEntityTypeInternal(NavigationTargetType(navigation.ClrType));
+        if (target is null)
+        {
+            return;
+        }
+
+        MemberEntry? inverse = null;
+        var inverseName = navigation.GetAttribute<InversePropertyAttribute>()?.Property;
+        if (inverseName is not null)
+        {
+            inverse = target.FindMember(inverseName);
+            if (inverse is null || inverse.Kind != MemberKind.Navigation || NavigationTargetType(inverse.ClrType) != entityType.ClrType)
+            {
+                _errors.Add($"[InverseProperty(\"{inverseName}\")] on '{entityType.DisplayName}.{navigation.Name}' does not name a navigation on '{target.DisplayName}' that points back to '{entityType.DisplayName}'.");
+                _consumedNavigations.Add((entityType, navigation.Name));
+                return;
+            }
+        }
+        else
+        {
+            var candidates = target.Members
+                .Where(m => m.Kind == MemberKind.Navigation
+                            && !(target == entityType && m == navigation)
+                            && !_consumedNavigations.Contains((target, m.Name))
+                            && NavigationTargetType(m.ClrType) == entityType.ClrType
+                            && (m.GetAttribute<InversePropertyAttribute>() is not { } attribute || attribute.Property == navigation.Name))
+                .ToList();
+            var sameDirection = entityType.Members.Count(m => m.Kind == MemberKind.Navigation
+                                                              && !_consumedNavigations.Contains((entityType, m.Name))
+                                                              && NavigationTargetType(m.ClrType) == target.ClrType
+                                                              && m.GetAttribute<InversePropertyAttribute>() is null);
+            if (candidates.Count == 1 && sameDirection == 1)
+            {
+                inverse = candidates[0];
+            }
+            else if (candidates.Count > 0 && (candidates.Count > 1 || sameDirection > 1))
+            {
+                _errors.Add(
+                    $"The navigation '{entityType.DisplayName}.{navigation.Name}' has an ambiguous inverse on '{target.DisplayName}' "
+                    + $"({string.Join(", ", candidates.Select(c => c.Name))}). Use [InverseProperty] or configure the relationship with HasOne/HasMany.");
+                _consumedNavigations.Add((entityType, navigation.Name));
+                return;
+            }
+        }
+
+        var inverseIsCollection = inverse is not null && TypeDiscovery.TryGetCollectionElementType(inverse.ClrType, out _);
+        if (isCollection && inverseIsCollection)
+        {
+            _errors.Add(
+                $"The navigations '{entityType.DisplayName}.{navigation.Name}' and '{target.DisplayName}.{inverse!.Name}' form a many-to-many relationship. "
+                + "Skip navigations are not supported; map an explicit join entity with two one-to-many relationships (REL-7).");
+            _consumedNavigations.Add((entityType, navigation.Name));
+            _consumedNavigations.Add((target, inverse.Name));
+            return;
+        }
+
+        RelationshipConfiguration configuration;
+        if (isCollection)
+        {
+            configuration = new RelationshipConfiguration
+            {
+                Principal = entityType,
+                Dependent = target,
+                PrincipalToDependent = navigation.Name,
+                DependentToPrincipal = inverse?.Name,
+            };
+        }
+        else if (inverse is null || inverseIsCollection)
+        {
+            configuration = new RelationshipConfiguration
+            {
+                Principal = target,
+                Dependent = entityType,
+                DependentToPrincipal = navigation.Name,
+                PrincipalToDependent = inverse?.Name,
+            };
+        }
+        else
+        {
+            configuration = new RelationshipConfiguration
+            {
+                Principal = target,
+                Dependent = entityType,
+                DependentToPrincipal = navigation.Name,
+                PrincipalToDependent = inverse.Name,
+                IsUnique = true,
+                IsDependentKnown = false,
+            };
+        }
+
+        CreateRelationship(configuration);
+    }
+
+    private void CreateRelationship(RelationshipConfiguration configuration)
+    {
+        MarkConsumed(configuration);
+
+        if (!configuration.IsDependentKnown)
+        {
+            var swapped = new RelationshipConfiguration
+            {
+                Principal = configuration.Dependent,
+                Dependent = configuration.Principal,
+                DependentToPrincipal = configuration.PrincipalToDependent,
+                PrincipalToDependent = configuration.DependentToPrincipal,
+                IsUnique = true,
+                ForeignKeyProperties = configuration.ForeignKeyProperties,
+                IsRequired = configuration.IsRequired,
+            };
+            var direct = configuration.Principal.PrimaryKeyInternal is { } k1 ? FindForeignKeyProperties(configuration, k1, reportErrors: false) : null;
+            var reverse = swapped.Principal.PrimaryKeyInternal is { } k2 ? FindForeignKeyProperties(swapped, k2, reportErrors: false) : null;
+            if (direct is null && reverse is not null)
+            {
+                configuration = swapped;
+            }
+            else if (direct is null || reverse is not null)
+            {
+                _errors.Add(
+                    $"Cannot determine the dependent side of the one-to-one relationship between '{configuration.Dependent.DisplayName}.{configuration.DependentToPrincipal}' "
+                    + $"and '{configuration.Principal.DisplayName}.{configuration.PrincipalToDependent}'. Configure it with HasOne(...).WithOne(...).HasForeignKey<TDependent>(...) or [ForeignKey].");
+                return;
+            }
+        }
+
+        var principal = configuration.Principal;
+        var dependent = configuration.Dependent;
+        var principalKey = principal.PrimaryKeyInternal;
+        if (principalKey is null)
+        {
+            _errors.Add($"The relationship from '{dependent.DisplayName}' to '{principal.DisplayName}' needs a primary key on '{principal.DisplayName}'.");
+            return;
+        }
+
+        if (configuration.PrincipalKeyProperties is { } principalKeyNames
+            && !principalKeyNames.SequenceEqual(principalKey.PropertyList.Select(p => p.Name), StringComparer.Ordinal))
+        {
+            _errors.Add($"HasPrincipalKey on the relationship from '{dependent.DisplayName}' to '{principal.DisplayName}' names properties other than the primary key. Alternate keys are not supported in V1.");
+            return;
+        }
+
+        var foreignKeyProperties = FindForeignKeyProperties(configuration, principalKey, reportErrors: true);
+        if (foreignKeyProperties is null)
+        {
+            return;
+        }
+
+        var foreignKey = new ForeignKey
+        {
+            PropertyList = foreignKeyProperties,
+            PrincipalKeyInternal = principalKey,
+            Dependent = dependent,
+            Principal = principal,
+            IsUnique = configuration.IsUnique,
+        };
+
+        foreach (var property in foreignKeyProperties)
+        {
+            property.IsForeignKey = true;
+        }
+
+        if (configuration.DependentToPrincipal is { } toPrincipal)
+        {
+            var member = dependent.GetMember(toPrincipal);
+            if (Unwrap(member.ClrType) != principal.ClrType)
+            {
+                _errors.Add($"The navigation '{dependent.DisplayName}.{toPrincipal}' is of type '{TypeName(member.ClrType)}', not '{principal.DisplayName}'.");
+                return;
+            }
+
+            member.Kind = MemberKind.Navigation;
+            var navigation = new Navigation(member, dependent, principal, isCollection: false, foreignKey, isOnDependent: true, new LazyAccessor(dependent, member));
+            dependent.NavigationList.Add(navigation);
+            foreignKey.DependentToPrincipalInternal = navigation;
+        }
+
+        if (configuration.PrincipalToDependent is { } toDependent)
+        {
+            var member = principal.GetMember(toDependent);
+            var isCollection = TypeDiscovery.TryGetCollectionElementType(member.ClrType, out var element);
+            if (isCollection == configuration.IsUnique || (isCollection ? element : Unwrap(member.ClrType)) != dependent.ClrType)
+            {
+                _errors.Add(
+                    $"The navigation '{principal.DisplayName}.{toDependent}' of type '{TypeName(member.ClrType)}' does not match the relationship: expected "
+                    + (configuration.IsUnique ? $"a reference to '{dependent.DisplayName}'." : $"a collection of '{dependent.DisplayName}'."));
+                return;
+            }
+
+            member.Kind = MemberKind.Navigation;
+            var navigation = new Navigation(member, principal, dependent, isCollection, foreignKey, isOnDependent: false, new LazyAccessor(principal, member));
+            principal.NavigationList.Add(navigation);
+            foreignKey.PrincipalToDependentInternal = navigation;
+        }
+
+        dependent.ForeignKeyList.Add(foreignKey);
+        principal.ReferencingForeignKeyList.Add(foreignKey);
+        _relationships[foreignKey] = configuration;
+    }
+
+    private void MarkConsumed(RelationshipConfiguration configuration)
+    {
+        if (configuration.DependentToPrincipal is not null)
+        {
+            _consumedNavigations.Add((configuration.Dependent, configuration.DependentToPrincipal));
+        }
+
+        if (configuration.PrincipalToDependent is not null)
+        {
+            _consumedNavigations.Add((configuration.Principal, configuration.PrincipalToDependent));
+        }
+    }
+
+    private List<Property>? FindForeignKeyProperties(RelationshipConfiguration configuration, Key principalKey, bool reportErrors)
+    {
+        var dependent = configuration.Dependent;
+        var principal = configuration.Principal;
+        IReadOnlyList<string>? names = configuration.ForeignKeyProperties;
+
+        if (names is null && configuration.DependentToPrincipal is { } toPrincipal
+            && dependent.FindMember(toPrincipal)?.GetAttribute<ForeignKeyAttribute>() is { } onDependentNavigation)
+        {
+            names = SplitNames(onDependentNavigation.Name);
+        }
+
+        if (names is null && configuration.PrincipalToDependent is { } toDependent
+            && principal.FindMember(toDependent)?.GetAttribute<ForeignKeyAttribute>() is { } onPrincipalNavigation)
+        {
+            names = SplitNames(onPrincipalNavigation.Name);
+        }
+
+        if (names is null && configuration.DependentToPrincipal is { } navigationName)
+        {
+            var annotated = dependent.Members
+                .Where(m => m.Kind == MemberKind.Scalar && m.GetAttribute<ForeignKeyAttribute>()?.Name == navigationName)
+                .Select(m => m.Name)
+                .ToList();
+            if (annotated.Count > 0)
+            {
+                names = annotated;
+            }
+        }
+
+        if (names is not null)
+        {
+            var result = new List<Property>();
+            foreach (var name in names)
+            {
+                var member = dependent.FindMember(name);
+                if (member is null || member.Kind != MemberKind.Scalar)
+                {
+                    if (reportErrors)
+                    {
+                        _errors.Add($"The foreign key property '{dependent.DisplayName}.{name}' was not found or is not a mapped scalar property.");
+                    }
+
+                    return null;
+                }
+
+                result.Add(dependent.GetOrCreateProperty(name, explicitKind: false));
+            }
+
+            return CheckForeignKey(configuration, principalKey, result, reportErrors);
+        }
+
+        var prefixes = new List<string>();
+        if (configuration.DependentToPrincipal is not null)
+        {
+            prefixes.Add(configuration.DependentToPrincipal);
+        }
+
+        prefixes.Add(principal.ClrType.Name);
+
+        foreach (var prefix in prefixes)
+        {
+            var result = new List<Property>();
+            foreach (var keyProperty in principalKey.PropertyList)
+            {
+                var candidates = new List<string> { prefix + keyProperty.Name };
+                if (principalKey.PropertyList.Count == 1)
+                {
+                    candidates.Add(prefix + "Id");
+                    if (keyProperty.Name.StartsWith(principal.ClrType.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        candidates.Add(keyProperty.Name);
+                    }
+                }
+
+                var match = candidates
+                    .Select(c => dependent.Members.FirstOrDefault(m => m.Kind == MemberKind.Scalar && string.Equals(m.Name, c, StringComparison.OrdinalIgnoreCase)))
+                    .FirstOrDefault(m => m is not null);
+                if (match is null)
+                {
+                    break;
+                }
+
+                result.Add(dependent.GetOrCreateProperty(match.Name, explicitKind: false));
+            }
+
+            if (result.Count != principalKey.PropertyList.Count)
+            {
+                continue;
+            }
+
+            if (!configuration.IsUnique && dependent.PrimaryKeyInternal is { } dependentKey && dependentKey.PropertyList.SequenceEqual(result))
+            {
+                continue;
+            }
+
+            return CheckForeignKey(configuration, principalKey, result, reportErrors);
+        }
+
+        if (reportErrors)
+        {
+            var expected = principalKey.PropertyList.Count == 1
+                ? $"'{(configuration.DependentToPrincipal ?? principal.ClrType.Name) + principalKey.PropertyList[0].Name}'"
+                : "properties matching the principal key";
+            _errors.Add(
+                $"The relationship between '{dependent.DisplayName}' and '{principal.DisplayName}'"
+                + (configuration.DependentToPrincipal is { } n ? $" (navigation '{dependent.DisplayName}.{n}')" : configuration.PrincipalToDependent is { } p ? $" (navigation '{principal.DisplayName}.{p}')" : string.Empty)
+                + $" has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): add {expected} to '{dependent.DisplayName}', "
+                + "or configure it with HasForeignKey or [ForeignKey].");
+        }
+
+        return null;
+    }
+
+    private List<Property>? CheckForeignKey(RelationshipConfiguration configuration, Key principalKey, List<Property> properties, bool reportErrors)
+    {
+        if (properties.Count != principalKey.PropertyList.Count)
+        {
+            if (reportErrors)
+            {
+                _errors.Add($"The foreign key {configuration.Dependent.DisplayName}({string.Join(", ", properties.Select(p => p.Name))}) has {properties.Count} properties but the principal key of '{configuration.Principal.DisplayName}' has {principalKey.PropertyList.Count}.");
+            }
+
+            return null;
+        }
+
+        for (var i = 0; i < properties.Count; i++)
+        {
+            if (Unwrap(properties[i].ClrType) != Unwrap(principalKey.PropertyList[i].ClrType))
+            {
+                if (reportErrors)
+                {
+                    _errors.Add(
+                        $"The foreign key property '{properties[i].DisplayName}' is of type '{TypeName(properties[i].ClrType)}' but the principal key property "
+                        + $"'{principalKey.PropertyList[i].DisplayName}' is of type '{TypeName(principalKey.PropertyList[i].ClrType)}'.");
+                }
+
+                return null;
+            }
+        }
+
+        return properties;
+    }
+
+    private void FinalizeRelationships()
+    {
+        foreach (var (foreignKey, configuration) in _relationships)
+        {
+            var requiredNavigation = foreignKey.DependentToPrincipalInternal?.Member.HasAttribute<RequiredAttribute>() == true;
+            foreignKey.IsRequired = configuration.IsRequired ?? (requiredNavigation || foreignKey.PropertyList.All(p => !p.IsNullable));
+        }
+    }
+
+    // ---------------------------------------------------------------- properties
+
+    private void FinalizeProperties(TypeBase type, IReadOnlyList<ComplexProperty> path)
+    {
+        foreach (var property in type.PropertyList)
+        {
+            FinalizeProperty(type, property, path);
+        }
+
+        foreach (var complex in type.ComplexPropertyList)
+        {
+            complex.IsNullable = complex.ConfiguredIsRequired == true
+                ? false
+                : complex.ConfiguredIsRequired == false || (complex.ClrType.IsValueType ? Nullable.GetUnderlyingType(complex.ClrType) is not null : IsReferenceNullable(type, complex.Member));
+            complex.AccessorSource = new LazyAccessor(type, complex.Member);
+            FinalizeProperties(complex.ComplexTypeInternal, [.. path, complex]);
+        }
+    }
+
+    private void FinalizeProperty(TypeBase type, Property property, IReadOnlyList<ComplexProperty> path)
+    {
+        property.ComplexPath = path.ToArray();
+        var clrType = Unwrap(property.ClrType);
+
+        var inferredNullable = property.ClrType.IsValueType ? Nullable.GetUnderlyingType(property.ClrType) is not null : IsReferenceNullable(type, property.Member);
+        property.IsNullable = property.ConfiguredIsNullable ?? inferredNullable;
+        if (property.IsPrimaryKey)
+        {
+            if (property.ConfiguredIsNullable == true || Nullable.GetUnderlyingType(property.ClrType) is not null)
+            {
+                _errors.Add($"The key property '{property.DisplayName}' cannot be nullable.");
+            }
+
+            property.IsNullable = false;
+        }
+
+        var typeConfiguration = _model.Configuration.Find(clrType);
+        var converter = property.ConfiguredConverter ?? typeConfiguration?.Converter;
+        var conversionError = property.ConversionError ?? (property.ConfiguredConverter is null ? typeConfiguration?.ConversionError : null);
+        if (conversionError is not null)
+        {
+            _errors.Add($"The conversion configured for '{property.DisplayName}' is invalid: {conversionError}");
+        }
+
+        if (converter is not null && converter.ModelClrType != clrType)
+        {
+            _errors.Add($"The value converter configured for '{property.DisplayName}' converts '{TypeName(converter.ModelClrType)}', but the property is of type '{TypeName(property.ClrType)}'.");
+            converter = null;
+        }
+
+        property.ConfiguredColumnType ??= typeConfiguration?.ColumnType;
+        property.MaxLength = property.ConfiguredMaxLength ?? typeConfiguration?.MaxLength;
+        property.Precision = property.ConfiguredPrecision ?? typeConfiguration?.Precision;
+        property.Scale = property.ConfiguredScale ?? typeConfiguration?.Scale;
+        property.IsUnicode = property.ConfiguredIsUnicode ?? typeConfiguration?.IsUnicode;
+
+        var key = property.DeclaringTypeBase is EntityType entityType ? entityType.PrimaryKeyInternal : null;
+        ValueGenerated valueGenerated;
+        if (property.ConfiguredValueGenerated is { } configured)
+        {
+            valueGenerated = configured;
+        }
+        else if (property.ConfiguredIsRowVersion)
+        {
+            valueGenerated = ValueGenerated.OnAddOrUpdate;
+        }
+        else if (property.IsPrimaryKey && key?.PropertyList.Count == 1 && !property.IsForeignKey && path.Count == 0 && converter is null
+                 && (clrType == typeof(int) || clrType == typeof(long) || clrType == typeof(short) || clrType == typeof(Guid)))
+        {
+            valueGenerated = ValueGenerated.OnAdd;
+        }
+        else
+        {
+            valueGenerated = ValueGenerated.Never;
+        }
+
+        property.ValueGenerated = valueGenerated;
+        property.IsClientGenerated = valueGenerated == ValueGenerated.OnAdd && clrType == typeof(Guid);
+
+        if (property.ConfiguredIsRowVersion)
+        {
+            property.ConcurrencyTokenKind = ConcurrencyTokenKind.RowVersion;
+        }
+        else if (property.ConfiguredIsConcurrencyToken)
+        {
+            if (valueGenerated == ValueGenerated.OnAddOrUpdate)
+            {
+                property.ConcurrencyTokenKind = ConcurrencyTokenKind.RowVersion;
+            }
+            else if ((clrType == typeof(int) || clrType == typeof(long)) && converter is null)
+            {
+                property.ConcurrencyTokenKind = ConcurrencyTokenKind.VersionCounter;
+            }
+            else
+            {
+                _errors.Add(
+                    $"The concurrency token '{property.DisplayName}' is an ordinary column of type '{TypeName(property.ClrType)}'. Without change tracking there is no original value to compare, "
+                    + "so EF Micro supports only database-generated tokens ([Timestamp]/IsRowVersion(), or PostgreSQL xmin) and int/long version counters ([ConcurrencyCheck] on an int or long property) (CON-4).");
+            }
+        }
+
+        var providerType = converter?.ProviderClrType ?? clrType;
+        var mapping = _model.TypeMappingSource.FindMapping(new TypeMappingInfo(
+            providerType,
+            property.ConfiguredColumnType,
+            property.MaxLength,
+            property.Precision,
+            property.Scale,
+            property.IsUnicode,
+            property.ConfiguredIsRowVersion,
+            property.IsPrimaryKey || property.IsForeignKey));
+        if (mapping is null)
+        {
+            _errors.Add(
+                $"The property '{property.DisplayName}' of type '{TypeName(property.ClrType)}' cannot be mapped by the {_provider.Name} provider"
+                + (converter is not null ? $" (its converter produces '{TypeName(providerType)}')" : string.Empty) + ". Configure a value converter to a supported type.");
+        }
+        else
+        {
+            property.ValueConverter = converter;
+            property.TypeMapping = mapping.WithConverter(converter);
+        }
+
+        property.AccessorSource = new LazyAccessor(type, property.Member);
+    }
+
+    private bool IsReferenceNullable(TypeBase type, MemberEntry member)
+    {
+        // Generated code knows the compiler's annotation; NullabilityInfoContext is disabled by default in trimmed apps.
+        switch (type.Generated?.FindMember(member.Name)?.Nullability)
+        {
+            case Internal.GeneratedNullability.NotNull:
+                return false;
+            case Internal.GeneratedNullability.Nullable:
+                return true;
+        }
+
+        if (member.Property is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return _nullability.Create(member.Property).ReadState != NullabilityState.NotNull;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    // ---------------------------------------------------------------- tables, columns
+
+    private void ConfigureTableAndColumns(EntityType entityType)
+    {
+        var convention = _model.NamingConvention;
+        // Precedence as in EF Core: Fluent API, then [Table] (used verbatim), then the naming convention.
+        var tableAttribute = entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
+        entityType.TableName = entityType.ConfiguredTableName
+            ?? tableAttribute?.Name
+            ?? NameRewriter.Rewrite(entityType.SetName ?? StripGenericArity(entityType.ClrType.Name), convention);
+        entityType.Schema = entityType.ConfiguredSchema ?? tableAttribute?.Schema ?? _model.DefaultSchema;
+
+        entityType.ColumnPropertyList.Clear();
+        if (entityType.PrimaryKeyInternal is { } key)
+        {
+            entityType.ColumnPropertyList.AddRange(key.PropertyList);
+        }
+
+        Flatten(entityType, entityType.ColumnPropertyList);
+
+        foreach (var property in entityType.ColumnPropertyList)
+        {
+            var defaultName = string.Join('_', property.ComplexPath.Select(c => c.Name).Append(property.Name));
+            property.ColumnName = property.ConfiguredColumnName
+                                  ?? (property.IsRowVersion && _provider.RowVersionColumnName is { } rowVersionColumn
+                                      ? rowVersionColumn
+                                      : NameRewriter.Rewrite(defaultName, convention));
+        }
+
+        var tokens = entityType.ColumnPropertyList.Where(p => p.IsConcurrencyToken).ToList();
+        if (tokens.Count > 1)
+        {
+            _errors.Add($"The entity type '{entityType.DisplayName}' has several concurrency tokens ({string.Join(", ", tokens.Select(t => t.Name))}). EF Micro supports one token per entity type.");
+        }
+
+        entityType.ConcurrencyToken = tokens.FirstOrDefault();
+    }
+
+    private static void Flatten(TypeBase type, List<Property> columns)
+    {
+        foreach (var member in type.Members)
+        {
+            if (member.Kind == MemberKind.Scalar && type.FindPropertyInternal(member.Name) is { } property && !columns.Contains(property))
+            {
+                columns.Add(property);
+            }
+            else if (member.Kind == MemberKind.Complex && type.ComplexPropertyList.Find(c => c.Name == member.Name) is { } complex)
+            {
+                Flatten(complex.ComplexTypeInternal, columns);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- constructors
+
+    private void BindConstructors(TypeBase type)
+    {
+        foreach (var complex in type.ComplexPropertyList)
+        {
+            BindConstructors(complex.ComplexTypeInternal);
+        }
+
+        var unsettable = type.PropertyList.Where(p => !p.AccessorSource.CanSet).Select(p => p.Name)
+            .Concat(type.ComplexPropertyList.Where(c => !c.AccessorSource.CanSet).Select(c => c.Name))
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (type.Generated?.Constructors is { } generated)
+        {
+            BindGeneratedConstructor(type, generated, unsettable);
+            return;
+        }
+
+        (ConstructorInfo Constructor, List<ParameterBinding> Bindings)? best = null;
+        foreach (var constructor in type.ClrType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            var bindings = new List<ParameterBinding>();
+            foreach (var parameter in constructor.GetParameters())
+            {
+                if (parameter.Name is null || BindParameter(type, parameter.Name, parameter.ParameterType) is not { } binding)
+                {
+                    bindings = null;
+                    break;
+                }
+
+                bindings.Add(binding);
+            }
+
+            if (bindings is null || !unsettable.All(name => bindings.Any(b => b.MemberName == name)))
+            {
+                continue;
+            }
+
+            if (best is null
+                || bindings.Count < best.Value.Bindings.Count
+                || (bindings.Count == best.Value.Bindings.Count && constructor.IsPublic && !best.Value.Constructor.IsPublic))
+            {
+                best = (constructor, bindings);
+            }
+        }
+
+        if (best is { } chosen)
+        {
+            type.ConstructorBinding = new ConstructorBinding(chosen.Constructor, chosen.Bindings, ReflectionFactories.ForConstructor(chosen.Constructor));
+            return;
+        }
+
+        if (type.ClrType.IsValueType && unsettable.Count == 0)
+        {
+            type.ConstructorBinding = new ConstructorBinding(null, [], ReflectionFactories.ForStructDefault(type.ClrType));
+            return;
+        }
+
+        ReportNoConstructor(type, unsettable);
+    }
+
+    /// <summary>Chooses among generated constructors with the same rules as for reflected ones (MAP-5), without reflection.</summary>
+    private void BindGeneratedConstructor(TypeBase type, IReadOnlyList<Internal.GeneratedConstructor> candidates, HashSet<string> unsettable)
+    {
+        (Internal.GeneratedConstructor Constructor, List<ParameterBinding> Bindings)? best = null;
+        Internal.GeneratedConstructor? structDefault = null;
+        foreach (var constructor in candidates)
+        {
+            if (constructor.IsImplicitStructDefault)
+            {
+                structDefault = constructor;
+                continue;
+            }
+
+            var bindings = new List<ParameterBinding>();
+            for (var i = 0; i < constructor.ParameterNames.Count; i++)
+            {
+                if (BindParameter(type, constructor.ParameterNames[i], constructor.ParameterTypes[i]) is not { } binding)
+                {
+                    bindings = null;
+                    break;
+                }
+
+                bindings.Add(binding);
+            }
+
+            if (bindings is null || !unsettable.All(name => bindings.Any(b => b.MemberName == name)))
+            {
+                continue;
+            }
+
+            if (best is null
+                || bindings.Count < best.Value.Bindings.Count
+                || (bindings.Count == best.Value.Bindings.Count && constructor.IsPublic && !best.Value.Constructor.IsPublic))
+            {
+                best = (constructor, bindings);
+            }
+        }
+
+        if (best is { } chosen)
+        {
+            type.ConstructorBinding = new ConstructorBinding(null, chosen.Bindings, chosen.Constructor.Factory);
+            return;
+        }
+
+        if (structDefault is not null && unsettable.Count == 0)
+        {
+            type.ConstructorBinding = new ConstructorBinding(null, [], structDefault.Factory);
+            return;
+        }
+
+        ReportNoConstructor(type, unsettable);
+    }
+
+    private void ReportNoConstructor(TypeBase type, HashSet<string> unsettable)
+    {
+        _errors.Add(
+            $"No usable constructor was found for '{type.DisplayName}'. Add a parameterless constructor, or a constructor whose parameter names match mapped properties"
+            + (unsettable.Count > 0 ? $"; these properties have no setter or backing field and must be bound to constructor parameters: {string.Join(", ", unsettable)}." : "."));
+    }
+
+    private static ParameterBinding? BindParameter(TypeBase type, string name, Type? parameterType)
+    {
+        var property = type.PropertyList.Find(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (property is not null && (parameterType is null || Compatible(parameterType, property.ClrType)))
+        {
+            return new ParameterBinding(name, parameterType ?? property.ClrType, property, null);
+        }
+
+        var complex = type.ComplexPropertyList.Find(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (complex is not null && (parameterType is null || Compatible(parameterType, complex.ClrType)))
+        {
+            return new ParameterBinding(name, parameterType ?? complex.ClrType, null, complex);
+        }
+
+        return null;
+    }
+
+    private static bool Compatible(Type parameterType, Type memberType)
+        => parameterType.IsAssignableFrom(memberType) || Unwrap(parameterType) == Unwrap(memberType);
+
+    // ---------------------------------------------------------------- filters
+
+    private void ValidateFilters()
+    {
+        foreach (var entityType in _model.EntityTypeList)
+        {
+            foreach (var filter in entityType.QueryFilterList)
+            {
+                if (filter.Filter.Parameters.Count != 1
+                    || !filter.Filter.Parameters[0].Type.IsAssignableFrom(entityType.ClrType)
+                    || filter.Filter.ReturnType != typeof(bool))
+                {
+                    _errors.Add($"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' must be a lambda from '{entityType.DisplayName}' to bool.");
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    internal static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+
+    private static IReadOnlyList<string> SplitNames(string names)
+        => names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static string StripGenericArity(string name)
+    {
+        var index = name.IndexOf('`', StringComparison.Ordinal);
+        return index < 0 ? name : name[..index];
+    }
+
+    internal static string TypeName(Type type)
+        => Nullable.GetUnderlyingType(type) is { } underlying
+            ? underlying.Name + "?"
+            : type.IsGenericType
+                ? StripGenericArity(type.Name) + "<" + string.Join(", ", type.GetGenericArguments().Select(TypeName)) + ">"
+                : type.Name;
+}

@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rarugitu.EfMicro/Rarugitu.EfMicro.csproj" />
+    <Project Path="src/Rarugitu.EfMicro.Generator/Rarugitu.EfMicro.Generator.csproj" />
+    <Project Path="src/Rarugitu.EfMicro.SqlServer/Rarugitu.EfMicro.SqlServer.csproj" />
+    <Project Path="src/Rarugitu.EfMicro.PostgreSql/Rarugitu.EfMicro.PostgreSql.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Rarugitu.EfMicro.Tests/Rarugitu.EfMicro.Tests.csproj" />
+    <Project Path="tests/Rarugitu.EfMicro.IntegrationTests/Rarugitu.EfMicro.IntegrationTests.csproj" />
+    <Project Path="tests/Rarugitu.EfMicro.Generator.Tests/Rarugitu.EfMicro.Generator.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Rarugitu.EfMicro.AotSample/Rarugitu.EfMicro.AotSample.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Rarugitu.EfMicro.Benchmarks/Rarugitu.EfMicro.Benchmarks.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart/Rarugitu.EfMicro.ColdStart.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart.EfCoreModel/Rarugitu.EfMicro.ColdStart.EfCoreModel.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart.EfMicroModel/Rarugitu.EfMicro.ColdStart.EfMicroModel.csproj" />
+  </Folder>
+</Solution>

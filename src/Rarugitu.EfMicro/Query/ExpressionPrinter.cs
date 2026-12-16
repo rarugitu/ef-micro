@@ -1,0 +1,55 @@
+using System.Linq.Expressions;
+
+namespace Rarugitu.EfMicro.Query;
+
+/// <summary>
+/// Prints LINQ expression trees for error messages and logs, NativeAOT-safe.
+/// </summary>
+/// <remarks>
+/// <see cref="Expression.ToString"/> prints extension nodes by looking up the node type's <c>ToString</c> method through
+/// reflection, which returns null (and throws <see cref="NullReferenceException"/>) when trimming removed that metadata.
+/// This printer replaces every extension node by a parameter named after the node's own text, then lets the BCL print
+/// the standard nodes, which needs no reflection.
+/// </remarks>
+internal static class ExpressionPrinter
+{
+    /// <summary>The text of <paramref name="expression"/>, shortened to <paramref name="maxLength"/> characters.</summary>
+    public static string Print(Expression? expression, int maxLength = 400)
+    {
+        if (expression is null)
+        {
+            return string.Empty;
+        }
+
+        string text;
+        try
+        {
+            text = expression.NodeType == ExpressionType.Extension
+                ? PrintExtension(expression)
+                : new ExtensionReplacer().Visit(expression)!.ToString();
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            // A rebuilt node rejected its placeholder (unusual node shapes): fall back to the node kind and type.
+            text = $"[{expression.NodeType} of type {expression.Type.Name}]";
+        }
+
+        return text.Length > maxLength ? text[..maxLength] + "..." : text;
+    }
+
+    /// <summary>
+    /// The text of an extension node: EF Micro's own nodes override <c>ToString</c> without the BCL printer; other
+    /// extension nodes print as their type name (never calling their <c>ToString</c>, which may use the BCL printer).
+    /// </summary>
+    private static string PrintExtension(Expression node)
+        => node.GetType().Assembly == typeof(ExpressionPrinter).Assembly ? node.ToString() : "[" + node.GetType().Name + "]";
+
+    private sealed class ExtensionReplacer : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+        {
+            var type = node.Type == typeof(void) || node.Type.IsByRef ? typeof(object) : node.Type;
+            return Expression.Parameter(type, PrintExtension(node));
+        }
+    }
+}
