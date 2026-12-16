@@ -31,10 +31,13 @@ public class MicroContextOptions
 
     public NamingConvention NamingConvention { get; private set; }
 
+    /// <summary>Command interceptors, in registration order (DIA-4).</summary>
+    public IReadOnlyList<IMicroCommandInterceptor> Interceptors { get; private set; } = [];
+
     /// <summary>Whether a provider has been configured.</summary>
     public bool IsConfigured => Provider is not null;
 
-    internal MicroLogger Logger => _logger ??= new MicroLogger(LoggerFactory, IsSensitiveDataLoggingEnabled);
+    internal MicroLogger Logger => _logger ??= new MicroLogger(LoggerFactory, IsSensitiveDataLoggingEnabled, Provider?.Name);
 
     internal MicroContextOptions WithProvider(DatabaseProvider provider) => Clone(o => o.Provider = provider);
 
@@ -43,6 +46,9 @@ public class MicroContextOptions
     internal MicroContextOptions WithSensitiveDataLogging(bool enabled) => Clone(o => o.IsSensitiveDataLoggingEnabled = enabled);
 
     internal MicroContextOptions WithNamingConvention(NamingConvention convention) => Clone(o => o.NamingConvention = convention);
+
+    internal MicroContextOptions WithInterceptors(IEnumerable<IMicroCommandInterceptor> interceptors)
+        => Clone(o => o.Interceptors = [.. o.Interceptors, .. interceptors]);
 
     private MicroContextOptions Clone(Action<MicroContextOptions> change)
     {
@@ -105,6 +111,20 @@ public class MicroContextOptionsBuilder
         return this;
     }
 
+    /// <summary>Adds command interceptors (DIA-4); they run in registration order.</summary>
+    public virtual MicroContextOptionsBuilder AddInterceptors(params IEnumerable<IMicroCommandInterceptor> interceptors)
+    {
+        ArgumentNullException.ThrowIfNull(interceptors);
+        var list = interceptors.ToList();
+        if (list.Any(i => i is null))
+        {
+            throw new ArgumentException("EF Micro: an interceptor is null.", nameof(interceptors));
+        }
+
+        _options = _options.WithInterceptors(list);
+        return this;
+    }
+
     /// <summary>snake_case names (MAP-4), the norm on PostgreSQL.</summary>
     public virtual MicroContextOptionsBuilder UseSnakeCaseNamingConvention() => UseNamingConvention(NamingConvention.SnakeCase);
 
@@ -145,6 +165,9 @@ public class MicroContextOptionsBuilder<TContext> : MicroContextOptionsBuilder
 
     public new virtual MicroContextOptionsBuilder<TContext> UseNamingConvention(NamingConvention namingConvention)
         => (MicroContextOptionsBuilder<TContext>)base.UseNamingConvention(namingConvention);
+
+    public new virtual MicroContextOptionsBuilder<TContext> AddInterceptors(params IEnumerable<IMicroCommandInterceptor> interceptors)
+        => (MicroContextOptionsBuilder<TContext>)base.AddInterceptors(interceptors);
 
     public new virtual MicroContextOptionsBuilder<TContext> UseSnakeCaseNamingConvention()
         => (MicroContextOptionsBuilder<TContext>)base.UseSnakeCaseNamingConvention();
