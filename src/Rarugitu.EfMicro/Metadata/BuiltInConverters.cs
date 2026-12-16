@@ -1,0 +1,42 @@
+using System.Globalization;
+
+namespace Rarugitu.EfMicro.Metadata;
+
+/// <summary>Stores an enum as its name (VAL-4).</summary>
+public sealed class EnumToStringConverter<TEnum>() : ValueConverter<TEnum, string>(
+    v => v.ToString(),
+    v => Enum.Parse<TEnum>(v, false))
+    where TEnum : struct, Enum;
+
+/// <summary>Stores an enum as a number (VAL-4). Enums are stored as their underlying number by default.</summary>
+public sealed class EnumToNumberConverter<TEnum, TNumber>() : ValueConverter<TEnum, TNumber>(
+    v => (TNumber)Convert.ChangeType(v, typeof(TNumber), CultureInfo.InvariantCulture),
+    v => (TEnum)Enum.ToObject(typeof(TEnum), v!))
+    where TEnum : struct, Enum
+    where TNumber : struct;
+
+/// <summary>Stores a <see cref="Guid"/> as a string in the "D" format (VAL-4).</summary>
+public sealed class GuidToStringConverter() : ValueConverter<Guid, string>(
+    v => v.ToString("D"),
+    v => Guid.Parse(v));
+
+/// <summary>Stores a <see cref="Guid"/> as 16 bytes (VAL-4).</summary>
+public sealed class GuidToBytesConverter() : ValueConverter<Guid, byte[]>(
+    v => v.ToByteArray(),
+    v => new Guid(v));
+
+/// <summary>Stores a <see cref="bool"/> as 0 or 1 (VAL-4).</summary>
+public sealed class BoolToZeroOneConverter<TProvider>() : ValueConverter<bool, TProvider>(
+    v => (TProvider)Convert.ChangeType(v ? 1 : 0, typeof(TProvider), CultureInfo.InvariantCulture),
+    v => !Equals(v, (TProvider)Convert.ChangeType(0, typeof(TProvider), CultureInfo.InvariantCulture)))
+    where TProvider : struct;
+
+/// <summary>Stores a <see cref="bool"/> as one of two strings (VAL-4).</summary>
+public sealed class BoolToStringConverter(string falseValue, string trueValue) : ValueConverter<bool, string>(
+    v => v ? trueValue : falseValue,
+    v => string.Equals(v, trueValue, StringComparison.OrdinalIgnoreCase));
+
+/// <summary>Converts between two <see cref="IConvertible"/> types (for example <c>int</c> ↔ <c>long</c>).</summary>
+public sealed class CastingConverter<TModel, TProvider>() : ValueConverter<TModel, TProvider>(
+    v => (TProvider)Convert.ChangeType(v, Nullable.GetUnderlyingType(typeof(TProvider)) ?? typeof(TProvider), CultureInfo.InvariantCulture)!,
+    v => (TModel)Convert.ChangeType(v, Nullable.GetUnderlyingType(typeof(TModel)) ?? typeof(TModel), CultureInfo.InvariantCulture)!);
