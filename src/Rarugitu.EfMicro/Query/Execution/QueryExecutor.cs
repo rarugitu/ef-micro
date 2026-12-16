@@ -295,7 +295,7 @@ internal static class QueryExecutor
         var first = enumerator.Current;
         if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault && enumerator.MoveNext())
         {
-            throw new InvalidOperationException("Sequence contains more than one element.");
+            throw new InvalidOperationException("Sequence contains more than one element");
         }
 
         return Result<TResult>(plan, first);
@@ -312,7 +312,7 @@ internal static class QueryExecutor
         var first = enumerator.Current;
         if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault && await enumerator.MoveNextAsync().ConfigureAwait(false))
         {
-            throw new InvalidOperationException("Sequence contains more than one element.");
+            throw new InvalidOperationException("Sequence contains more than one element");
         }
 
         return Result<TResult>(plan, first);
@@ -322,7 +322,7 @@ internal static class QueryExecutor
     {
         if (value is null && plan.Cardinality == ResultCardinality.Scalar && plan.ThrowOnEmptyScalar)
         {
-            throw new InvalidOperationException("Sequence contains no elements.");
+            throw new InvalidOperationException("Sequence contains no elements");
         }
 
         return (TResult)value!;
@@ -331,7 +331,7 @@ internal static class QueryExecutor
     private static TResult Empty<TResult>(QueryPlan plan)
         => plan.Cardinality is ResultCardinality.FirstOrDefault or ResultCardinality.SingleOrDefault or ResultCardinality.Scalar
             ? default!
-            : throw new InvalidOperationException("Sequence contains no elements.");
+            : throw new InvalidOperationException("Sequence contains no elements");
 }
 
 /// <summary>

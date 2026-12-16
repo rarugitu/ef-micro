@@ -63,7 +63,10 @@ internal sealed class PlanCompiler
 
         var statement = AddStatement(root);
         var level = new Level(statement, root.Identifier);
-        var body = Build(root.Projection, level);
+        // Min/Max/Average over no rows return NULL: read it as such and let the executor throw "no elements".
+        var body = root is { Cardinality: ResultCardinality.Scalar, ThrowOnEmptyScalar: true, Projection: ScalarBinding scalar }
+            ? ReadScalar(scalar, level, null, allowNull: true)
+            : Build(root.Projection, level);
         var rootKeyOrdinals = hasCollections && !_split ? root.Identifier!.Select(e => statement.Ordinal(e)).ToArray() : [];
         var shaper = CompileShaper(body);
 
@@ -163,7 +166,7 @@ internal sealed class PlanCompiler
         protected override Expression VisitExtension(Expression node) => node;
     }
 
-    private Expression ReadScalar(ScalarBinding scalar, Level level, string? nameHint)
+    private Expression ReadScalar(ScalarBinding scalar, Level level, string? nameHint, bool allowNull = false)
     {
         var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
         if (_context.Provider.SupportsBooleanPredicatesInProjection && IsCondition(sql) && SqlNullability.IsNullable(sql))
@@ -177,6 +180,11 @@ internal sealed class PlanCompiler
                       ?? throw TranslationErrors.Untranslatable(scalar, $"there is no store type for values of type '{scalar.Type.Name}'.");
         var type = scalar.Type;
         var target = Nullable.GetUnderlyingType(type) ?? type;
+        if (allowNull)
+        {
+            return Expression.Call(ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)));
+        }
+
         if (type.IsValueType && Nullable.GetUnderlyingType(type) is null)
         {
             var description = sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
