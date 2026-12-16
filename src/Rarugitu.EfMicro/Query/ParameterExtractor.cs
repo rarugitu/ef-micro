@@ -40,6 +40,13 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
         if (_evaluatable.Contains(node) && ShouldParameterize(node))
         {
+            // Literal-only subtrees (new[] { 1, 2 }, new DateTime(2026, 1, 1)) stay in the tree: they are part of the
+            // query shape and become SQL constants (QRY-9).
+            if (IsLiteral(node))
+            {
+                return node;
+            }
+
             // Keep enum conversions and nullable lifting outside the parameter, so the parameter has the enum type and
             // picks up the column's mapping (and value converter) during translation.
             if (node is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
@@ -82,9 +89,25 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         return convert.Method is null && (from.IsEnum || (from == to && convert.Operand.Type != convert.Type));
     }
 
-    private static bool ShouldParameterize(Expression node)
+    /// <summary>
+    /// Spans (C# 14 binds <c>array.Contains(x)</c> to <c>MemoryExtensions.Contains(ReadOnlySpan&lt;T&gt;)</c>) cannot be
+    /// boxed, so the span conversion stays in the tree and its operand becomes the parameter.
+    /// </summary>
+    internal static bool ShouldParameterize(Expression node)
         => node.NodeType is not (ExpressionType.Constant or ExpressionType.Lambda or ExpressionType.Quote or ExpressionType.Parameter)
-           && node.Type != typeof(void);
+           && node.Type != typeof(void)
+           && !node.Type.IsByRefLike;
+
+    /// <summary>Whether <paramref name="node"/> is built only from literals (no captured values, no method calls).</summary>
+    private static bool IsLiteral(Expression node)
+        => node switch
+        {
+            ConstantExpression constant => constant.Value is not MicroContext,
+            NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array => array.Expressions.All(IsLiteral),
+            NewExpression @new => @new.Arguments.All(IsLiteral) && @new.Arguments.Count > 0,
+            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert => IsLiteral(convert.Operand),
+            _ => false,
+        };
 
     private Expression Evaluate(Expression node)
     {
@@ -198,7 +221,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     }
 
     /// <summary>Finds subtrees that can be evaluated on the client: no free lambda parameters and no query nodes.</summary>
-    private sealed class Nominator : ExpressionVisitor
+    internal sealed class Nominator : ExpressionVisitor
     {
         private readonly Stack<HashSet<ParameterExpression>?> _frames = new();
         private bool _blocked;
@@ -258,10 +281,22 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             {
                 EntityQueryRootExpression or QueryParameterExpression => true,
                 { NodeType: ExpressionType.Extension } => true,
-                MethodCallExpression call => call.Method.DeclaringType == typeof(MicroFunctions),
+
+                // C# 14 binds array.Contains(x) to MemoryExtensions.Contains(ReadOnlySpan<T>, T) through an implicit
+                // array-to-span conversion. Spans cannot be boxed or evaluated client-side: the conversion and every node
+                // above it stay in the tree (the array operand becomes the parameter) and translation treats the call
+                // like Enumerable.Contains.
+                _ when node.Type.IsByRefLike => true,
+
+                // Database functions, and Guid.NewGuid(), which runs per row on the server (QRY-4).
+                MethodCallExpression call => call.Method.DeclaringType == typeof(MicroFunctions)
+                                             || (call.Method.DeclaringType == typeof(Guid) && call.Method.Name == nameof(Guid.NewGuid)),
                 _ => false,
             };
     }
+
+    /// <summary>Names a parameter after the member it reads (<c>__name_N</c>), like EF Core.</summary>
+    internal static string NameFor(Expression node) => ParameterName(node);
 
     /// <summary>Replaces constants holding another context instance with the executing context (FLT-3).</summary>
     private sealed class ContextRebinder(MicroContext context) : ExpressionVisitor

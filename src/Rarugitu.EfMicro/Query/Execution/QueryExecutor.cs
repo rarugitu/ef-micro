@@ -5,14 +5,30 @@ using Rarugitu.EfMicro.Query.Translation;
 
 namespace Rarugitu.EfMicro.Query.Execution;
 
-/// <summary>Runs a <see cref="QueryPlan"/>: leases a connection, executes, shapes rows and logs (DIA-1).</summary>
+/// <summary>
+/// Runs a <see cref="QueryPlan"/>: leases a connection, executes, shapes rows and logs (DIA-1). Results stream: the
+/// reader stays open while the caller enumerates and the connection is released when enumeration ends or is disposed.
+/// </summary>
 internal static class QueryExecutor
 {
     public static IEnumerable<T> Enumerate<T>(QueryPlan plan, QueryContext queryContext)
     {
         var context = queryContext.Context;
+        WarnIfNeeded(plan, queryContext);
         using var lease = context.Connections.Lease();
-        using var command = plan.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+        var shaper = plan.CreateShaperContext(queryContext);
+        if (plan.Mode == ShapingMode.Split)
+        {
+            foreach (var item in RunSplit(plan, queryContext, lease, shaper))
+            {
+                yield return (T)item!;
+            }
+
+            yield break;
+        }
+
+        var statement = plan.Statements[0];
+        using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
         var logger = context.Options.Logger;
         var start = Stopwatch.GetTimestamp();
         var rows = 0;
@@ -29,10 +45,30 @@ internal static class QueryExecutor
 
         try
         {
-            while (reader.Read())
+            if (plan.Mode == ShapingMode.Simple)
             {
-                rows++;
-                yield return (T)plan.Shaper.Shape(queryContext, reader)!;
+                while (reader.Read())
+                {
+                    rows++;
+                    yield return (T)plan.Shaper(shaper, reader)!;
+                }
+            }
+            else
+            {
+                var coordinator = new SingleQueryCoordinator(plan, shaper);
+                while (reader.Read())
+                {
+                    rows++;
+                    if (coordinator.ProcessRow(reader, out var completed))
+                    {
+                        yield return (T)completed!;
+                    }
+                }
+
+                if (coordinator.TryComplete(out var last))
+                {
+                    yield return (T)last!;
+                }
             }
         }
         finally
@@ -45,8 +81,22 @@ internal static class QueryExecutor
     public static async IAsyncEnumerable<T> EnumerateAsync<T>(QueryPlan plan, QueryContext queryContext, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var context = queryContext.Context;
+        WarnIfNeeded(plan, queryContext);
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = plan.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+        var shaper = plan.CreateShaperContext(queryContext);
+        if (plan.Mode == ShapingMode.Split)
+        {
+            var results = await RunSplitAsync(plan, queryContext, lease, shaper, cancellationToken).ConfigureAwait(false);
+            foreach (var item in results)
+            {
+                yield return (T)item!;
+            }
+
+            yield break;
+        }
+
+        var statement = plan.Statements[0];
+        await using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
         var logger = context.Options.Logger;
         var start = Stopwatch.GetTimestamp();
         var rows = 0;
@@ -63,10 +113,30 @@ internal static class QueryExecutor
 
         try
         {
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            if (plan.Mode == ShapingMode.Simple)
             {
-                rows++;
-                yield return (T)plan.Shaper.Shape(queryContext, reader)!;
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows++;
+                    yield return (T)plan.Shaper(shaper, reader)!;
+                }
+            }
+            else
+            {
+                var coordinator = new SingleQueryCoordinator(plan, shaper);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows++;
+                    if (coordinator.ProcessRow(reader, out var completed))
+                    {
+                        yield return (T)completed!;
+                    }
+                }
+
+                if (coordinator.TryComplete(out var last))
+                {
+                    yield return (T)last!;
+                }
             }
         }
         finally
@@ -76,10 +146,159 @@ internal static class QueryExecutor
         }
     }
 
+    private static void WarnIfNeeded(QueryPlan plan, QueryContext queryContext)
+    {
+        if (plan.WarnMultipleCollections)
+        {
+            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText ?? string.Empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ split queries (REL-5a)
+
+    private static List<object?> RunSplit(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper)
+    {
+        var results = new List<object?>();
+        for (var i = 0; i < plan.Statements.Length; i++)
+        {
+            var context = queryContext.Context;
+            using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+            var logger = context.Options.Logger;
+            var start = Stopwatch.GetTimestamp();
+            var rows = 0;
+            DbDataReader reader;
+            try
+            {
+                reader = command.ExecuteReader();
+            }
+            catch (Exception e)
+            {
+                logger.CommandError(command, start, e);
+                throw;
+            }
+
+            try
+            {
+                while (reader.Read())
+                {
+                    rows++;
+                    if (i == 0)
+                    {
+                        results.Add(plan.Shaper(shaper, reader));
+                    }
+                    else
+                    {
+                        ShaperRuntime.ProcessCollections(shaper, reader, i);
+                    }
+                }
+            }
+            finally
+            {
+                reader.Dispose();
+                logger.CommandExecuted(command, start, rows);
+            }
+
+            if (i == 0 && results.Count == 0)
+            {
+                break;
+            }
+        }
+
+        return results;
+    }
+
+    private static async Task<List<object?>> RunSplitAsync(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper, CancellationToken cancellationToken)
+    {
+        var results = new List<object?>();
+        for (var i = 0; i < plan.Statements.Length; i++)
+        {
+            var context = queryContext.Context;
+            await using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+            var logger = context.Options.Logger;
+            var start = Stopwatch.GetTimestamp();
+            var rows = 0;
+            DbDataReader reader;
+            try
+            {
+                reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                logger.CommandError(command, start, e);
+                throw;
+            }
+
+            try
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    rows++;
+                    if (i == 0)
+                    {
+                        results.Add(plan.Shaper(shaper, reader));
+                    }
+                    else
+                    {
+                        ShaperRuntime.ProcessCollections(shaper, reader, i);
+                    }
+                }
+            }
+            finally
+            {
+                await reader.DisposeAsync().ConfigureAwait(false);
+                logger.CommandExecuted(command, start, rows);
+            }
+
+            if (i == 0 && results.Count == 0)
+            {
+                break;
+            }
+        }
+
+        return results;
+    }
+
+    // ------------------------------------------------------------------ ExecuteUpdate/ExecuteDelete (WRT-5)
+
+    public static async Task<int> ExecuteNonQueryAsync(WritePlan plan, QueryContext queryContext, CancellationToken cancellationToken)
+    {
+        var context = queryContext.Context;
+        await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = plan.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
+        var logger = context.Options.Logger;
+        var start = Stopwatch.GetTimestamp();
+        int affected;
+        try
+        {
+            affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            logger.CommandError(command, start, e);
+            throw;
+        }
+
+        logger.CommandExecuted(command, start, affected);
+        return affected;
+    }
+
+    // ------------------------------------------------------------------ single results
+
     public static TResult ExecuteSingle<TResult>(QueryPlan plan, QueryContext queryContext)
     {
         using var enumerator = Enumerate<object?>(plan, queryContext).GetEnumerator();
-        return Reduce<TResult>(plan, enumerator.MoveNext(), enumerator.MoveNext, enumerator);
+        if (!enumerator.MoveNext())
+        {
+            return Empty<TResult>(plan);
+        }
+
+        var first = enumerator.Current;
+        if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault && enumerator.MoveNext())
+        {
+            throw new InvalidOperationException("Sequence contains more than one element.");
+        }
+
+        return Result<TResult>(plan, first);
     }
 
     public static async Task<TResult> ExecuteSingleAsync<TResult>(QueryPlan plan, QueryContext queryContext, CancellationToken cancellationToken)
@@ -96,27 +315,61 @@ internal static class QueryExecutor
             throw new InvalidOperationException("Sequence contains more than one element.");
         }
 
-        return (TResult)first!;
+        return Result<TResult>(plan, first);
     }
 
-    private static TResult Reduce<TResult>(QueryPlan plan, bool hasFirst, Func<bool> moveNext, IEnumerator<object?> enumerator)
+    private static TResult Result<TResult>(QueryPlan plan, object? value)
     {
-        if (!hasFirst)
+        if (value is null && plan.Cardinality == ResultCardinality.Scalar && plan.ThrowOnEmptyScalar)
         {
-            return Empty<TResult>(plan);
+            throw new InvalidOperationException("Sequence contains no elements.");
         }
 
-        var first = enumerator.Current;
-        if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault && moveNext())
-        {
-            throw new InvalidOperationException("Sequence contains more than one element.");
-        }
-
-        return (TResult)first!;
+        return (TResult)value!;
     }
 
     private static TResult Empty<TResult>(QueryPlan plan)
-        => plan.Cardinality is ResultCardinality.FirstOrDefault or ResultCardinality.SingleOrDefault
+        => plan.Cardinality is ResultCardinality.FirstOrDefault or ResultCardinality.SingleOrDefault or ResultCardinality.Scalar
             ? default!
             : throw new InvalidOperationException("Sequence contains no elements.");
+}
+
+/// <summary>
+/// Groups the rows of a single query with collection joins: rows arrive ordered by the root identifier, so a result is
+/// complete when the identifier changes (it is streamed then). Collections are filled from every row.
+/// </summary>
+internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shaper)
+{
+    private object? _currentKey;
+    private object? _current;
+    private bool _hasCurrent;
+
+    public bool ProcessRow(DbDataReader reader, out object? completed)
+    {
+        completed = null;
+        var done = false;
+        var key = KeyReader.Read(reader, plan.RootKeyOrdinals) ?? throw new InvalidOperationException("EF Micro: a result row has a NULL identifier.");
+        if (!_hasCurrent || !KeyComparer.Instance.Equals(key, _currentKey))
+        {
+            if (_hasCurrent)
+            {
+                completed = _current;
+                done = true;
+                shaper.ClearNodeStates();
+            }
+
+            _currentKey = key;
+            _current = plan.Shaper(shaper, reader);
+            _hasCurrent = true;
+        }
+
+        ShaperRuntime.ProcessCollections(shaper, reader, 0);
+        return done;
+    }
+
+    public bool TryComplete(out object? last)
+    {
+        last = _current;
+        return _hasCurrent;
+    }
 }

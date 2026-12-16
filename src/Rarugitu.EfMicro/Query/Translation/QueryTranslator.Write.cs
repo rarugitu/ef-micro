@@ -1,0 +1,243 @@
+using System.Linq.Expressions;
+using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Sql;
+
+namespace Rarugitu.EfMicro.Query.Translation;
+
+/// <summary>ExecuteDelete/ExecuteUpdate (WRT-5): a translatable entity query turned into a set-based command.</summary>
+internal sealed partial class QueryTranslator
+{
+    public SqlCommandExpression TranslateWrite(Expression command)
+    {
+        var (queryExpression, setters) = command switch
+        {
+            ExecuteDeleteExpression delete => (delete.Query, (IReadOnlyList<UpdateSetter>?)null),
+            ExecuteUpdateExpression update => (update.Query, update.Setters),
+            _ => throw new InvalidOperationException("EF Micro: unknown write command."),
+        };
+
+        var operation = setters is null ? "ExecuteDelete" : "ExecuteUpdate";
+        var query = TranslateSequence(queryExpression);
+        if (query.Cardinality != ResultCardinality.Enumerable || query.Projection is not EntityBinding entity)
+        {
+            throw TranslationErrors.Untranslatable(
+                queryExpression,
+                $"{operation} needs a query returning entities of one type.",
+                $"Apply {operation} to a query such as db.Orders.Where(...), before any Select.");
+        }
+
+        var entityType = entity.EntityType;
+        if (entityType.IsView)
+        {
+            throw TranslationErrors.Untranslatable(queryExpression, $"{operation} cannot target the view '{entityType.TableName}'.");
+        }
+
+        // Setters are translated first: values may join navigations.
+        var translatedSetters = new List<(ColumnExpression Column, SqlExpression Value)>();
+        foreach (var setter in setters ?? [])
+        {
+            var target = Resolve(Bind(setter.Property, entity));
+            if (target is not ScalarBinding { Sql: ColumnExpression column } || !IsOwnColumn(entity, column))
+            {
+                throw TranslationErrors.Untranslatable(
+                    setter.Property,
+                    "SetProperty must select a mapped property (or complex type member) of the updated entity.",
+                    "Use SetProperty(o => o.Total, value) or SetProperty(c => c.Address.City, value).");
+            }
+
+            var valueExpression = setter.Value is LambdaExpression lambda ? Bind(lambda, entity) : setter.Value;
+            var value = TranslateSql(valueExpression);
+            value = Sql.ApplyTypeMapping(value, column.TypeMapping)!;
+            if (value.TypeMapping?.Converter is not null && column.TypeMapping?.Converter is null)
+            {
+                throw TranslationErrors.Untranslatable(setter.Value, "the value has a different value conversion than the property.");
+            }
+
+            translatedSetters.Add((column, value));
+        }
+
+        var select = query.Select;
+        var simple = select.Tables.Count >= 1 && select.Tables[0] is TableExpression first && first.Name == entityType.TableName
+                     && IsOwnTable(entity, first.Alias!)
+                     && select.Tables.Skip(1).All(t => t is JoinExpression { JoinType: JoinType.Inner or JoinType.Cross })
+                     && select.Limit is null && select.Offset is null && !select.IsDistinct && select.GroupBy.Count == 0;
+        if (simple)
+        {
+            var target = (TableExpression)select.Tables[0];
+            var source = select.WithProjections([]).WithOrderings([]).WithTags([]);
+            return setters is null
+                ? new DeleteFromQueryCommand(target, source)
+                : new UpdateFromQueryCommand(target, source, translatedSetters.Select(s => new ColumnValueSetter(s.Column, s.Value)).ToList());
+        }
+
+        // Anything else (paging, DISTINCT, outer joins): target the table again and match its keys in a subquery.
+        if (entityType.PrimaryKey is not { } key)
+        {
+            throw TranslationErrors.Untranslatable(
+                queryExpression,
+                $"{operation} on a keyless entity type needs a simple query (Where and inner joins only).");
+        }
+
+        var alias = _context.CreateTableAlias(entityType.ClrType.Name);
+        var table = new TableExpression(entityType.TableName, entityType.Schema, alias);
+        var ownAlias = ((ColumnExpression)entity.Columns[key.Properties[0]]).TableAlias;
+        var remapper = new AliasRemapper(ownAlias, alias);
+        var rebased = new List<ColumnValueSetter>();
+        foreach (var (column, value) in translatedSetters)
+        {
+            var valueTables = new AliasCollector();
+            valueTables.Visit(value);
+            if (valueTables.Aliases.Any(a => a != ownAlias))
+            {
+                throw TranslationErrors.Untranslatable(
+                    command,
+                    $"{operation} values cannot use navigations when the query uses paging, DISTINCT or optional navigations.",
+                    "Use values computed from the updated row or parameters only, or simplify the query.");
+            }
+
+            rebased.Add(new ColumnValueSetter(column.WithTableAlias(alias), remapper.Visit(value)!));
+        }
+
+        SqlExpression predicate;
+        var keyColumns = key.Properties.Select(p => entity.Columns[p]).ToList();
+        if (keyColumns.Count == 1)
+        {
+            var subquery = select.WithProjections([new ProjectionExpression(keyColumns[0], string.Empty)]).WithTags([]).WithAlias(null);
+            if (subquery.Limit is null && subquery.Offset is null)
+            {
+                subquery = subquery.WithOrderings([]);
+            }
+
+            predicate = Sql.In(new ColumnExpression(((ColumnExpression)keyColumns[0]).Name, alias, keyColumns[0].Type, keyColumns[0].TypeMapping, false), subquery);
+        }
+        else
+        {
+            var pushed = select.Limit is not null || select.Offset is not null || select.IsDistinct ? Pushdown(query, keepOrderings: false) : query;
+            var pushedEntity = (EntityBinding)pushed.Projection;
+            SqlExpression? match = null;
+            foreach (var property in key.Properties)
+            {
+                var own = (ColumnExpression)entity.Columns[property];
+                match = Sql.AndAlsoOptional(match, Sql.Equal(pushedEntity.Columns[property], own.WithTableAlias(alias)));
+            }
+
+            var subquery = pushed.Select.WithPredicate(Sql.AndAlsoOptional(pushed.Select.Predicate, match)).WithProjections([]).WithOrderings([]).WithTags([]).WithAlias(null);
+            predicate = Sql.Exists(subquery);
+        }
+
+        var targetSource = new SelectExpression([], [table], predicate);
+        return setters is null ? new DeleteFromQueryCommand(table, targetSource) : new UpdateFromQueryCommand(table, targetSource, rebased);
+    }
+
+    private static bool IsOwnColumn(EntityBinding entity, ColumnExpression column)
+        => entity.Columns.Values.OfType<ColumnExpression>().Any(c => c.TableAlias == column.TableAlias && c.Name == column.Name)
+           && entity.EntityType.PrimaryKey?.Properties.FirstOrDefault() is { } p && ((ColumnExpression)entity.Columns[p]).TableAlias == column.TableAlias;
+
+    private static bool IsOwnTable(EntityBinding entity, string alias)
+        => entity.Columns.Values.All(c => c is ColumnExpression column && column.TableAlias == alias);
+
+    private sealed class AliasRemapper(string from, string to) : SqlExpressionVisitor
+    {
+        protected internal override SqlExpression VisitColumn(ColumnExpression node) => node.TableAlias == from ? node.WithTableAlias(to) : node;
+    }
+
+    private sealed class AliasCollector : SqlExpressionVisitor
+    {
+        public HashSet<string> Aliases { get; } = new(StringComparer.Ordinal);
+
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+        {
+            Aliases.Add(node.TableAlias);
+            return node;
+        }
+    }
+}
+
+/// <summary>The query of an ExecuteDelete, as a node of the parameterized expression (so plans are cached, QRY-10).</summary>
+internal sealed class ExecuteDeleteExpression(Expression query) : Expression
+{
+    public Expression Query { get; } = query;
+
+    public override Type Type => typeof(int);
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+
+    public override bool CanReduce => false;
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor)
+    {
+        var query = visitor.Visit(Query);
+        return ReferenceEquals(query, Query) ? this : new ExecuteDeleteExpression(query);
+    }
+
+    public override bool Equals(object? obj) => obj is ExecuteDeleteExpression other && ExpressionEqualityComparer.Instance.Equals(Query, other.Query);
+
+    public override int GetHashCode() => HashCode.Combine(1, ExpressionEqualityComparer.Instance.GetHashCode(Query));
+
+    public override string ToString() => $"{Query}.ExecuteDelete()";
+}
+
+/// <summary>The query and setters of an ExecuteUpdate (setter values become parameters during extraction).</summary>
+internal sealed class ExecuteUpdateExpression(Expression query, IReadOnlyList<UpdateSetter> setters) : Expression
+{
+    public Expression Query { get; } = query;
+
+    public IReadOnlyList<UpdateSetter> Setters { get; } = setters;
+
+    public override Type Type => typeof(int);
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+
+    public override bool CanReduce => false;
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor)
+    {
+        var query = visitor.Visit(Query);
+        var changed = !ReferenceEquals(query, Query);
+        var setters = new UpdateSetter[Setters.Count];
+        for (var i = 0; i < setters.Length; i++)
+        {
+            var property = (LambdaExpression)visitor.Visit(Setters[i].Property);
+            var value = visitor.Visit(Setters[i].Value);
+            changed |= !ReferenceEquals(property, Setters[i].Property) || !ReferenceEquals(value, Setters[i].Value);
+            setters[i] = new UpdateSetter(property, value);
+        }
+
+        return changed ? new ExecuteUpdateExpression(query, setters) : this;
+    }
+
+    public override bool Equals(object? obj)
+    {
+        if (obj is not ExecuteUpdateExpression other || other.Setters.Count != Setters.Count
+            || !ExpressionEqualityComparer.Instance.Equals(Query, other.Query))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < Setters.Count; i++)
+        {
+            if (!ExpressionEqualityComparer.Instance.Equals(Setters[i].Property, other.Setters[i].Property)
+                || !ExpressionEqualityComparer.Instance.Equals(Setters[i].Value, other.Setters[i].Value))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ExpressionEqualityComparer.Instance.GetHashCode(Query));
+        foreach (var setter in Setters)
+        {
+            hash.Add(ExpressionEqualityComparer.Instance.GetHashCode(setter.Property));
+            hash.Add(ExpressionEqualityComparer.Instance.GetHashCode(setter.Value));
+        }
+
+        return hash.ToHashCode();
+    }
+
+    public override string ToString() => $"{Query}.ExecuteUpdate({Setters.Count} setters)";
+}

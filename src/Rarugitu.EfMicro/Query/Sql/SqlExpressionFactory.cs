@@ -179,4 +179,93 @@ public class SqlExpressionFactory
 
     public InExpression In(SqlExpression item, SelectExpression subquery)
         => new(ApplyDefaultTypeMapping(item), null, null, subquery, _boolMapping);
+    // ------------------------------------------------------------ aggregates (QRY-2)
+
+    /// <summary><c>COUNT(*)</c>, <c>COUNT(x)</c> or <c>COUNT(DISTINCT x)</c>; providers render the long form and casts.</summary>
+    public virtual SqlExpression Count(bool isLong, SqlExpression? argument = null, bool distinct = false)
+    {
+        SqlExpression operand = argument is null
+            ? Fragment("*")
+            : distinct ? new SqlTemplateExpression("DISTINCT {0}", [ApplyDefaultTypeMapping(argument)], argument.Type, argument.TypeMapping) : ApplyDefaultTypeMapping(argument);
+        return Function("COUNT", [operand], isLong ? typeof(long) : typeof(int), isNullable: false);
+    }
+
+    /// <summary><c>COALESCE(SUM(x), 0)</c>: the sum of no rows is 0, as in LINQ.</summary>
+    public virtual SqlExpression Sum(SqlExpression operand, Type resultType)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        var type = Nullable.GetUnderlyingType(resultType) ?? resultType;
+        var sum = Function("SUM", [operand], resultType, operand.TypeMapping);
+        return Function("COALESCE", [sum, Constant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping)], resultType, operand.TypeMapping, isNullable: false);
+    }
+
+    /// <summary><c>AVG</c> over a floating-point value (integers are cast first, as SQL averages them as integers).</summary>
+    public virtual SqlExpression Average(SqlExpression operand, Type resultType)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        var operandType = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        var resultUnderlying = Nullable.GetUnderlyingType(resultType) ?? resultType;
+        if (operandType == typeof(decimal))
+        {
+            return Function("AVG", [operand], resultType, operand.TypeMapping);
+        }
+
+        var doubleMapping = TypeMappingSource.GetMapping(typeof(double));
+        var argument = operandType == typeof(double) ? operand : Convert(operand, typeof(double), doubleMapping);
+        SqlExpression average = Function("AVG", [argument], typeof(double), doubleMapping);
+        if (resultUnderlying == typeof(float))
+        {
+            average = Convert(average, resultType, TypeMappingSource.GetMapping(typeof(float)));
+        }
+
+        return average;
+    }
+
+    /// <summary><c>MIN(x)</c> or <c>MAX(x)</c>.</summary>
+    public virtual SqlExpression MinMax(string function, SqlExpression operand, Type resultType)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function(function, [operand], resultType, operand.TypeMapping);
+    }
+
+    // ------------------------------------------------------------ string matching (QRY-4)
+
+    /// <summary>Escapes LIKE wildcards in a pattern built from a value. The default escapes <c>%</c>, <c>_</c> and <c>\</c>.</summary>
+    public virtual string EscapeLikePattern(string value)
+    {
+        var builder = new System.Text.StringBuilder(value.Length + 4);
+        foreach (var c in value)
+        {
+            if (IsLikeWildcard(c))
+            {
+                builder.Append('\\');
+            }
+
+            builder.Append(c);
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>The characters that need escaping in a LIKE pattern.</summary>
+    protected virtual bool IsLikeWildcard(char c) => c is '%' or '_' or '\\';
+
+    /// <summary>The ESCAPE character for patterns escaped with <see cref="EscapeLikePattern"/>, or <see langword="null"/> when the database's default (backslash) applies.</summary>
+    public virtual SqlExpression? LikeEscapeCharacter => null;
+
+    /// <summary>Translates <c>instance.Contains(value)</c> when <paramref name="value"/> is a column or expression.</summary>
+    public virtual SqlExpression StringContains(SqlExpression instance, SqlExpression value)
+        => GreaterThan(Function("strpos", [instance, value], typeof(int)), Constant(0, typeof(int)));
+
+    /// <summary>Translates <c>instance.StartsWith(value)</c> when <paramref name="value"/> is a column or expression.</summary>
+    public virtual SqlExpression StringStartsWith(SqlExpression instance, SqlExpression value)
+        => Equal(Function("left", [instance, Function("length", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
+
+    /// <summary>Translates <c>instance.EndsWith(value)</c> when <paramref name="value"/> is a column or expression.</summary>
+    public virtual SqlExpression StringEndsWith(SqlExpression instance, SqlExpression value)
+        => Equal(Function("right", [instance, Function("length", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
+
+    /// <summary>Converts a value to text for string concatenation (<c>"#" + o.Id</c>).</summary>
+    public virtual SqlExpression ToText(SqlExpression operand)
+        => Convert(operand, typeof(string), TypeMappingSource.GetMapping(typeof(string)));
 }

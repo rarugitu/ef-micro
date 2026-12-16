@@ -53,17 +53,35 @@ internal sealed class MicroLogger
     private static readonly Action<ILogger, Exception?> TransactionRolledBackMessage =
         LoggerMessage.Define(LogLevel.Debug, MicroEventId.TransactionRolledBack, "Rolled back transaction.");
 
+    private static readonly Action<ILogger, string, Exception?> MultipleCollectionIncludeWarningMessage =
+        LoggerMessage.Define<string>(
+            LogLevel.Warning,
+            MicroEventId.MultipleCollectionIncludeWarning,
+            "The query loads two or more collection navigations in a single SQL statement, which can multiply the rows returned (cartesian explosion). "
+            + "Consider calling AsSplitQuery() to load each collection with its own statement (REL-5). Query: {Query}");
+
     private readonly ILogger _command;
     private readonly ILogger _transaction;
+    private readonly ILogger _query;
 
     public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging)
     {
         _command = loggerFactory?.CreateLogger(MicroLoggerCategories.Command) ?? NullLogger.Instance;
         _transaction = loggerFactory?.CreateLogger(MicroLoggerCategories.Transaction) ?? NullLogger.Instance;
+        _query = loggerFactory?.CreateLogger(MicroLoggerCategories.Query) ?? NullLogger.Instance;
         SensitiveDataLogging = sensitiveDataLogging;
     }
 
     public bool SensitiveDataLogging { get; }
+
+    /// <summary>REL-5: a single query includes two or more collection navigations.</summary>
+    public void MultipleCollectionIncludeWarning(string query)
+    {
+        if (_query.IsEnabled(LogLevel.Warning))
+        {
+            MultipleCollectionIncludeWarningMessage(_query, query, null);
+        }
+    }
 
     public void CommandExecuted(DbCommand command, long startTimestamp, int rows)
     {

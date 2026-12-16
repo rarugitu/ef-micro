@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Providers;
@@ -5,10 +6,25 @@ using Rarugitu.EfMicro.Query.Sql;
 
 namespace Rarugitu.EfMicro.Query.Translation;
 
+/// <summary>
+/// A parameter whose value is computed per execution rather than extracted from the query: values of global query
+/// filters taken from the executing context (FLT-3), and values derived from other parameters (LIKE patterns, members
+/// of complex or entity parameters).
+/// </summary>
+internal sealed class RuntimeParameter(string name, Func<MicroContext, IReadOnlyDictionary<string, object?>, object?> compute)
+{
+    public string Name { get; } = name;
+
+    public Func<MicroContext, IReadOnlyDictionary<string, object?>, object?> Compute { get; } = compute;
+}
+
 /// <summary>State shared by the translators while compiling one query.</summary>
 internal sealed class QueryCompilationContext(ContextServices services)
 {
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
+    private int _filterParameterCount;
 
     public ContextServices Services { get; } = services;
 
@@ -29,10 +45,13 @@ internal sealed class QueryCompilationContext(ContextServices services)
 
     public List<string> Tags { get; } = [];
 
+    /// <summary>Parameters computed per execution, by name.</summary>
+    public Dictionary<string, RuntimeParameter> RuntimeParameters { get; } = new(StringComparer.Ordinal);
+
     /// <summary>Creates a unique table alias from the first letter of the entity type name, like EF (<c>c</c>, <c>c0</c>, ...).</summary>
     public string CreateTableAlias(string name)
     {
-        var baseAlias = name.Length == 0 ? "t" : char.ToLowerInvariant(name[0]).ToString();
+        var baseAlias = name.Length == 0 || !char.IsAsciiLetter(name[0]) ? "t" : char.ToLowerInvariant(name[0]).ToString();
         var alias = baseAlias;
         var counter = 0;
         while (!_usedAliases.Add(alias))
@@ -48,4 +67,32 @@ internal sealed class QueryCompilationContext(ContextServices services)
         => IgnoreAllQueryFilters
             ? []
             : entityType.QueryFilters.Where(f => f.Name is null || !IgnoredQueryFilters.Contains(f.Name));
+
+    /// <summary>Registers a runtime parameter (once per name) and returns its SQL parameter.</summary>
+    public SqlParameterExpression AddRuntimeParameter(string name, Type type, Func<MicroContext, IReadOnlyDictionary<string, object?>, object?> compute, bool isNullable = true)
+    {
+        RuntimeParameters.TryAdd(name, new RuntimeParameter(name, compute));
+        return SqlFactory.Parameter(name, type, null, isNullable);
+    }
+
+    /// <summary>
+    /// The filter lambda with every value it captures (the context that built the model, closures) turned into runtime
+    /// parameters evaluated against the executing context (FLT-3). Cached per compilation so one filter used twice shares
+    /// its parameters.
+    /// </summary>
+    public LambdaExpression GetParameterizedFilter(IQueryFilter filter)
+    {
+        if (!_filters.TryGetValue(filter, out var lambda))
+        {
+            lambda = FilterParameterizer.Parameterize(filter.Filter, this, () => _filterParameterCount++);
+            _filters[filter] = lambda;
+        }
+
+        return lambda;
+    }
+
+    /// <summary>Guards against filters that (through navigations) end up filtering their own entity type.</summary>
+    public bool TryEnterFilter(IEntityType entityType) => _filtersInProgress.Add(entityType);
+
+    public void ExitFilter(IEntityType entityType) => _filtersInProgress.Remove(entityType);
 }
