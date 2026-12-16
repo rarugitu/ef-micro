@@ -86,6 +86,15 @@ public static class QuerySqlScenarios
         yield return new("LeftJoin_projecting_a_nullable_key", "QRY-2", db => db.Authors.LeftJoin(db.Books, a => a.Id, b => b.AuthorId, (a, b) => new { a.Name, BookId = b == null ? (int?)null : b.Id }).ToQueryString());
         yield return new("ExecuteDelete_applies_filters", "WRT-5", db => db.Books.Where(b => b.Price < 5).DeleteSql());
         yield return new("ExecuteDelete_with_navigation", "WRT-5", db => db.Books.Where(b => b.Author!.Name == "x").DeleteSql());
+        var skip = 2;
+        var take = 0;
+        yield return new("Skip_and_Take_with_a_zero_count", "QRY-2", db => db.Books.OrderBy(b => b.Id).Skip(skip).Take(take).Select(b => b.Id).ToQueryString());
+        yield return new("Take_alone_with_a_zero_count", "QRY-2", db => db.Books.OrderBy(b => b.Id).Take(take).Select(b => b.Id).ToQueryString());
+        yield return new("Count_over_Skip_and_Take_with_a_zero_count", "QRY-2", db => db.Books.OrderBy(b => b.Id).Skip(skip).Take(take).Sql(q => q.Count()));
+        yield return new("Include_on_a_root_paged_with_Skip_and_Take", "REL-3", db => db.Authors.OrderBy(a => a.Id).Skip(skip).Take(take).Include(a => a.Books).ToQueryString());
+        yield return new("GroupBy_paged_with_Skip_and_Take", "QRY-2", db => db.Books.GroupBy(b => b.AuthorId).OrderBy(g => g.Key).Skip(skip).Take(take).Select(g => new { g.Key, Count = g.Count() }).ToQueryString());
+        yield return new("ExecuteDelete_with_Skip_and_Take", "WRT-5", db => db.Books.OrderBy(b => b.Id).Skip(skip).Take(take).DeleteSql());
+        yield return new("ExecuteUpdate_with_Skip_and_Take", "WRT-5", db => db.Books.OrderBy(b => b.Id).Skip(skip).Take(take).UpdateSql(s => s.SetProperty(b => b.Pages, 1)));
         yield return new("ExecuteDelete_with_Take_uses_a_key_subquery", "WRT-5", db => db.Books.OrderBy(b => b.Id).Take(3).DeleteSql());
         yield return new("ExecuteDelete_with_Take_on_a_composite_key", "WRT-5", db => db.BookTags.OrderBy(b => b.TagId).Take(3).DeleteSql());
         yield return new("ExecuteUpdate_with_value_and_expression", "WRT-5", db => db.Books.Where(b => b.Pages > 3).UpdateSql(s => s.SetProperty(b => b.Price, newPrice).SetProperty(b => b.Title, b => b.Title + "!")));

@@ -69,6 +69,37 @@ public abstract partial class LibraryQueryTests(ILibraryFixture fixture)
         Assert.Equal(2, await ordered.Skip(3).Take(10).CountAsync(Ct));
     }
 
+    [Theory]
+    [Trait("Requirement", "QRY-2")]
+    [Trait("Requirement", "QRY-10")]
+    [InlineData(0, 0, new int[0])]
+    [InlineData(2, 0, new int[0])]
+    [InlineData(1, 2, new[] { 2, 3 })]
+    [InlineData(0, 1, new[] { 1 })]
+    public async Task Take_zero_is_empty_with_and_without_Skip(int skip, int take, int[] expected)
+    {
+        await using var db = Db();
+
+        // Visible books are 1, 2, 3, 4, 6, authors 1-5 and authors with books 1-3: the first pages agree for all three.
+        // Skip(0) still renders OFFSET, so Take(0) meets FETCH on SQL Server. One plan serves every value (QRY-10).
+        var books = db.Books.OrderBy(b => b.Id);
+        var authors = db.Authors.OrderBy(a => a.Id);
+
+        Assert.Equal(expected, await books.Skip(skip).Take(take).Select(b => b.Id).ToListAsync(Ct));
+        Assert.Equal(expected.Length, await books.Skip(skip).Take(take).CountAsync(Ct));
+        Assert.Equal(expected.Length > 0, await books.Skip(skip).Take(take).AnyAsync(Ct));
+        Assert.Equal(new[] { 1, 2, 3, 4, 6 }.Take(take), await books.Take(take).Select(b => b.Id).ToListAsync(Ct));
+        Assert.Equal(expected, (await authors.Skip(skip).Take(take).Include(a => a.Books).ToListAsync(Ct)).Select(a => a.Id));
+        Assert.Equal(expected, (await authors.Skip(skip).Take(take).Include(a => a.Books).AsSplitQuery().ToListAsync(Ct)).Select(a => a.Id));
+        Assert.Equal(expected, await db.Books.GroupBy(b => b.AuthorId).OrderBy(g => g.Key).Skip(skip).Take(take).Select(g => g.Key).ToListAsync(Ct));
+
+        // A paged correlated subquery: authors 1, 2, 3 have 3, 1, 1 visible books.
+        var bookCounts = new Dictionary<int, int> { [1] = 3, [2] = 1, [3] = 1 };
+        Assert.Equal(
+            take == 0 ? [] : bookCounts.Where(c => c.Value > skip).Select(c => c.Key),
+            await authors.Where(a => a.Books.OrderBy(b => b.Id).Skip(skip).Take(take).Any()).Select(a => a.Id).ToListAsync(Ct));
+    }
+
     [Fact]
     [Trait("Requirement", "QRY-2")]
     [Trait("Requirement", "QRY-5")]

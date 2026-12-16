@@ -1039,6 +1039,140 @@ public sealed class PostgreSqlQuerySqlTests
             """);
 
     [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Skip_and_Take_with_a_zero_count),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "b"."Id"
+            LIMIT @__p_1 OFFSET @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Take_alone_with_a_zero_count()
+        => AssertSql(
+            nameof(Take_alone_with_a_zero_count),
+            """
+            -- @__p_0='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "b"."Id"
+            LIMIT @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Count_over_Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Count_over_Skip_and_Take_with_a_zero_count),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT COUNT(*)::int
+            FROM (
+                SELECT "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            ) AS "b0"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-3")]
+    public void Include_on_a_root_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(Include_on_a_root_paged_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "a0"."Id", "a0"."Name", "a0"."Country", "a0"."IsActive", "a0"."IsVip", "a0"."Rating", "a0"."Born", "a0"."Contact_Email", "a0"."Contact_Phone", "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+            FROM (
+                SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
+                FROM "Authors" AS "a"
+                ORDER BY "a"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            ) AS "a0"
+            LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "a0"."Id", "b"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void GroupBy_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(GroupBy_paged_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."AuthorId", COUNT(*)::int AS "Count"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            GROUP BY "b"."AuthorId"
+            ORDER BY "b"."AuthorId"
+            LIMIT @__p_1 OFFSET @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteDelete_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteDelete_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            DELETE FROM "Books" AS "b0"
+            WHERE "b0"."Id" IN (
+                SELECT "b"."Id"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            );
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteUpdate_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteUpdate_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__Value_2='1'
+            -- @__ef_filter_TenantId_0='1'
+
+            UPDATE "Books" AS "b0"
+            SET "Pages" = @__Value_2
+            WHERE "b0"."Id" IN (
+                SELECT "b"."Id"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            );
+            """);
+
+    [Fact]
     [Trait("Requirement", "WRT-5")]
     public void ExecuteDelete_with_Take_uses_a_key_subquery()
         => AssertSql(
