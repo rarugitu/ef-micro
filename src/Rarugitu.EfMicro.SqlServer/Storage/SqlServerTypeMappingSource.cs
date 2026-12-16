@@ -25,7 +25,7 @@ public sealed class SqlServerTypeMappingSource : TypeMappingSource
     private static readonly TypeMapping DateTimeOffset = new DateTimeOffsetTypeMapping("datetimeoffset");
     private static readonly TypeMapping DateOnly = new DateOnlyTypeMapping("date");
     private static readonly TypeMapping TimeOnly = new TimeOnlyTypeMapping("time");
-    private static readonly TypeMapping TimeSpan = new TimeSpanTypeMapping("time");
+    private static readonly TypeMapping TimeSpan = new SqlServerTimeSpanTypeMapping();
     private static readonly TypeMapping RowVersion = new SqlServerByteArrayTypeMapping("rowversion", size: 8);
 
     private SqlServerTypeMappingSource()
@@ -238,6 +238,52 @@ internal sealed class SqlServerDateTimeTypeMapping : DateTimeTypeMapping
         if (parameter is SqlParameter sqlParameter)
         {
             sqlParameter.SqlDbType = SqlDbType.DateTime2;
+        }
+    }
+}
+
+/// <summary>
+/// <c>time</c> holds 00:00:00 to 23:59:59.9999999: a <see cref="System.TimeSpan"/> of a day or more, or a negative one, has
+/// no <c>time</c> value, so literals and parameters refuse it with a clear error rather than send a wrong value (S-6).
+/// </summary>
+[Experimental("EFMICRO001")]
+internal sealed class SqlServerTimeSpanTypeMapping : TimeSpanTypeMapping
+{
+    public SqlServerTimeSpanTypeMapping()
+        : base("time")
+    {
+    }
+
+    private SqlServerTimeSpanTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerTimeSpanTypeMapping(parameters);
+
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (parameter.Value is System.TimeSpan value)
+        {
+            EnsureInRange(value);
+        }
+    }
+
+    protected override string GenerateNonNullSqlLiteral(object value)
+    {
+        var span = (System.TimeSpan)value;
+        EnsureInRange(span);
+        return "'" + System.TimeOnly.FromTimeSpan(span).ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) + "'";
+    }
+
+    private void EnsureInRange(System.TimeSpan value)
+    {
+        if (value < System.TimeSpan.Zero || value.Ticks >= System.TimeSpan.TicksPerDay)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: a TimeSpan of {(value < System.TimeSpan.Zero ? "less than zero" : "24 hours or more")} cannot be sent to SQL Server's '{StoreType}' type, "
+                + "which holds 00:00:00 to 23:59:59.9999999. Store longer or negative durations in another column type (for example ticks in a bigint, "
+                + "with a value converter), or compare with a value in range.");
         }
     }
 }

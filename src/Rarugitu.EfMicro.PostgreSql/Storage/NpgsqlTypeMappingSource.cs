@@ -269,8 +269,40 @@ internal sealed class NpgsqlIntervalTypeMapping : TimeSpanTypeMapping
         }
     }
 
-    protected override string GenerateNonNullSqlLiteral(object value)
-        => $"INTERVAL '{((TimeSpan)value).ToString("c", CultureInfo.InvariantCulture)}'";
+    /// <summary>
+    /// <c>INTERVAL '1 days 06:00:00'</c>, <c>INTERVAL '-1 days -06:00:00.5'</c>: days and time fields as Npgsql sends a
+    /// <see cref="TimeSpan"/> parameter, each with the span's sign, and microseconds (PostgreSQL's precision; smaller
+    /// ticks are truncated like Npgsql does). The .NET <c>"c"</c> format (<c>1.06:00:00</c>) reads as 1.06 seconds (S-6).
+    /// </summary>
+    protected override string GenerateNonNullSqlLiteral(object value) => $"INTERVAL '{FormatInterval((TimeSpan)value)}'";
+
+    internal static string FormatInterval(TimeSpan value)
+    {
+        var sign = value < TimeSpan.Zero ? "-" : string.Empty;
+        var days = Math.Abs((long)value.Days);
+        var time = value.Ticks % TimeSpan.TicksPerDay;
+        var magnitude = Math.Abs(time);
+        var hours = magnitude / TimeSpan.TicksPerHour;
+        var minutes = magnitude / TimeSpan.TicksPerMinute % 60;
+        var seconds = magnitude / TimeSpan.TicksPerSecond % 60;
+        var microseconds = magnitude % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond;
+        var builder = new System.Text.StringBuilder();
+        if (days != 0)
+        {
+            builder.Append(sign).Append(days.ToString(CultureInfo.InvariantCulture)).Append(" days ");
+        }
+
+        builder.Append(time != 0 ? sign : string.Empty)
+            .Append(hours.ToString("00", CultureInfo.InvariantCulture)).Append(':')
+            .Append(minutes.ToString("00", CultureInfo.InvariantCulture)).Append(':')
+            .Append(seconds.ToString("00", CultureInfo.InvariantCulture));
+        if (microseconds != 0)
+        {
+            builder.Append('.').Append(microseconds.ToString("000000", CultureInfo.InvariantCulture).TrimEnd('0'));
+        }
+
+        return builder.ToString();
+    }
 }
 
 /// <summary>The <c>xid</c> type of the <c>xmin</c> row version (CON-1).</summary>
