@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rarugitu.EfMicro.Generator\Rarugitu.EfMicro.Generator.csproj" />
     <ProjectReference Include="..\..\src\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" />
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.PostgreSql\Rarugitu.EfMicro.PostgreSql.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

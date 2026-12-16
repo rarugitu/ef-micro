@@ -107,7 +107,7 @@ internal abstract class TypeBase : ITypeBase
     }
 
     public PropertyAccessor CreateAccessor(MemberEntry member)
-        => Generated?.FindAccessor(member.Name) ?? new ReflectionPropertyAccessor(member.Property, member.Field);
+        => (PropertyAccessor?)Generated?.FindAccessor(member.Name) ?? new ReflectionPropertyAccessor(member.Property, member.Field);
 
     private void DiscoverMembers()
     {

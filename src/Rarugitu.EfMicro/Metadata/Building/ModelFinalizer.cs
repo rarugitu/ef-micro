@@ -93,7 +93,7 @@ internal sealed class ModelFinalizer
 
                     case MemberKind.Complex:
                         var complex = type.ComplexPropertyList.Find(c => c.Name == member.Name)
-                                      ?? type.GetOrCreateComplexProperty(member.Name, TypeDiscovery.AssumeMapped(Unwrap(member.ClrType)), explicitKind: false);
+                                      ?? type.GetOrCreateComplexProperty(member.Name, TypeDiscovery.ResolveMapped(Unwrap(member.ClrType)), explicitKind: false);
                         queue.Enqueue(complex.ComplexTypeInternal);
                         break;
 
@@ -112,7 +112,7 @@ internal sealed class ModelFinalizer
                                 break;
                             }
 
-                            queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.AssumeMapped(target)));
+                            queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(target)));
                         }
 
                         break;
@@ -152,7 +152,7 @@ internal sealed class ModelFinalizer
                 {
                     if (_model.FindEntityTypeInternal(element) is null)
                     {
-                        queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.AssumeMapped(element)));
+                        queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(element)));
                     }
 
                     return MemberKind.Navigation;
@@ -162,7 +162,7 @@ internal sealed class ModelFinalizer
             {
                 if (_model.FindEntityTypeInternal(type) is null)
                 {
-                    queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.AssumeMapped(type)));
+                    queue.Enqueue(_model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(type)));
                 }
 
                 return MemberKind.Navigation;
@@ -661,7 +661,7 @@ internal sealed class ModelFinalizer
         {
             complex.IsNullable = complex.ConfiguredIsRequired == true
                 ? false
-                : complex.ConfiguredIsRequired == false || (complex.ClrType.IsValueType ? Nullable.GetUnderlyingType(complex.ClrType) is not null : IsReferenceNullable(complex.Member));
+                : complex.ConfiguredIsRequired == false || (complex.ClrType.IsValueType ? Nullable.GetUnderlyingType(complex.ClrType) is not null : IsReferenceNullable(type, complex.Member));
             complex.Accessor = type.CreateAccessor(complex.Member);
             FinalizeProperties(complex.ComplexTypeInternal, [.. path, complex]);
         }
@@ -672,7 +672,7 @@ internal sealed class ModelFinalizer
         property.ComplexPath = path.ToArray();
         var clrType = Unwrap(property.ClrType);
 
-        var inferredNullable = property.ClrType.IsValueType ? Nullable.GetUnderlyingType(property.ClrType) is not null : IsReferenceNullable(property.Member);
+        var inferredNullable = property.ClrType.IsValueType ? Nullable.GetUnderlyingType(property.ClrType) is not null : IsReferenceNullable(type, property.Member);
         property.IsNullable = property.ConfiguredIsNullable ?? inferredNullable;
         if (property.IsPrimaryKey)
         {
@@ -774,8 +774,17 @@ internal sealed class ModelFinalizer
         property.Accessor = type.CreateAccessor(property.Member);
     }
 
-    private bool IsReferenceNullable(MemberEntry member)
+    private bool IsReferenceNullable(TypeBase type, MemberEntry member)
     {
+        // Generated code knows the compiler's annotation; NullabilityInfoContext is disabled by default in trimmed apps.
+        switch (type.Generated?.FindAccessor(member.Name)?.Nullability)
+        {
+            case Internal.GeneratedNullability.NotNull:
+                return false;
+            case Internal.GeneratedNullability.Nullable:
+                return true;
+        }
+
         if (member.Property is null)
         {
             return true;
@@ -849,28 +858,15 @@ internal sealed class ModelFinalizer
             BindConstructors(complex.ComplexTypeInternal);
         }
 
-        if (type.Generated?.Constructor is { } generated)
-        {
-            var bindings = new List<ParameterBinding>();
-            foreach (var name in generated.ParameterMemberNames)
-            {
-                var binding = BindParameter(type, name, null);
-                if (binding is null)
-                {
-                    _errors.Add($"The generated constructor of '{type.DisplayName}' binds '{name}', which is not a mapped property.");
-                    return;
-                }
-
-                bindings.Add(binding);
-            }
-
-            type.ConstructorBinding = new ConstructorBinding(null, bindings, generated.Factory);
-            return;
-        }
-
         var unsettable = type.PropertyList.Where(p => !p.Accessor.CanSet).Select(p => p.Name)
             .Concat(type.ComplexPropertyList.Where(c => !c.Accessor.CanSet).Select(c => c.Name))
             .ToHashSet(StringComparer.Ordinal);
+
+        if (type.Generated?.Constructors is { } generated)
+        {
+            BindGeneratedConstructor(type, generated, unsettable);
+            return;
+        }
 
         (ConstructorInfo Constructor, List<ParameterBinding> Bindings)? best = null;
         foreach (var constructor in type.ClrType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
@@ -912,6 +908,64 @@ internal sealed class ModelFinalizer
             return;
         }
 
+        ReportNoConstructor(type, unsettable);
+    }
+
+    /// <summary>Chooses among generated constructors with the same rules as for reflected ones (MAP-5), without reflection.</summary>
+    private void BindGeneratedConstructor(TypeBase type, IReadOnlyList<Internal.GeneratedConstructor> candidates, HashSet<string> unsettable)
+    {
+        (Internal.GeneratedConstructor Constructor, List<ParameterBinding> Bindings)? best = null;
+        Internal.GeneratedConstructor? structDefault = null;
+        foreach (var constructor in candidates)
+        {
+            if (constructor.IsImplicitStructDefault)
+            {
+                structDefault = constructor;
+                continue;
+            }
+
+            var bindings = new List<ParameterBinding>();
+            for (var i = 0; i < constructor.ParameterNames.Count; i++)
+            {
+                if (BindParameter(type, constructor.ParameterNames[i], constructor.ParameterTypes[i]) is not { } binding)
+                {
+                    bindings = null;
+                    break;
+                }
+
+                bindings.Add(binding);
+            }
+
+            if (bindings is null || !unsettable.All(name => bindings.Any(b => b.MemberName == name)))
+            {
+                continue;
+            }
+
+            if (best is null
+                || bindings.Count < best.Value.Bindings.Count
+                || (bindings.Count == best.Value.Bindings.Count && constructor.IsPublic && !best.Value.Constructor.IsPublic))
+            {
+                best = (constructor, bindings);
+            }
+        }
+
+        if (best is { } chosen)
+        {
+            type.ConstructorBinding = new ConstructorBinding(null, chosen.Bindings, chosen.Constructor.Factory);
+            return;
+        }
+
+        if (structDefault is not null && unsettable.Count == 0)
+        {
+            type.ConstructorBinding = new ConstructorBinding(null, [], structDefault.Factory);
+            return;
+        }
+
+        ReportNoConstructor(type, unsettable);
+    }
+
+    private void ReportNoConstructor(TypeBase type, HashSet<string> unsettable)
+    {
         _errors.Add(
             $"No usable constructor was found for '{type.DisplayName}'. Add a parameterless constructor, or a constructor whose parameter names match mapped properties"
             + (unsettable.Count > 0 ? $"; these properties have no setter or backing field and must be bound to constructor parameters: {string.Join(", ", unsettable)}." : "."));
