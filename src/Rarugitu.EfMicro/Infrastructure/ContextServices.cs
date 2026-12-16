@@ -95,7 +95,7 @@ internal sealed class ContextServices
 
         foreach (var property in SetProperties(contextType))
         {
-            model.GetOrAddEntityType(TypeDiscovery.AssumeMapped(property.PropertyType.GetGenericArguments()[0]), property.Name);
+            model.GetOrAddEntityType(TypeDiscovery.ResolveMapped(property.PropertyType.GetGenericArguments()[0]), property.Name);
         }
     }
 

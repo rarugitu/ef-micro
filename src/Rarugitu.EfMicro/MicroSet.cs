@@ -22,6 +22,8 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
 {
     private readonly MicroContext _context;
 
+    // Keeps decimal operators reflectable so compiler-built expression trees work under NativeAOT (see ExpressionTreeSupport).
+    [DynamicDependency(nameof(Internal.ExpressionTreeSupport.PreserveDecimalOperators), typeof(Internal.ExpressionTreeSupport))]
     internal MicroSet(MicroContext context) => _context = context;
 
     /// <inheritdoc />
