@@ -304,14 +304,23 @@ public abstract class QuerySliceTests(IDatabaseFixture fixture)
     }
 
     [Fact]
+    [Trait("Requirement", "FLT-1")]
     [Trait("Requirement", "FLT-2")]
-    public async Task Entities_with_query_filters_require_IgnoreQueryFilters_until_filters_are_applied()
+    [Trait("Requirement", "FLT-3")]
+    public async Task Query_filters_apply_per_context_and_can_be_ignored()
     {
         await using var db = fixture.CreateContext();
+        await using var other = fixture.CreateContext(TestData.OtherTenant);
 
-        var error = await Assert.ThrowsAsync<NotImplementedException>(() => db.Orders.ToListAsync(Ct));
+        var visible = await db.Orders.Where(o => o.Id <= 5).OrderBy(o => o.Id).Select(o => o.Id).ToListAsync(Ct);
+        var otherVisible = await other.Orders.Where(o => o.Id <= 5).Select(o => o.Id).ToListAsync(Ct);
+        var withDeleted = await db.Orders.IgnoreQueryFilters(["SoftDelete"]).Where(o => o.Id <= 5).CountAsync(Ct);
+        var all = await db.Orders.IgnoreQueryFilters().Where(o => o.Id <= 5).CountAsync(Ct);
 
-        Assert.Contains("(FLT-2)", error.Message);
+        Assert.Equal([1, 2, 4], visible);
+        Assert.Equal([5], otherVisible);
+        Assert.Equal(4, withDeleted);
+        Assert.Equal(5, all);
     }
 }
 

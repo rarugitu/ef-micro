@@ -347,13 +347,13 @@ public class SqlServerWriteSqlTests
         Assert.Equal(
             """
             UPDATE [Notes] SET [TenantId] = @p0, [IsArchived] = @p1, [IsDeleted] = @p2, [Text] = @p3
-            WHERE [Id] = @p4 AND [TenantId] = @__TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            WHERE [Id] = @p4 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
             """,
             WriteSql.Update<TenantNote>(_db));
         Assert.Equal(
             """
             DELETE FROM [Notes]
-            WHERE [Id] = @p0 AND [TenantId] = @__TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            WHERE [Id] = @p0 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
             """,
             WriteSql.Delete<TenantNote>(_db));
     }
@@ -499,13 +499,13 @@ public class PostgreSqlWriteSqlTests
         Assert.Equal(
             """
             UPDATE "Notes" SET "TenantId" = @p0, "IsArchived" = @p1, "IsDeleted" = @p2, "Text" = @p3
-            WHERE "Id" = @p4 AND "TenantId" = @__TenantId_0 AND NOT ("IsArchived");
+            WHERE "Id" = @p4 AND "TenantId" = @__ef_filter_TenantId_0 AND NOT ("IsArchived");
             """,
             WriteSql.Update<TenantNote>(_db));
         Assert.Equal(
             """
             DELETE FROM "Notes"
-            WHERE "Id" = @p0 AND "TenantId" = @__TenantId_0 AND NOT ("IsArchived");
+            WHERE "Id" = @p0 AND "TenantId" = @__ef_filter_TenantId_0 AND NOT ("IsArchived");
             """,
             WriteSql.Delete<TenantNote>(_db));
     }

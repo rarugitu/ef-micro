@@ -220,6 +220,15 @@ public sealed class CaseExpression(SqlExpression? operand, IReadOnlyList<CaseWhe
 public sealed class InExpression : SqlExpression
 {
     public InExpression(SqlExpression item, IReadOnlyList<SqlExpression>? values, SqlParameterExpression? valuesParameter, SelectExpression? subquery, TypeMapping? typeMapping)
+        : this(item, values, valuesParameter, subquery, typeMapping, isNegated: false)
+    {
+    }
+
+    /// <summary>
+    /// Creates an <c>IN</c> or, when <paramref name="isNegated"/>, a <c>NOT IN</c>. A negated collection parameter is
+    /// rendered with C# semantics per execution (nulls in the list and a nullable item are handled, QRY-7).
+    /// </summary>
+    public InExpression(SqlExpression item, IReadOnlyList<SqlExpression>? values, SqlParameterExpression? valuesParameter, SelectExpression? subquery, TypeMapping? typeMapping, bool isNegated)
         : base(typeof(bool), typeMapping)
     {
         if ((values is null ? 0 : 1) + (valuesParameter is null ? 0 : 1) + (subquery is null ? 0 : 1) != 1)
@@ -231,9 +240,16 @@ public sealed class InExpression : SqlExpression
         Values = values;
         ValuesParameter = valuesParameter;
         Subquery = subquery;
+        IsNegated = isNegated;
     }
 
     public SqlExpression Item { get; }
+
+    /// <summary>Whether this is <c>NOT IN</c>.</summary>
+    public bool IsNegated { get; }
+
+    /// <summary>Returns the negation of this expression.</summary>
+    public InExpression Negate() => new(Item, Values, ValuesParameter, Subquery, TypeMapping, !IsNegated);
 
     public IReadOnlyList<SqlExpression>? Values { get; }
 
@@ -251,7 +267,7 @@ public sealed class InExpression : SqlExpression
         var subquery = (SelectExpression?)visitor.Visit(Subquery);
         return ReferenceEquals(item, Item) && ReferenceEquals(values, Values) && ReferenceEquals(parameter, ValuesParameter) && ReferenceEquals(subquery, Subquery)
             ? this
-            : new InExpression(item, values, parameter, subquery, TypeMapping);
+            : new InExpression(item, values, parameter, subquery, TypeMapping, IsNegated);
     }
 }
 
@@ -307,6 +323,28 @@ public sealed class ScalarSubqueryExpression(SelectExpression subquery, Type typ
         var subquery = (SelectExpression)visitor.Visit(Subquery);
         return ReferenceEquals(subquery, Subquery) ? this : new ScalarSubqueryExpression(subquery, Type, TypeMapping);
     }
+}
+
+/// <summary>
+/// Provider SQL written as a template with <c>{0}</c>, <c>{1}</c>… placeholders for its arguments, e.g.
+/// <c>{0} AT TIME ZONE 'UTC'</c>. Templates are fixed strings authored by providers, never built from values.
+/// </summary>
+[Experimental("EFMICRO001")]
+public sealed class SqlTemplateExpression(string template, IReadOnlyList<SqlExpression> arguments, Type type, TypeMapping? typeMapping, bool isNullable = true)
+    : SqlExpression(type, typeMapping)
+{
+    public string Template { get; } = template;
+
+    public IReadOnlyList<SqlExpression> Arguments { get; } = arguments;
+
+    public bool IsNullable { get; } = isNullable;
+
+    public SqlTemplateExpression Update(IReadOnlyList<SqlExpression> arguments)
+        => ReferenceEquals(arguments, Arguments) ? this : new(Template, arguments, Type, TypeMapping, IsNullable);
+
+    protected internal override SqlExpression Accept(SqlExpressionVisitor visitor) => visitor.VisitTemplate(this);
+
+    protected internal override SqlExpression VisitChildren(SqlExpressionVisitor visitor) => Update(visitor.VisitList(Arguments));
 }
 
 /// <summary>An item of a SELECT list.</summary>

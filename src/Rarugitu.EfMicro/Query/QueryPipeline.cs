@@ -15,7 +15,8 @@ namespace Rarugitu.EfMicro.Query;
 internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
 {
     private readonly QueryPlanCache _cache = new();
-    private readonly ConcurrentDictionary<Metadata.IEntityType, EntityMaterializer> _materializers = new();
+    private readonly ConcurrentDictionary<Expression, WritePlan> _writeCache = new(ExpressionEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
 
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
     public int CompiledPlanCount => _cache.CompiledCount;
@@ -47,59 +48,135 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
     public string ToQueryString(MicroContext context, Expression query)
     {
         var (plan, queryContext) = Prepare(context, query);
-        var generator = services.Provider.CreateQuerySqlGenerator();
         var builder = new StringBuilder();
-        // Declare parameters in extraction order (the order they appear in the LINQ query), like EF Core.
-        var order = queryContext.ParameterValues.Keys.Select((name, index) => (name, index)).ToDictionary(x => x.name, x => x.index);
-        foreach (var parameter in plan.Sql.Parameters.OrderBy(p => order.GetValueOrDefault(p.Name, int.MaxValue)))
+        for (var i = 0; i < plan.Statements.Length; i++)
         {
-            builder.Append(generator.GenerateParameterDeclaration(parameter, queryContext.ParameterValues.GetValueOrDefault(parameter.Name))).Append('\n');
+            if (i > 0)
+            {
+                builder.Append("\n\n");
+            }
+
+            AppendStatement(builder, plan.Statements[i].GetSql(queryContext.ParameterValues), queryContext);
         }
 
-        if (builder.Length > 0)
+        return builder.ToString();
+    }
+
+    private void AppendStatement(StringBuilder builder, GeneratedSql sql, QueryContext queryContext)
+    {
+        var generator = services.Provider.CreateQuerySqlGenerator();
+        var start = builder.Length;
+
+        // Declare parameters in extraction order (the order they appear in the LINQ query), like EF Core.
+        var order = queryContext.ParameterValues.Keys.Select((name, index) => (name, index)).ToDictionary(x => x.name, x => x.index);
+        foreach (var parameter in sql.Parameters.OrderBy(p => order.GetValueOrDefault(sql.CollectionParameters?.GetValueOrDefault(p.Name)?.CollectionName ?? p.Name, int.MaxValue)))
+        {
+            var value = queryContext.ParameterValues.GetValueOrDefault(parameter.Name);
+            var declared = parameter;
+            if (sql.CollectionParameters?.GetValueOrDefault(parameter.Name) is { } source)
+            {
+                var items = (queryContext.ParameterValues.GetValueOrDefault(source.CollectionName) as System.Collections.IEnumerable)?.Cast<object?>().Where(v => v is not null).ToList() ?? [];
+                value = source.Kind switch
+                {
+                    CollectionParameterKind.Element => items.Count > 0 ? items[Math.Min(source.Index, items.Count - 1)] : null,
+                    CollectionParameterKind.Json => StatementPlan.ToJson(items, source.ElementMapping),
+                    _ => items,
+                };
+                declared = source.Kind == CollectionParameterKind.Element ? parameter.WithTypeMapping(source.ElementMapping) : parameter;
+            }
+
+            builder.Append(generator.GenerateParameterDeclaration(declared, value)).Append('\n');
+        }
+
+        if (builder.Length > start)
         {
             builder.Append('\n');
         }
 
-        return builder.Append(plan.Sql.CommandText).ToString();
+        builder.Append(sql.CommandText);
     }
 
     public Task<int> ExecuteDeleteAsync(MicroContext context, Expression query, CancellationToken cancellationToken)
-        => throw TranslationErrors.NotImplemented("ExecuteDeleteAsync", "WRT-5");
+        => ExecuteWriteAsync(context, new ExecuteDeleteExpression(query), cancellationToken);
 
     public Task<int> ExecuteUpdateAsync(MicroContext context, Expression query, IReadOnlyList<UpdateSetter> setters, CancellationToken cancellationToken)
-        => throw TranslationErrors.NotImplemented("ExecuteUpdateAsync", "WRT-5");
+        => ExecuteWriteAsync(context, new ExecuteUpdateExpression(query, setters), cancellationToken);
 
-    internal EntityMaterializer GetMaterializer(Metadata.IEntityType entityType)
-        => _materializers.GetOrAdd(entityType, static e => new EntityMaterializer(e));
+    /// <summary>Renders the SQL of an ExecuteDelete (<paramref name="setters"/> null) or ExecuteUpdate, with parameter declarations.</summary>
+    internal string ToWriteQueryString(MicroContext context, Expression query, IReadOnlyList<UpdateSetter>? setters)
+    {
+        Expression command = setters is null ? new ExecuteDeleteExpression(query) : new ExecuteUpdateExpression(query, setters);
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var parameterized = ParameterExtractor.Extract(command, context, values);
+        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
+        var queryContext = new QueryContext(context, values);
+        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        var builder = new StringBuilder();
+        AppendStatement(builder, plan.GetSql(queryContext.ParameterValues), queryContext);
+        return builder.ToString();
+    }
+
+    private async Task<int> ExecuteWriteAsync(MicroContext context, Expression command, CancellationToken cancellationToken)
+    {
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var parameterized = ParameterExtractor.Extract(command, context, values);
+        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
+        var queryContext = new QueryContext(context, values);
+        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
+    }
+
+    private WritePlan CompileWrite(Expression command)
+    {
+        var compilationContext = new QueryCompilationContext(services);
+        var preprocessed = new QueryPreprocessor(compilationContext).Process(command);
+        var translator = new QueryTranslator(compilationContext);
+        var sqlCommand = translator.TranslateWrite(preprocessed);
+        sqlCommand = (SqlCommandExpression)new TypeMappingFinalizer(services.Provider.SqlExpressionFactory).Visit(sqlCommand)!;
+        sqlCommand = WritePlan.PostProcess(sqlCommand, services.Provider);
+        return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray());
+    }
+
+    /// <summary>
+    /// FLT-5: translates the entity type's filters that apply to writes into a predicate over a single table with the
+    /// given alias (an empty alias renders unqualified columns). Captured context members become parameters whose values
+    /// <see cref="Update.WriteFilter.AddParameterValues"/> computes from the executing context. Returns <see langword="null"/> when
+    /// no write filter is active. Cached per entity type and alias.
+    /// </summary>
+    public Update.WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias)
+        => _writeFilters.GetOrAdd((entityType, tableAlias), key => QueryWriteFilter.Create(services, key.EntityType, key.Alias));
+
+    internal static void ComputeRuntimeParameters(RuntimeParameter[] parameters, QueryContext queryContext)
+    {
+        if (parameters.Length == 0)
+        {
+            return;
+        }
+
+        var values = (Dictionary<string, object?>)queryContext.ParameterValues;
+        foreach (var parameter in parameters)
+        {
+            values[parameter.Name] = parameter.Compute(queryContext.Context, values);
+        }
+    }
 
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(query, context, values);
         var plan = _cache.GetOrAdd(parameterized, Compile);
-        return (plan, new QueryContext(context, values));
+        var queryContext = new QueryContext(context, values);
+        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        return (plan, queryContext);
     }
 
     private QueryPlan Compile(Expression query)
     {
         var compilationContext = new QueryCompilationContext(services);
         var preprocessed = new QueryPreprocessor(compilationContext).Process(query);
-        var shaped = new QueryableMethodTranslator(compilationContext).Translate(preprocessed);
-
-        var provider = services.Provider;
-        var select = (SelectExpression)provider.PostProcess(shaped.Select);
-        var generator = provider.CreateQuerySqlGenerator();
-        var sql = generator.Generate(select);
-
-        QueryShaper shaper = shaped.Projection switch
-        {
-            EntityProjection entity => new EntityShaper(GetMaterializer(entity.EntityType), 0),
-            ScalarProjection => new ScalarShaper(select.Projections[0].Expression.TypeMapping!, 0),
-            _ => throw new InvalidOperationException("EF Micro: unknown projection kind."),
-        };
-
-        return new QueryPlan(select, sql, generator.ParameterPrefix, shaper, shaped.Cardinality, shaped.ElementType);
+        var translator = new QueryTranslator(compilationContext);
+        var shaped = translator.Translate(preprocessed);
+        return new PlanCompiler(translator).Compile(shaped);
     }
 }
 

@@ -1,9 +1,7 @@
-using System.Linq.Expressions;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Query;
 using Rarugitu.EfMicro.Query.Sql;
-using Rarugitu.EfMicro.Query.Translation;
 
 namespace Rarugitu.EfMicro.Update;
 
@@ -37,96 +35,13 @@ internal abstract class WriteFilter(SqlExpression predicate)
 }
 
 /// <summary>
-/// The current <see cref="IWriteFilterTranslator"/>: reuses the query pipeline's parameter extraction (which rebinds the
-/// model-building context to the executing one, FLT-3) and its scalar translator. Supports filters over the entity's own
-/// columns (including complex type members), context members and captured values; filters that use navigations are
-/// rejected with <see cref="NotSupportedException"/>.
+/// The current <see cref="IWriteFilterTranslator"/>: delegates to the query pipeline
+/// (<see cref="IQueryPipeline.TranslateWriteFilters"/>), which translates the filters with the query translator and
+/// caches the result per entity type and alias. Filters that use navigations are rejected with
+/// <see cref="NotSupportedException"/>.
 /// </summary>
 internal sealed class WriteFilterTranslator(ContextServices services) : IWriteFilterTranslator
 {
     public WriteFilter? Translate(IEntityType entityType, string tableAlias, MicroContext context)
-    {
-        var filters = entityType.QueryFilters.Where(f => f.ApplyToWrites).ToArray();
-        if (filters.Length == 0)
-        {
-            return null;
-        }
-
-        foreach (var filter in filters)
-        {
-            NavigationFinder.ThrowIfUsesNavigations(filter);
-        }
-
-        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-        var lambdas = Extract(filters, context, values);
-        var compilation = new QueryCompilationContext(services);
-        var translator = new SqlTranslator(compilation);
-        var source = new EntityProjection(entityType, tableAlias);
-        SqlExpression? predicate = null;
-        for (var i = 0; i < lambdas.Length; i++)
-        {
-            SqlExpression translated;
-            try
-            {
-                translated = translator.TranslatePredicate(lambdas[i], source);
-            }
-            catch (Exception e) when (e is InvalidOperationException or NotImplementedException)
-            {
-                throw new NotSupportedException(
-                    $"EF Micro: the query filter {FilterName(filters[i])} on '{entityType.DisplayName}' is applied to writes (applyToWrites: true) but cannot be translated for UpdateAsync/DeleteAsync: {e.Message}",
-                    e);
-            }
-
-            predicate = compilation.SqlFactory.AndAlsoOptional(predicate, translated);
-        }
-
-        return new ExtractedWriteFilter(predicate!, filters);
-    }
-
-    private static LambdaExpression[] Extract(IQueryFilter[] filters, MicroContext context, Dictionary<string, object?> values)
-    {
-        var result = new LambdaExpression[filters.Length];
-        for (var i = 0; i < filters.Length; i++)
-        {
-            result[i] = (LambdaExpression)ParameterExtractor.Extract(filters[i].Filter, context, values);
-        }
-
-        return result;
-    }
-
-    private static string FilterName(IQueryFilter filter) => filter.Name is null ? "(unnamed)" : $"'{filter.Name}'";
-
-    private sealed class ExtractedWriteFilter(SqlExpression predicate, IQueryFilter[] filters) : WriteFilter(predicate)
-    {
-        public override void AddParameterValues(MicroContext context, IDictionary<string, object?> values)
-        {
-            // Extraction names parameters by position, so re-extracting yields the names used in the cached predicate.
-            var extracted = new Dictionary<string, object?>(StringComparer.Ordinal);
-            Extract(filters, context, extracted);
-            foreach (var (name, value) in extracted)
-            {
-                values[name] = value;
-            }
-        }
-    }
-
-    /// <summary>Rejects filters that reach other entities through navigations (a join is not possible in UPDATE/DELETE by key).</summary>
-    private sealed class NavigationFinder(IQueryFilter filter) : ExpressionVisitor
-    {
-        public static void ThrowIfUsesNavigations(IQueryFilter filter) => new NavigationFinder(filter).Visit(filter.Filter.Body);
-
-        protected override Expression VisitMember(MemberExpression node)
-        {
-            if (node.Expression is ParameterExpression parameter
-                && parameter == filter.Filter.Parameters[0]
-                && filter.EntityType.FindNavigation(node.Member.Name) is { } navigation)
-            {
-                throw new NotSupportedException(
-                    $"EF Micro: the query filter {FilterName(filter)} on '{filter.EntityType.DisplayName}' is applied to writes (applyToWrites: true) but uses the navigation '{navigation.Name}'. "
-                    + "Write-applied filters can use only the entity's own columns, context members and captured values. Filter on the foreign key property instead, or remove applyToWrites.");
-            }
-
-            return base.VisitMember(node);
-        }
-    }
+        => services.QueryPipeline.TranslateWriteFilters(entityType, tableAlias);
 }

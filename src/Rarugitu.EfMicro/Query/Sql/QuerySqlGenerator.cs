@@ -11,8 +11,32 @@ public sealed class GeneratedSql(string commandText, IReadOnlyList<SqlParameterE
 
     public IReadOnlyList<SqlParameterExpression> Parameters { get; } = parameters;
 
+    /// <summary>
+    /// For parameters rendered from a collection parameter (QRY-9): where each one's value comes from. Parameters not in
+    /// this map take the value extracted under their own name.
+    /// </summary>
+    public IReadOnlyDictionary<string, CollectionParameterSource>? CollectionParameters { get; init; }
+
     public override string ToString() => CommandText;
 }
+
+/// <summary>How a collection parameter (a local collection in <c>Contains</c>, QRY-9) is sent.</summary>
+[Experimental("EFMICRO001")]
+public enum CollectionParameterKind
+{
+    /// <summary>One scalar parameter per element (SQL Server <c>IN (@p_0, @p_1, …)</c>, padded).</summary>
+    Element,
+
+    /// <summary>The whole collection as a JSON array string (SQL Server <c>OPENJSON</c>, for very large lists).</summary>
+    Json,
+
+    /// <summary>The whole collection as a provider array (PostgreSQL <c>= ANY(@p)</c>).</summary>
+    Array,
+}
+
+/// <summary>The source of a parameter rendered from a collection parameter.</summary>
+[Experimental("EFMICRO001")]
+public sealed record CollectionParameterSource(string CollectionName, CollectionParameterKind Kind, int Index, Storage.TypeMapping ElementMapping, bool SkipNulls);
 
 /// <summary>
 /// Renders a <see cref="SelectExpression"/> (or an ExecuteUpdate/ExecuteDelete command) to SQL text. The base class
@@ -25,6 +49,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     private readonly StringBuilder _sql = new();
     private readonly List<SqlParameterExpression> _parameters = [];
     private readonly HashSet<string> _parameterNames = new(StringComparer.Ordinal);
+    private Dictionary<string, CollectionParameterSource>? _collectionParameters;
     private int _indent;
     private int _selectDepth;
 
@@ -33,17 +58,127 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     protected StringBuilder Sql => _sql;
 
+    /// <summary>The parameter values of the execution being rendered, when the SQL depends on them (collection parameters).</summary>
+    protected IReadOnlyDictionary<string, object?>? ParameterValues { get; private set; }
+
+    /// <summary>
+    /// Whether <see cref="GenerateInParameter"/> needs the parameter values, so the SQL text depends on each execution's
+    /// collections (it is cached by <see cref="GetCollectionShapeKey"/>). The default expands collections to one
+    /// parameter per element.
+    /// </summary>
+    public virtual bool RequiresCollectionValues => true;
+
+    /// <summary>The maximum number of parameters a statement may use before collections switch to another strategy.</summary>
+    protected virtual int MaxParameterCount => int.MaxValue;
+
     /// <summary>Renders <paramref name="node"/>.</summary>
-    public virtual GeneratedSql Generate(SqlExpression node)
+    public virtual GeneratedSql Generate(SqlExpression node) => Generate(node, null);
+
+    /// <summary>Renders <paramref name="node"/> for an execution with the given parameter values (QRY-9).</summary>
+    public virtual GeneratedSql Generate(SqlExpression node, IReadOnlyDictionary<string, object?>? parameterValues)
     {
         _sql.Clear();
         _parameters.Clear();
         _parameterNames.Clear();
+        _collectionParameters = null;
         _indent = 0;
         _selectDepth = 0;
-        Visit(node);
-        return new GeneratedSql(_sql.ToString(), _parameters.ToArray());
+        ParameterValues = parameterValues;
+        try
+        {
+            Visit(node);
+        }
+        finally
+        {
+            ParameterValues = null;
+        }
+
+        return new GeneratedSql(_sql.ToString(), _parameters.ToArray()) { CollectionParameters = _collectionParameters };
     }
+
+    /// <summary>
+    /// A key identifying the SQL text rendered for these collection values (the padded size and whether there are nulls),
+    /// so the text can be cached; <see langword="null"/> when the text does not depend on the values.
+    /// </summary>
+    public virtual string? GetCollectionShapeKey(IReadOnlyList<SqlParameterExpression> collectionParameters, IReadOnlyDictionary<string, object?> parameterValues, int otherParameterCount)
+    {
+        if (!RequiresCollectionValues)
+        {
+            return null;
+        }
+
+        var key = new StringBuilder();
+        var used = otherParameterCount;
+        foreach (var parameter in collectionParameters)
+        {
+            var (count, hasNull) = CountValues(parameterValues.GetValueOrDefault(parameter.Name));
+            var padded = PaddedCount(count);
+            var json = used + padded > MaxParameterCount;
+            used += json ? 1 : padded;
+            key.Append(json ? "J" : padded.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(hasNull ? "n" : string.Empty).Append(';');
+        }
+
+        return key.ToString();
+    }
+
+    /// <summary>Creates the ADO.NET parameter for a whole-collection parameter (<see cref="CollectionParameterKind.Array"/>).</summary>
+    public virtual System.Data.Common.DbParameter CreateCollectionParameter(System.Data.Common.DbCommand command, string name, CollectionParameterSource source, object? value)
+        => throw new NotSupportedException($"EF Micro: the provider does not support collection parameters of kind '{source.Kind}'.");
+
+    /// <summary>Counts the non-null values of a collection parameter value and whether it contains null.</summary>
+    protected static (int Count, bool HasNull) CountValues(object? value)
+    {
+        if (value is not System.Collections.IEnumerable enumerable)
+        {
+            return (0, false);
+        }
+
+        var count = 0;
+        var hasNull = false;
+        foreach (var item in enumerable)
+        {
+            if (item is null)
+            {
+                hasNull = true;
+            }
+            else
+            {
+                count++;
+            }
+        }
+
+        return (count, hasNull);
+    }
+
+    /// <summary>Collection sizes are padded to the next power of two so few distinct SQL texts exist (QRY-9, QRY-10).</summary>
+    protected static int PaddedCount(int count)
+    {
+        if (count <= 1)
+        {
+            return count;
+        }
+
+        var padded = 1;
+        while (padded < count)
+        {
+            padded <<= 1;
+        }
+
+        return padded;
+    }
+
+    /// <summary>Records that <paramref name="parameter"/> takes its value from a collection parameter.</summary>
+    protected void AddCollectionParameter(SqlParameterExpression parameter, CollectionParameterSource source)
+    {
+        (_collectionParameters ??= new Dictionary<string, CollectionParameterSource>(StringComparer.Ordinal))[parameter.Name] = source;
+        if (_parameterNames.Add(parameter.Name))
+        {
+            _parameters.Add(parameter);
+        }
+    }
+
+    /// <summary>The number of parameters referenced so far.</summary>
+    protected int ParameterCount => _parameters.Count;
 
     /// <summary>Quotes an identifier. The default uses ANSI double quotes.</summary>
     public virtual string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
@@ -63,6 +198,11 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         {
             null => "NULL",
             byte[] bytes => "0x" + Convert.ToHexString(bytes),
+            DateTime dateTime => dateTime.ToString(dateTime.Kind == DateTimeKind.Utc ? "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'" : "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", System.Globalization.CultureInfo.InvariantCulture),
+            DateTimeOffset dateTimeOffset => dateTimeOffset.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", System.Globalization.CultureInfo.InvariantCulture),
+            DateOnly date => date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+            TimeOnly time => time.ToString("HH:mm:ss.FFFFFFF", System.Globalization.CultureInfo.InvariantCulture),
+            bool b => b ? "True" : "False",
             IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
             _ => providerValue.ToString() ?? string.Empty,
         };
@@ -312,6 +452,9 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             case JoinType.Cross:
                 Append("CROSS JOIN ");
                 break;
+            case JoinType.Right:
+                Append("RIGHT JOIN ");
+                break;
             default:
                 GenerateApply(node);
                 return node;
@@ -455,9 +598,79 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } => 30,
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull } => 40,
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.Negate or SqlUnaryOperator.BitwiseNot } => 80,
-            LikeExpression or InExpression => 40,
+            LikeExpression => 40,
+            InExpression { ValuesParameter: not null } => 5,
+            InExpression => 40,
+            SqlTemplateExpression template => IsAtomicTemplate(template.Template) ? 100 : 5,
             _ => 100,
         };
+
+    /// <summary>
+    /// Whether a template renders as one operand that never needs parentheses: a function call (optionally followed by a
+    /// PostgreSQL <c>::type</c> cast), or text wrapped in one pair of parentheses.
+    /// </summary>
+    private static bool IsAtomicTemplate(string template)
+    {
+        var text = template.AsSpan().Trim();
+        var start = 0;
+        while (start < text.Length && (char.IsAsciiLetterOrDigit(text[start]) || text[start] == '_'))
+        {
+            start++;
+        }
+
+        if (start >= text.Length || text[start] != '(' || (start > 0 && char.IsAsciiDigit(text[0])))
+        {
+            return false;
+        }
+
+        // Find the parenthesis closing the one at 'start'; quoted text is skipped.
+        var depth = 0;
+        var quoted = false;
+        var end = -1;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\'')
+            {
+                quoted = !quoted;
+            }
+            else if (!quoted && c == '(')
+            {
+                depth++;
+            }
+            else if (!quoted && c == ')' && --depth == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+
+        if (end < 0)
+        {
+            return false;
+        }
+
+        var rest = text[(end + 1)..];
+        if (rest.IsEmpty)
+        {
+            return true;
+        }
+
+        if (!rest.StartsWith("::", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var c in rest[2..])
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     protected virtual string GetOperator(SqlBinaryExpression node)
         => node.OperatorType switch
@@ -519,7 +732,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     private void GenerateUnaryOperand(SqlUnaryExpression node)
     {
-        if (GetPrecedence(node.Operand) < GetPrecedence(node) || node.Operand is SqlUnaryExpression)
+        if (GetPrecedence(node.Operand) < GetPrecedence(node) || node.Operand is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
         {
             Append("(");
             Visit(node.Operand);
@@ -593,14 +806,20 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     protected internal override SqlExpression VisitIn(InExpression node)
     {
-        Visit(node.Item);
         if (node.ValuesParameter is not null)
         {
             GenerateInParameter(node);
             return node;
         }
 
-        Append(" IN (");
+        if (node.Values is { Count: 0 })
+        {
+            Append(node.IsNegated ? "1 = 1" : "0 = 1");
+            return node;
+        }
+
+        Visit(node.Item);
+        Append(node.IsNegated ? " NOT IN (" : " IN (");
         if (node.Values is not null)
         {
             AppendList(node.Values, v => Visit(v));
@@ -618,9 +837,88 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         return node;
     }
 
-    /// <summary>Renders <c>IN</c> over a collection parameter (QRY-9). Providers implement it.</summary>
+    /// <summary>
+    /// Renders <c>IN</c> over a collection parameter (QRY-9) for the current execution's values: one parameter per
+    /// non-null element, padded to a power of two by repeating the last element, with C# null semantics (QRY-7).
+    /// Providers can switch strategy for large lists (<see cref="GenerateLargeCollectionIn"/>) or render the
+    /// collection as a single parameter.
+    /// </summary>
     protected virtual void GenerateInParameter(InExpression node)
-        => throw new NotImplementedException("EF Micro: Contains over a local collection not implemented yet (QRY-9).");
+    {
+        var parameter = node.ValuesParameter!;
+        if (ParameterValues is null)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the SQL for the collection parameter '{parameter.Name}' depends on its values; render it with the parameter values.");
+        }
+
+        var value = ParameterValues.GetValueOrDefault(parameter.Name);
+        var (count, hasNull) = CountValues(value);
+        var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the collection parameter '{parameter.Name}' has no type mapping.");
+        var itemNullable = SqlNullability.IsNullable(node.Item);
+        var matchNull = hasNull && itemNullable;
+
+        if (count == 0)
+        {
+            if (matchNull)
+            {
+                Visit(node.Item);
+                Append(node.IsNegated ? " IS NOT NULL" : " IS NULL");
+            }
+            else
+            {
+                Append(node.IsNegated ? "1 = 1" : "0 = 1");
+            }
+
+            return;
+        }
+
+        // C#: list.Contains(x) is true for a null x when the list holds null; NOT IN must also be true for a null x otherwise.
+        var extra = node.IsNegated ? itemNullable : matchNull;
+        if (extra)
+        {
+            Append("(");
+        }
+
+        Visit(node.Item);
+        Append(node.IsNegated ? " NOT IN " : " IN ");
+        var padded = PaddedCount(count);
+        if (ParameterCount + padded > MaxParameterCount)
+        {
+            GenerateLargeCollectionIn(parameter, mapping);
+        }
+        else
+        {
+            Append("(");
+            for (var i = 0; i < padded; i++)
+            {
+                if (i > 0)
+                {
+                    Append(", ");
+                }
+
+                var element = new SqlParameterExpression(parameter.Name + "_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), mapping.ClrType, mapping, isNullable: false);
+                AddCollectionParameter(element, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Element, Math.Min(i, count - 1), mapping, SkipNulls: true));
+                Append(ParameterPrefix);
+                Append(element.Name);
+            }
+
+            Append(")");
+        }
+
+        if (extra)
+        {
+            var notNull = node.IsNegated && hasNull;
+            Append(notNull ? " AND " : " OR ");
+            Visit(node.Item);
+            Append(notNull ? " IS NOT NULL)" : " IS NULL)");
+        }
+    }
+
+    /// <summary>Renders the parenthesized value list of an <c>IN</c> whose collection is too large for one parameter per element.</summary>
+    protected virtual void GenerateLargeCollectionIn(SqlParameterExpression parameter, Storage.TypeMapping elementMapping)
+        => throw new InvalidOperationException(
+            $"EF Micro: the collection parameter '{parameter.Name}' has more elements than the provider allows parameters in one command.");
 
     protected internal override SqlExpression VisitExists(ExistsExpression node)
     {
@@ -660,13 +958,120 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         return node;
     }
 
+    protected internal override SqlExpression VisitTemplate(SqlTemplateExpression node)
+    {
+        var template = node.Template;
+        var start = 0;
+        while (start < template.Length)
+        {
+            var open = template.IndexOf('{', start);
+            if (open < 0)
+            {
+                Append(template[start..]);
+                break;
+            }
+
+            var close = template.IndexOf('}', open);
+            Append(template[start..open]);
+            var index = int.Parse(template.AsSpan(open + 1, close - open - 1), System.Globalization.CultureInfo.InvariantCulture);
+            var argument = node.Arguments[index];
+            if (argument is SqlBinaryExpression or SqlTemplateExpression or LikeExpression or InExpression
+                || argument is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
+            {
+                Append("(");
+                Visit(argument);
+                Append(")");
+            }
+            else
+            {
+                Visit(argument);
+            }
+
+            start = close + 1;
+        }
+
+        return node;
+    }
+
     // ------------------------------------------------------------------ commands
 
+    /// <summary>
+    /// Renders ExecuteUpdate (WRT-5). The source select's first table is the target (same alias); the remaining tables
+    /// are inner joins. The default is the PostgreSQL/ANSI form: <c>UPDATE t AS a SET c = v FROM … WHERE …</c>.
+    /// </summary>
     protected internal override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
-        => throw new NotImplementedException("EF Micro: ExecuteUpdateAsync not implemented yet (WRT-5).");
+    {
+        Append("UPDATE ");
+        Visit(node.Target);
+        AppendLine();
+        Append("SET ");
+        AppendList(node.Setters, s =>
+        {
+            Append(DelimitIdentifier(s.Column.Name));
+            Append(" = ");
+            Visit(s.Value);
+        });
+        GenerateWriteSource(node.Source, "FROM ");
+        Append(";");
+        return node;
+    }
 
+    /// <summary>Renders ExecuteDelete (WRT-5): <c>DELETE FROM t AS a USING … WHERE …</c>.</summary>
     protected internal override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
-        => throw new NotImplementedException("EF Micro: ExecuteDeleteAsync not implemented yet (WRT-5).");
+    {
+        Append("DELETE FROM ");
+        Visit(node.Target);
+        GenerateWriteSource(node.Source, "USING ");
+        Append(";");
+        return node;
+    }
+
+    /// <summary>Renders the other tables of a write command as a comma list with their join conditions moved to WHERE.</summary>
+    protected void GenerateWriteSource(SelectExpression source, string keyword)
+    {
+        SqlExpression? predicate = null;
+        if (source.Tables.Count > 1)
+        {
+            AppendLine();
+            Append(keyword);
+            for (var i = 1; i < source.Tables.Count; i++)
+            {
+                if (i > 1)
+                {
+                    Append(", ");
+                }
+
+                var join = (JoinExpression)source.Tables[i];
+                Visit(join.Table);
+                if (join.JoinPredicate is { } joinPredicate)
+                {
+                    predicate = predicate is null ? joinPredicate : new SqlBinaryExpression(SqlBinaryOperator.AndAlso, predicate, joinPredicate, typeof(bool), joinPredicate.TypeMapping);
+                }
+            }
+        }
+
+        if (source.Predicate is { } where)
+        {
+            predicate = predicate is null ? where : new SqlBinaryExpression(SqlBinaryOperator.AndAlso, predicate, where, typeof(bool), where.TypeMapping);
+        }
+
+        if (predicate is not null)
+        {
+            AppendLine();
+            Append("WHERE ");
+            Visit(predicate);
+        }
+    }
+
+    /// <summary>Renders the tables of a write command's source after the target: joins on new lines.</summary>
+    protected void GenerateJoins(SelectExpression source, int skip)
+    {
+        for (var i = skip; i < source.Tables.Count; i++)
+        {
+            AppendLine();
+            Visit(source.Tables[i]);
+        }
+    }
 
     protected internal override SqlExpression VisitInsert(InsertCommand node)
         => throw new InvalidOperationException("EF Micro: INSERT commands are rendered by UpdateSqlGenerator.");
@@ -688,7 +1093,7 @@ internal static class SqlTreePrinter
         {
             return new QuerySqlGenerator().Generate(node).CommandText;
         }
-        catch (Exception e) when (e is InvalidOperationException or NotImplementedException)
+        catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
         {
             return node.GetType().Name;
         }

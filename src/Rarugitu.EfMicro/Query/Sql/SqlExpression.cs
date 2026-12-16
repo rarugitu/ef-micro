@@ -74,6 +74,8 @@ public abstract class SqlExpressionVisitor
 
     protected internal virtual SqlExpression VisitScalarSubquery(ScalarSubqueryExpression node) => node.VisitChildren(this);
 
+    protected internal virtual SqlExpression VisitTemplate(SqlTemplateExpression node) => node.VisitChildren(this);
+
     protected internal virtual SqlExpression VisitProjection(ProjectionExpression node) => node.VisitChildren(this);
 
     protected internal virtual SqlExpression VisitOrdering(OrderingExpression node) => node.VisitChildren(this);

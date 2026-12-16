@@ -56,6 +56,10 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
 
     public override QuerySqlGenerator CreateQuerySqlGenerator() => new NpgsqlQuerySqlGenerator();
 
+    public override IReadOnlyList<IMethodCallTranslator> MethodTranslators { get; } = [NpgsqlTranslators.Instance];
+
+    public override IReadOnlyList<IMemberTranslator> MemberTranslators { get; } = [NpgsqlTranslators.Instance];
+
     public override string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     public override void ValidateModel(IModel model, ICollection<string> errors)

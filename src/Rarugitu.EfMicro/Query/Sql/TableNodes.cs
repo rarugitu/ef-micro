@@ -35,6 +35,9 @@ public enum JoinType
 
     /// <summary>SQL Server <c>OUTER APPLY</c> / PostgreSQL <c>LEFT JOIN LATERAL … ON TRUE</c>.</summary>
     OuterApply,
+
+    /// <summary><c>RIGHT JOIN</c> (.NET 10 <c>RightJoin</c>).</summary>
+    Right,
 }
 
 /// <summary>A joined table source. Its alias is the alias of <see cref="Table"/>.</summary>

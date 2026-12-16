@@ -133,6 +133,8 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
 
     protected override SqlExpression VisitScalarSubquery(ScalarSubqueryExpression node) => Leaf(node, isCondition: false);
 
+    protected override SqlExpression VisitTemplate(SqlTemplateExpression node) => Leaf(node, isCondition: false);
+
     protected override SqlExpression VisitLike(LikeExpression node) => Leaf(node, isCondition: true);
 
     protected override SqlExpression VisitIn(InExpression node) => Leaf(node, isCondition: true);
