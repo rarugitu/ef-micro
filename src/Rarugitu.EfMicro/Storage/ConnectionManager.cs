@@ -44,8 +44,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         context.CheckDisposed();
         if (ActiveTransaction() is { } transaction)
         {
+            // Resolve the connection before taking the guard: a completed external transaction has no connection, and
+            // throwing after EnterGuard would leave the guard held and block every later operation on this context.
+            var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, GetConnection(transaction), transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
         }
 
         var provider = context.Options.Provider!;
@@ -92,8 +95,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         context.CheckDisposed();
         if (ActiveTransaction() is { } transaction)
         {
+            // Resolve the connection before taking the guard: a completed external transaction has no connection, and
+            // throwing after EnterGuard would leave the guard held and block every later operation on this context.
+            var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, GetConnection(transaction), transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
         }
 
         var provider = context.Options.Provider!;

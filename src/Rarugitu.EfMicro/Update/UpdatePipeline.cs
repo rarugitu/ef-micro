@@ -171,7 +171,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (Wrap(e, entityType, entities.Count == 1 ? entities[0] : null, "inserting", cancellationToken) is { } wrapped)
+            if (Wrap(e, entityType, entities.Count == 1 ? entities[0] : null, "inserting", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -518,7 +518,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", cancellationToken) is { } wrapped)
+            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -770,7 +770,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
     /// Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved. A provider error
     /// caused by cancellation becomes <see cref="OperationCanceledException"/>.
     /// </summary>
-    private static Exception? Wrap(Exception exception, IEntityType entityType, object? entity, string verb, CancellationToken cancellationToken)
+    private static Exception? Wrap(Exception exception, IEntityType entityType, object? entity, string verb, bool includeProviderMessage, CancellationToken cancellationToken)
     {
         if (exception is not DbException dbException)
         {
@@ -784,11 +784,18 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         var subject = entity is null ? $"'{entityType.DisplayName}' entities" : $"a '{entityType.DisplayName}'";
         return new MicroUpdateException(
-            $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed: {dbException.Message}",
+            // Provider messages can contain data (e.g. SQL Server's "The duplicate key value is (...)"), so they are copied
+            // only with sensitive data logging; the provider exception is always the inner exception.
+            includeProviderMessage
+                ? $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed: {dbException.Message}"
+                : $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed ({ErrorCode(dbException)}). See the inner exception for details.",
             entityType.ClrType,
             KeyValues(entityType, entity),
             dbException);
     }
+
+    private static string ErrorCode(DbException exception)
+        => exception.SqlState is { Length: > 0 } sqlState ? "SQLSTATE " + sqlState : exception.GetType().Name;
 
     private static IReadOnlyList<object> Slice<TEntity>(IReadOnlyList<TEntity> list, int offset, int count)
         where TEntity : class

@@ -153,7 +153,8 @@ internal static class MicroTelemetry
             else
             {
                 activity.SetTag("error.type", ErrorType(exception));
-                activity.SetStatus(ActivityStatusCode.Error, exception.Message);
+                // The description is the error type, never the provider message, which can contain data values.
+                activity.SetStatus(ActivityStatusCode.Error, ErrorType(exception));
             }
 
             activity.Stop();

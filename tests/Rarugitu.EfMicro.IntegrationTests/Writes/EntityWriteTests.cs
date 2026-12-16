@@ -130,6 +130,29 @@ public abstract class EntityWriteTests(IDatabaseFixture fixture)
         Assert.Contains("'Product'", error.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Requirement", "DIA-1")]
+    public async Task Provider_error_text_is_copied_into_the_message_only_with_sensitive_data_logging(bool sensitive)
+    {
+        // Provider messages can contain data (SQL Server: "The duplicate key value is (...)").
+        await using var db = fixture.CreateContext(configure: o => o.EnableSensitiveDataLogging(sensitive));
+
+        var error = await Assert.ThrowsAsync<MicroUpdateException>(() => db.Products.InsertAsync(NewProduct("SKU-001"), Ct));
+
+        var providerMessage = Assert.IsAssignableFrom<System.Data.Common.DbException>(error.InnerException).Message;
+        if (sensitive)
+        {
+            Assert.Contains(providerMessage, error.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(providerMessage, error.Message, StringComparison.Ordinal);
+            Assert.Contains("See the inner exception", error.Message, StringComparison.Ordinal);
+        }
+    }
+
     // ------------------------------------------------------------------ insert range (WRT-2)
 
     [Fact]
