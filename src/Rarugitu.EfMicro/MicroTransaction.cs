@@ -49,10 +49,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         await EndAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Whether the provider supports savepoints (TX-6). Both SQL Server and PostgreSQL do.</summary>
-    public bool SupportsSavepoints => DbTransaction.SupportsSavepoints;
-
-    /// <summary>Creates a savepoint to roll back to later (TX-6).</summary>
+    /// <summary>Creates a savepoint to roll back to later (TX-6). Supported by SQL Server and PostgreSQL.</summary>
     public async Task CreateSavepointAsync(string name, CancellationToken cancellationToken = default)
     {
         EnsureSavepointsUsable(name);
@@ -132,10 +129,6 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         EnsureActive();
-        if (!SupportsSavepoints)
-        {
-            throw new NotSupportedException("EF Micro: the database provider does not support savepoints.");
-        }
     }
 
     private void EnsureActive()

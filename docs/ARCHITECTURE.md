@@ -131,7 +131,8 @@ A context **instance** holds only: a reference to the bundle, the options, the c
 Connections (CTX-4, TX-1..TX-6):
 - With no transaction, every operation opens its own connection (from `DbDataSource`, or a new pooled `SqlConnection`) and disposes it afterwards. That makes concurrent operations safe.
 - With a `MicroTransaction` or `UseTransaction` active, every operation uses that connection. A second concurrent operation throws `InvalidOperationException("A second operation was started on this context instance while a transaction is active...")`.
-- When the user supplies a `DbConnection`, EF Micro never disposes it. It opens the connection if it's closed and restores the previous state afterwards.
+- When the user supplies a `DbConnection`, EF Micro never disposes it. It opens the connection if it's closed and restores the previous state afterwards. If it is already open inside an ambient `TransactionScope`, it is enlisted explicitly (TX-5); connections opened inside a scope enlist on their own. `UseTransaction` rejects a transaction that belongs to a different configured connection.
+- Multi-statement writes (`InsertRangeAsync`) are atomic as a whole (TX-1): an implicit transaction when none is active, a savepoint (`__EFMicroSavepoint`) inside the user's transaction (so a failure undoes only that write and the transaction stays usable, also on PostgreSQL), nothing extra inside an ambient `TransactionScope`. `MicroTransaction` exposes `CreateSavepointAsync`/`RollbackToSavepointAsync`/`ReleaseSavepointAsync` (TX-6). `DbTransaction.SupportsSavepoints` is not consulted: SqlClient reports `false` but implements savepoints.
 
 ## 6. Query pipeline (`Query/`, `Query/Sql/`)
 
@@ -175,6 +176,20 @@ Implemented additions to the SPI (all additive): `DatabaseProvider.Connection`, 
 
 - **SQL Server:** brackets, `OFFSET … ROWS FETCH NEXT … ROWS ONLY` (and `TOP` when there is no offset), `OUTPUT INSERTED.*`, and a trigger-safe read-back (`OUTPUT INTO @t` table variable) when `HasTrigger` is configured (WRT-7). Batches insert several single-row `INSERT … OUTPUT` statements in one command so results stay in order.
 - **PostgreSQL:** double quotes, `LIMIT/OFFSET`, `RETURNING`, the `xmin` system column as row version (`uint`), `ILIKE` via provider functions, arrays for `Contains`, and multi-statement batches through `NpgsqlBatch`.
+
+### Writes (`Update/`)
+
+- `UpdatePipeline` caches one `EntityWritePlans` per entity type: the single-row INSERT, batched INSERTs by row count, the UPDATE, the DELETE and partial UPDATEs by selected columns. All values are parameters (`@p0`, ...), so a warm write only reads the entity through the property accessors.
+- `InsertRangeAsync` sends batches of single-row INSERT statements in one command (one result set per row, read in order), with as many rows as both `MaxBatchSize` and the parameter limit allow (`MaxParameterCount - 2`; sp_executesql's own parameters count on SQL Server). Generated values are written back only after the batch commits. Inserts store version counters as given.
+- `UpdateAsync` writes every column except keys, store-generated columns and the concurrency token, and reads back `OnAddOrUpdate`/row version columns. Version counters render as `SET [Version] = @pN + 1 ... WHERE ... AND [Version] = @pN`; the entity is incremented after success. 0 affected rows → `MicroConcurrencyException` with one message for a missing row, a changed token and a row outside a write filter (FLT-5). Provider errors are wrapped in `MicroUpdateException` with the provider exception as `InnerException`.
+- Partial updates (WRT-9) accept `e => e.A`, `e => new { e.A, e.B }`, tuples, complex properties (all their columns) and complex members (`e.Address.City`).
+- SQL Server tables with `HasTrigger` (WRT-7): inserts and updates read back through `OUTPUT ... INTO @insertedN`/`@updatedN` table variables; updates without read-back and deletes append `SELECT @@ROWCOUNT;` (`UpdateSqlGenerator.SelectsRowCount`), because the ADO.NET rows-affected value includes rows changed by triggers. `DeleteCommand` carries `HasTriggers` for this.
+- FLT-5 goes through `IWriteFilterTranslator` (`Update/IWriteFilterTranslator.cs`): `WriteFilter? Translate(IEntityType, string tableAlias, MicroContext)` returns the predicate (cached in the plan) and a `WriteFilter.AddParameterValues(MicroContext, IDictionary<string, object?>)` that evaluates the context-dependent parameters per execution. The current implementation reuses `ParameterExtractor` and `SqlTranslator`; it supports the entity's own columns, complex members, context members and captured values, and throws `NotSupportedException` for navigations. The predicate is post-processed by the provider (SQL Server search conditions) through a wrapping `SelectExpression`.
+
+### Diagnostics (`Diagnostics/`)
+
+- `CommandScope` wraps one command: `IMicroCommandInterceptor` hooks (DIA-4, registered with `AddInterceptors`), a client `Activity` that is current while the command runs, metrics and the SQL log. Writes use it. Callers that only call `MicroLogger.CommandExecuted/CommandError` (the query executor today) still get a span (created after the fact with the right start time and parent) and metrics, but not interceptors; the query executor should move to `CommandScope` to get interceptors and nested provider spans.
+- `ActivitySource`/`Meter` are named `Rarugitu.EfMicro` (`MicroDiagnosticNames`). Instruments: `db.client.operation.duration` (s), `db.client.response.returned_rows`, `rarugitu.efmicro.command.affected_rows`, `rarugitu.efmicro.command.errors`. Tags: `db.system.name` (`microsoft.sql_server`, `postgresql`), `db.namespace`, `db.operation.name` (`INSERT`, `BATCH INSERT`, `UPDATE`, `DELETE`, `SELECT`), `db.collection.name`, `db.operation.batch.size`, `server.address`, `server.port`, `error.type`; `db.query.text` only with `EnableSensitiveDataLogging()`.
 
 ## 8. Generated-code contract (`Internal/`, used by the generator)
 

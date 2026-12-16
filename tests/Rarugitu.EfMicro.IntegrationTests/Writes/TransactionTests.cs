@@ -285,7 +285,6 @@ public abstract class TransactionTests(IDatabaseFixture fixture)
         await using var db = fixture.CreateContext();
         var prefix = TestData.Unique("SV");
         await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
-        Assert.True(transaction.SupportsSavepoints);
 
         await db.Products.InsertAsync(NewProduct(prefix + "-kept"), Ct);
         await transaction.CreateSavepointAsync("before_discarded", Ct);

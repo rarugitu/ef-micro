@@ -312,12 +312,16 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     {
         if (Transaction is { } transaction)
         {
-            if (!transaction.SupportsSavepoints)
+            // DbTransaction.SupportsSavepoints is not reliable (SqlClient reports false but implements Save), so try.
+            try
+            {
+                await transaction.SaveAsync(AtomicWrite.SavepointName, cancellationToken).ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
             {
                 return new AtomicWrite(this, null, AtomicWriteKind.None);
             }
 
-            await transaction.SaveAsync(AtomicWrite.SavepointName, cancellationToken).ConfigureAwait(false);
             return new AtomicWrite(this, transaction, AtomicWriteKind.Savepoint);
         }
 

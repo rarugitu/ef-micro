@@ -88,6 +88,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var rowsPerBatch = RowsPerBatch(plans.EntityType, plan, provider);
         var returningCount = plan.Returning.Count;
         var generated = returningCount == 0 ? [] : new object?[list.Count * returningCount];
+        var rowValues = new object?[plan.Values.Count];
 
         await using (var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -101,7 +102,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 await using var command = lease.CreateCommand(sql.CommandText, provider.CommandTimeout);
                 for (var row = 0; row < rows; row++)
                 {
-                    AddInsertParameters(command, plan, ReadInsertValues(plan, list[offset + row]), row);
+                    ReadInsertValues(plan, list[offset + row], rowValues);
+                    AddInsertParameters(command, plan, rowValues, row);
                 }
 
                 var info = new CommandInfo(rows > 1 ? "BATCH INSERT" : "INSERT", plan.Table.Name, rows);
@@ -258,9 +260,9 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, hasTriggers);
     }
 
-    private static object?[] ReadInsertValues(InsertPlan plan, object entity)
+    private static object?[] ReadInsertValues(InsertPlan plan, object entity, object?[]? buffer = null)
     {
-        var values = new object?[plan.Values.Count];
+        var values = buffer ?? new object?[plan.Values.Count];
         for (var i = 0; i < values.Length; i++)
         {
             values[i] = ReadValue(plan.Values[i], entity);
