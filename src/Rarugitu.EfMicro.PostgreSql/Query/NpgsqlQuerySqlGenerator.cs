@@ -1,5 +1,10 @@
+using System.Collections;
+using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using Npgsql;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.PostgreSql.Query;
 
@@ -25,5 +30,120 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
         Append(node.JoinType == JoinType.CrossApply ? "JOIN LATERAL " : "LEFT JOIN LATERAL ");
         Visit(node.Table);
         Append(" ON TRUE");
+    }
+
+    /// <summary>Collections are sent as one array parameter: the SQL text does not depend on the values (QRY-9).</summary>
+    public override bool RequiresCollectionValues => false;
+
+    /// <summary>
+    /// <c>x = ANY (@p)</c> with C# null semantics (QRY-7): a null <c>x</c> matches when the list holds null, and the
+    /// negated form ignores nulls in the list.
+    /// </summary>
+    protected override void GenerateInParameter(InExpression node)
+    {
+        var parameter = node.ValuesParameter!;
+        var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the collection parameter '{parameter.Name}' has no type mapping.");
+        AddCollectionParameter(parameter, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Array, 0, mapping, SkipNulls: false));
+        var array = ParameterPrefix + parameter.Name;
+        var nullable = SqlNullability.IsNullable(node.Item);
+        if (!node.IsNegated)
+        {
+            if (nullable)
+            {
+                Append("(");
+            }
+
+            Visit(node.Item);
+            Append(" = ANY (" + array + ")");
+            if (nullable)
+            {
+                Append(" OR (");
+                Visit(node.Item);
+                Append(" IS NULL AND array_position(" + array + ", NULL) IS NOT NULL))");
+            }
+
+            return;
+        }
+
+        if (nullable)
+        {
+            Append("((");
+        }
+
+        Visit(node.Item);
+        Append(" <> ALL (array_remove(" + array + ", NULL))");
+        if (nullable)
+        {
+            Append(" AND ");
+            Visit(node.Item);
+            Append(" IS NOT NULL) OR (");
+            Visit(node.Item);
+            Append(" IS NULL AND array_position(" + array + ", NULL) IS NULL))");
+        }
+    }
+
+    /// <summary>Creates a typed array parameter (Npgsql infers <c>integer[]</c>, <c>text[]</c>, ...) from the collection's provider values.</summary>
+    public override DbParameter CreateCollectionParameter(DbCommand command, string name, CollectionParameterSource source, object? value)
+    {
+        var mapping = source.ElementMapping;
+        var values = new List<object?>();
+        if (value is IEnumerable enumerable)
+        {
+            foreach (var item in enumerable)
+            {
+                values.Add(mapping.ToProviderValue(item));
+            }
+        }
+
+        object array = mapping.ProviderClrType switch
+        {
+            var t when t == typeof(string) => values.Select(v => (string?)v).ToArray(),
+            var t when t == typeof(int) => ToArray<int>(values),
+            var t when t == typeof(long) => ToArray<long>(values),
+            var t when t == typeof(short) => ToArray<short>(values),
+            var t when t == typeof(byte) => values.Select(v => v is null ? (short?)null : (byte)v).ToArray(),
+            var t when t == typeof(bool) => ToArray<bool>(values),
+            var t when t == typeof(decimal) => ToArray<decimal>(values),
+            var t when t == typeof(double) => ToArray<double>(values),
+            var t when t == typeof(float) => ToArray<float>(values),
+            var t when t == typeof(Guid) => ToArray<Guid>(values),
+            var t when t == typeof(DateTime) => ToArray<DateTime>(values),
+            var t when t == typeof(DateTimeOffset) => ToArray<DateTimeOffset>(values),
+            var t when t == typeof(DateOnly) => ToArray<DateOnly>(values),
+            var t when t == typeof(TimeOnly) => ToArray<TimeOnly>(values),
+            var t when t == typeof(TimeSpan) => ToArray<TimeSpan>(values),
+            var t when t == typeof(char) => values.Select(v => v is null ? null : v.ToString()).ToArray(),
+            var t when t == typeof(byte[]) => values.Select(v => (byte[]?)v).ToArray(),
+            var t => throw new NotSupportedException(
+                $"EF Micro: local collections of '{t.Name}' cannot be sent to PostgreSQL as an array parameter; use a collection of a primitive type."),
+        };
+
+        var parameter = (NpgsqlParameter)command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = array;
+        if (mapping.ProviderClrType == typeof(DateTime) && mapping.StoreType.StartsWith("timestamp with", StringComparison.Ordinal))
+        {
+            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz;
+        }
+
+        return parameter;
+    }
+
+    private static T?[] ToArray<T>(List<object?> values)
+        where T : struct
+        => values.Select(v => v is null ? (T?)null : (T)v).ToArray();
+
+    /// <summary>Array parameters are shown as PostgreSQL array literals in ToQueryString (QRY-11).</summary>
+    public override string GenerateParameterDeclaration(SqlParameterExpression parameter, object? value)
+    {
+        if (value is IEnumerable enumerable and not string and not byte[])
+        {
+            var items = enumerable.Cast<object?>()
+                .Select(v => v is null ? "NULL" : Convert.ToString(parameter.TypeMapping?.ToProviderValue(v) ?? v, CultureInfo.InvariantCulture))
+                .ToList();
+            return $"-- {ParameterPrefix}{parameter.Name}='{{{string.Join(",", items)}}}'";
+        }
+
+        return base.GenerateParameterDeclaration(parameter, value);
     }
 }

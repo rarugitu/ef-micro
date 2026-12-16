@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.SqlServer.Storage;
 
 namespace Rarugitu.EfMicro.SqlServer.Query;
 
@@ -77,5 +78,65 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         }
 
         return base.VisitFunction(node);
+    }
+
+    /// <summary>Leaves a margin under SQL Server's 2,100 parameter limit for the other parameters of the command.</summary>
+    protected override int MaxParameterCount => 2_000;
+
+    /// <summary>
+    /// Lists too large for one parameter per element are sent as one JSON array and read with OPENJSON (QRY-9).
+    /// </summary>
+    protected override void GenerateLargeCollectionIn(SqlParameterExpression parameter, Rarugitu.EfMicro.Storage.TypeMapping elementMapping)
+    {
+        var json = new SqlParameterExpression(parameter.Name + "_json", typeof(string), SqlServerTypeMappingSource.Instance.GetMapping(typeof(string)), isNullable: false);
+        AddCollectionParameter(json, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Json, 0, elementMapping, SkipNulls: true));
+        Append("(SELECT [v].[value] FROM OPENJSON(");
+        Append(ParameterPrefix);
+        Append(json.Name);
+        Append(") WITH ([value] ");
+        Append(elementMapping.StoreType);
+        Append(" '$') AS [v])");
+    }
+
+    /// <summary><c>UPDATE [o] SET [o].[X] = … FROM [Orders] AS [o] INNER JOIN … WHERE …</c> (WRT-5).</summary>
+    protected override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
+    {
+        Append("UPDATE ");
+        Append(DelimitIdentifier(node.Target.Alias!));
+        AppendLine();
+        Append("SET ");
+        AppendList(node.Setters, s =>
+        {
+            Visit(s.Column);
+            Append(" = ");
+            Visit(s.Value);
+        });
+        GenerateFromClause(node.Source);
+        Append(";");
+        return node;
+    }
+
+    /// <summary><c>DELETE FROM [o] FROM [Orders] AS [o] INNER JOIN … WHERE …</c> (WRT-5).</summary>
+    protected override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
+    {
+        Append("DELETE FROM ");
+        Append(DelimitIdentifier(node.Target.Alias!));
+        GenerateFromClause(node.Source);
+        Append(";");
+        return node;
+    }
+
+    private void GenerateFromClause(SelectExpression source)
+    {
+        AppendLine();
+        Append("FROM ");
+        Visit(source.Tables[0]);
+        GenerateJoins(source, 1);
+        if (source.Predicate is not null)
+        {
+            AppendLine();
+            Append("WHERE ");
+            Visit(source.Predicate);
+        }
     }
 }

@@ -1,0 +1,221 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using Rarugitu.EfMicro.Providers;
+using Rarugitu.EfMicro.Query.Sql;
+
+namespace Rarugitu.EfMicro.SqlServer.Query;
+
+/// <summary>
+/// T-SQL translations of string, <see cref="Math"/>, date/time, <see cref="Guid"/> and <see cref="Convert"/> members (QRY-4).
+/// The list is documented in docs/providers.md.
+/// </summary>
+[Experimental("EFMICRO001")]
+public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTranslator
+{
+    public static readonly SqlServerTranslators Instance = new();
+
+    public SqlExpression? Translate(SqlExpression? instance, MethodInfo method, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
+    {
+        var type = method.DeclaringType;
+        var name = method.Name;
+        if (type == typeof(string))
+        {
+            return TranslateString(instance, name, arguments, f);
+        }
+
+        if (type == typeof(Math) || type == typeof(MathF) || (type == typeof(decimal) && method.IsStatic))
+        {
+            return TranslateMath(name, arguments, method.ReturnType, f);
+        }
+
+        if (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly))
+        {
+            return instance is null ? null : TranslateDateAdd(instance, name, arguments, f);
+        }
+
+        if (type == typeof(Guid) && name == nameof(Guid.NewGuid))
+        {
+            return f.Function("NEWID", [], typeof(Guid), isNullable: false);
+        }
+
+        if (type == typeof(Convert) && arguments.Count == 1 && ConvertTarget(name) is { } target)
+        {
+            return f.Convert(arguments[0], target);
+        }
+
+        if (name == nameof(ToString) && arguments.Count == 0 && instance is not null && instance.Type != typeof(string) && !instance.Type.IsEnum)
+        {
+            return f.Convert(instance, typeof(string), f.TypeMappingSource.GetMapping(typeof(string)));
+        }
+
+        return null;
+    }
+
+    public SqlExpression? Translate(SqlExpression? instance, MemberInfo member, Type returnType, SqlExpressionFactory f)
+    {
+        if (instance is null)
+        {
+            return null;
+        }
+
+        var type = member.DeclaringType;
+        if (type == typeof(string) && member.Name == nameof(string.Length))
+        {
+            return f.Convert(f.Function("LEN", [instance], typeof(int)), typeof(int));
+        }
+
+        if (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly))
+        {
+            return member.Name switch
+            {
+                "Year" => DatePart("year", instance, f),
+                "Month" => DatePart("month", instance, f),
+                "Day" => DatePart("day", instance, f),
+                "Hour" => DatePart("hour", instance, f),
+                "Minute" => DatePart("minute", instance, f),
+                "Second" => DatePart("second", instance, f),
+                "Millisecond" => DatePart("millisecond", instance, f),
+                "DayOfYear" => DatePart("dayofyear", instance, f),
+                "DayOfWeek" => new SqlTemplateExpression("(DATEPART(weekday, {0}) + @@DATEFIRST - 1) % 7", [instance], typeof(DayOfWeek), f.TypeMappingSource.GetMapping(typeof(DayOfWeek))),
+                "Date" when type == typeof(DateTime) => new SqlTemplateExpression("CONVERT(date, {0})", [instance], typeof(DateTime), instance.TypeMapping),
+                "Date" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("CONVERT(date, {0})", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
+                "UtcDateTime" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("CONVERT(datetime2, {0} AT TIME ZONE 'UTC')", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
+                _ => null,
+            };
+        }
+
+        return null;
+    }
+
+    private static SqlExpression DatePart(string part, SqlExpression instance, SqlExpressionFactory f)
+        => new SqlTemplateExpression("DATEPART(" + part + ", {0})", [instance], typeof(int), f.TypeMappingSource.GetMapping(typeof(int)));
+
+    private static SqlExpression? TranslateDateAdd(SqlExpression instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
+    {
+        var part = name switch
+        {
+            "AddYears" => "year",
+            "AddMonths" => "month",
+            "AddDays" => "day",
+            "AddHours" => "hour",
+            "AddMinutes" => "minute",
+            "AddSeconds" => "second",
+            "AddMilliseconds" => "millisecond",
+            _ => null,
+        };
+        if (part is null || arguments.Count != 1)
+        {
+            return null;
+        }
+
+        var amount = arguments[0].Type == typeof(int) ? arguments[0] : f.Convert(arguments[0], typeof(int));
+        return new SqlTemplateExpression("DATEADD(" + part + ", {0}, {1})", [f.ApplyDefaultTypeMapping(amount), instance], instance.Type, instance.TypeMapping);
+    }
+
+    private static SqlExpression? TranslateString(SqlExpression? instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
+    {
+        if (instance is null)
+        {
+            return name switch
+            {
+                nameof(string.IsNullOrEmpty) when arguments.Count == 1
+                    => f.OrElse(f.IsNull(arguments[0]), f.Equal(arguments[0], f.Constant(string.Empty, typeof(string), arguments[0].TypeMapping))),
+                nameof(string.IsNullOrWhiteSpace) when arguments.Count == 1
+                    => f.OrElse(
+                        f.IsNull(arguments[0]),
+                        f.Equal(f.Function("LTRIM", [f.Function("RTRIM", [arguments[0]], typeof(string), arguments[0].TypeMapping)], typeof(string), arguments[0].TypeMapping), f.Constant(string.Empty, typeof(string), arguments[0].TypeMapping))),
+                _ => null,
+            };
+        }
+
+        var mapping = instance.TypeMapping;
+        switch (name)
+        {
+            case nameof(string.ToUpper) when arguments.Count == 0:
+                return f.Function("UPPER", [instance], typeof(string), mapping);
+            case nameof(string.ToLower) when arguments.Count == 0:
+                return f.Function("LOWER", [instance], typeof(string), mapping);
+            case nameof(string.Trim) when arguments.Count == 0:
+                return f.Function("LTRIM", [f.Function("RTRIM", [instance], typeof(string), mapping)], typeof(string), mapping);
+            case nameof(string.TrimStart) when arguments.Count == 0:
+                return f.Function("LTRIM", [instance], typeof(string), mapping);
+            case nameof(string.TrimEnd) when arguments.Count == 0:
+                return f.Function("RTRIM", [instance], typeof(string), mapping);
+            case nameof(string.Substring) when arguments.Count == 1:
+                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), f.Function("LEN", [instance], typeof(int))], typeof(string), mapping);
+            case nameof(string.Substring) when arguments.Count == 2:
+                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), arguments[1]], typeof(string), mapping);
+            case nameof(string.Replace) when arguments.Count == 2 && arguments[0].Type == typeof(string):
+                return f.Function("REPLACE", [instance, f.ApplyTypeMapping(arguments[0], mapping)!, f.ApplyTypeMapping(arguments[1], mapping)!], typeof(string), mapping);
+            case nameof(string.IndexOf) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+            {
+                if (arguments[0] is SqlConstantExpression { Value: "" })
+                {
+                    return f.Constant(0, typeof(int));
+                }
+
+                var charIndex = f.Function("CHARINDEX", [f.ApplyTypeMapping(arguments[0], mapping)!, instance], typeof(int));
+                return f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static SqlExpression PlusOne(SqlExpression start, SqlExpressionFactory f)
+        => start is SqlConstantExpression { Value: int value }
+            ? f.Constant(value + 1, typeof(int))
+            : f.MakeBinary(SqlBinaryOperator.Add, start, f.Constant(1, typeof(int)), typeof(int));
+
+    private static SqlExpression? TranslateMath(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
+    {
+        var first = arguments.Count > 0 ? f.ApplyDefaultTypeMapping(arguments[0]) : null;
+        switch (name)
+        {
+            case nameof(Math.Abs) when arguments.Count == 1:
+                return f.Function("ABS", [first!], returnType, first!.TypeMapping);
+            case nameof(Math.Floor) when arguments.Count == 1:
+                return f.Function("FLOOR", [first!], returnType, first!.TypeMapping);
+            case nameof(Math.Ceiling) when arguments.Count == 1:
+                return f.Function("CEILING", [first!], returnType, first!.TypeMapping);
+            case nameof(Math.Round) when arguments.Count == 1:
+                return f.Function("ROUND", [first!, f.Constant(0, typeof(int))], returnType, first!.TypeMapping);
+            case nameof(Math.Round) when arguments.Count == 2 && arguments[1].Type == typeof(int):
+                return f.Function("ROUND", [first!, arguments[1]], returnType, first!.TypeMapping);
+            case nameof(Math.Truncate) when arguments.Count == 1:
+                return f.Function("ROUND", [first!, f.Constant(0, typeof(int)), f.Constant(1, typeof(int))], returnType, first!.TypeMapping);
+            case nameof(Math.Max) or nameof(Math.Min) when arguments.Count == 2:
+            {
+                // SQL Server 2019 has no GREATEST/LEAST.
+                var (a, b) = (arguments[0], arguments[1]);
+                var mapping = a.TypeMapping ?? b.TypeMapping;
+                var test = name == nameof(Math.Max) ? f.GreaterThanOrEqual(a, b) : f.LessThanOrEqual(a, b);
+                return f.Case([new CaseWhenClause(test, f.ApplyTypeMapping(a, mapping)!)], f.ApplyTypeMapping(b, mapping));
+            }
+
+            case nameof(Math.Sqrt) when arguments.Count == 1:
+                return f.Function("SQRT", [first!], returnType);
+            case nameof(Math.Pow) when arguments.Count == 2:
+                return f.Function("POWER", [first!, arguments[1]], returnType);
+            case nameof(Math.Sign) when arguments.Count == 1:
+                return f.Convert(f.Function("SIGN", [first!], first!.Type, first.TypeMapping), typeof(int));
+            default:
+                return null;
+        }
+    }
+
+    internal static Type? ConvertTarget(string name)
+        => name switch
+        {
+            nameof(Convert.ToInt32) => typeof(int),
+            nameof(Convert.ToInt64) => typeof(long),
+            nameof(Convert.ToInt16) => typeof(short),
+            nameof(Convert.ToDecimal) => typeof(decimal),
+            nameof(Convert.ToDouble) => typeof(double),
+            nameof(Convert.ToBoolean) => typeof(bool),
+            nameof(Convert.ToString) => typeof(string),
+            nameof(Convert.ToByte) => typeof(byte),
+            _ => null,
+        };
+}

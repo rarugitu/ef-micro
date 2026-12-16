@@ -17,6 +17,7 @@ namespace Rarugitu.EfMicro.SqlServer;
 public sealed class SqlServerDatabaseProvider : DatabaseProvider
 {
     private readonly SqlServerOptionsBuilder _options;
+    private SqlExpressionFactory? _sqlExpressionFactory;
 
     internal SqlServerDatabaseProvider(SqlServerOptionsBuilder options) => _options = options;
 
@@ -50,6 +51,12 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
             : _options.CreateConnection();
 
     public override QuerySqlGenerator CreateQuerySqlGenerator() => new SqlServerQuerySqlGenerator();
+
+    public override SqlExpressionFactory SqlExpressionFactory => _sqlExpressionFactory ??= new SqlServerSqlExpressionFactory(TypeMappings);
+
+    public override IReadOnlyList<IMethodCallTranslator> MethodTranslators { get; } = [SqlServerTranslators.Instance];
+
+    public override IReadOnlyList<IMemberTranslator> MemberTranslators { get; } = [SqlServerTranslators.Instance];
 
     public override SqlExpression PostProcess(SqlExpression expression)
         => expression is SelectExpression ? new SearchConditionConverter(SqlExpressionFactory).Visit(expression)! : expression;
