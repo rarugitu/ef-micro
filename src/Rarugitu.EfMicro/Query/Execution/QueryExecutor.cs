@@ -150,7 +150,7 @@ internal static class QueryExecutor
     {
         if (plan.WarnMultipleCollections)
         {
-            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText ?? string.Empty);
+            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText);
         }
     }
 

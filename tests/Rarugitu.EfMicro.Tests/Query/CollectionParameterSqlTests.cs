@@ -25,6 +25,41 @@ public sealed class CollectionParameterSqlTests
 
     [Fact]
     [Trait("Requirement", "QRY-9")]
+    [Trait("Requirement", "QRY-10")]
+    public void SqlServer_binds_every_value_when_a_padded_text_is_reused_for_another_count()
+    {
+        // 3 values render 4 parameters (the last repeated); 4 values reuse that cached text and must bind all four.
+        using var db = LibraryContexts.SqlServer();
+        _ = Where(db, [1, 2, 3]);
+
+        Assert.Equal(
+            """
+            DECLARE @__ids_0_0 int = 1;
+            DECLARE @__ids_0_1 int = 2;
+            DECLARE @__ids_0_2 int = 3;
+            DECLARE @__ids_0_3 int = 4;
+
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE [a].[Id] IN (@__ids_0_0, @__ids_0_1, @__ids_0_2, @__ids_0_3)
+            """,
+            Where(db, [1, 2, 3, 4]));
+        Assert.Equal(
+            """
+            DECLARE @__ids_0_0 int = 7;
+            DECLARE @__ids_0_1 int = 8;
+            DECLARE @__ids_0_2 int = 9;
+            DECLARE @__ids_0_3 int = 9;
+
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE [a].[Id] IN (@__ids_0_0, @__ids_0_1, @__ids_0_2, @__ids_0_3)
+            """,
+            Where(db, [7, 8, 9]));
+    }
+
+    [Fact]
+    [Trait("Requirement", "QRY-9")]
     public void SqlServer_falls_back_to_OPENJSON_above_the_parameter_limit()
     {
         var sql = Where(LibraryContexts.SqlServer(), Enumerable.Range(1, 2_500));

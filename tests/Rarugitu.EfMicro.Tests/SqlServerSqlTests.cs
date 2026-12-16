@@ -29,9 +29,12 @@ public class SqlServerSqlTests
 
             SELECT [o].[Id], [o].[CustomerId], [o].[Status], [o].[Total], [o].[CreatedAt], [o].[IsPriority], [o].[ShippingDays]
             FROM [Orders] AS [o]
-            WHERE [o].[Total] > @__minTotal_0 AND [o].[Status] = @__status_1 AND [o].[IsPriority] = CAST(0 AS bit)
+            WHERE [o].[Total] > @__minTotal_0 AND [o].[Status] = @__status_1 AND [o].[IsPriority] = CAST(0 AS bit) AND @__p_3 > 0
             ORDER BY [o].[CreatedAt], [o].[Id] DESC
-            OFFSET @__p_2 ROWS FETCH NEXT @__p_3 ROWS ONLY
+            OFFSET @__p_2 ROWS FETCH NEXT CASE
+                WHEN @__p_3 > 0 THEN @__p_3
+                ELSE 1
+            END ROWS ONLY
             """,
             sql);
     }
@@ -83,8 +86,12 @@ public class SqlServerSqlTests
 
             SELECT [p].[ProductId], [p].[product_name], [p].[Price], [p].[IsActive], [p].[Category]
             FROM [Products] AS [p]
+            WHERE @__p_1 > 0
             ORDER BY [p].[ProductId]
-            OFFSET @__p_0 ROWS FETCH NEXT @__p_1 ROWS ONLY
+            OFFSET @__p_0 ROWS FETCH NEXT CASE
+                WHEN @__p_1 > 0 THEN @__p_1
+                ELSE 1
+            END ROWS ONLY
             """,
             page2);
         Assert.StartsWith("DECLARE @__p_0 int = 60;", page3);

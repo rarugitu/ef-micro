@@ -56,22 +56,14 @@ internal sealed class ProjectionSection : ISampleSection
         var address = await db.Customers.Where(c => c.Id == bob).Select(c => c.Address).SingleAsync();
         runner.Equal(new Address("2 Elm St", "Berlin"), address, "complex type projection");
 
-        await runner.KnownLibraryIssueAsync(KnownLibraryIssues.ExpressionPrinting + ": client-evaluated ValueTuple.Create in the final projection", async () =>
-        {
-            var tuple = await db.Orders.Where(o => o.Id == largeId).Select(o => ValueTuple.Create(o.Id, o.CustomerId)).SingleAsync();
-            runner.Equal((largeId, bob), tuple, "value tuple with a strongly typed id");
-        });
+        var tuple = await db.Orders.Where(o => o.Id == largeId).Select(o => ValueTuple.Create(o.Id, o.CustomerId)).SingleAsync();
+        runner.Equal((largeId, bob), tuple, "value tuple with a strongly typed id");
 
-        await runner.KnownLibraryIssueAsync(KnownLibraryIssues.ExpressionPrinting + ": client evaluation in the final projection", async () =>
-        {
-            var shouted = await db.Customers.Where(c => c.Id == bob).Select(c => Shout(c.Name)).SingleAsync();
-            runner.Equal("BOB!", shouted, "client evaluation in the final projection");
-        });
-        await runner.KnownLibraryIssueAsync(KnownLibraryIssues.ExpressionPrinting + ": untranslatable Where (QRY-8)", async () =>
-        {
-            var error = await runner.ThrowsAsync<InvalidOperationException>(() => db.Customers.Where(c => Shout(c.Name) == "BOB!").ToListAsync(), "client evaluation in Where throws");
-            runner.Check(error?.Message.Contains("Shout", StringComparison.Ordinal) == true, "the translation error names the failing expression");
-        });
+        var shouted = await db.Customers.Where(c => c.Id == bob).Select(c => Shout(c.Name)).SingleAsync();
+        runner.Equal("BOB!", shouted, "client evaluation in the final projection");
+
+        var error = await runner.ThrowsAsync<InvalidOperationException>(() => db.Customers.Where(c => Shout(c.Name) == "BOB!").ToListAsync(), "client evaluation in Where throws");
+        runner.Check(error?.Message.Contains("Shout", StringComparison.Ordinal) == true, "the translation error names the failing expression");
     }
 
     private static string Shout(string value) => value.ToUpperInvariant() + "!";
@@ -240,16 +232,13 @@ internal sealed class SetOperationSection : ISampleSection
             .ToListAsync();
         runner.Sequence(["Ada:99.90", "Bob:10.00,25.50", "Cy:40.00", "Dee:"], flat.Select(c => c.Name + ":" + string.Join(",", c.Totals)), "collection projection, including an empty one");
 
-        await runner.KnownLibraryIssueAsync(KnownLibraryIssues.ExpressionPrinting + ": nested collection projection (2 collection nodes)", async () =>
-        {
-            var nested = await db.Customers
-                .OrderBy(c => c.Name)
-                .Select(c => new { c.Name, Orders = c.Orders.OrderBy(o => o.Total).Select(o => new { o.Total, Skus = o.Lines.OrderBy(l => l.Sku).Select(l => l.Sku).ToList() }).ToList() })
-                .ToListAsync();
-            runner.Sequence(["Ada:99.90[]", "Bob:10.00[A-1]25.50[B-1,B-2]", "Cy:40.00[C-1]", "Dee:"],
-                nested.Select(c => c.Name + ":" + string.Concat(c.Orders.Select(o => $"{o.Total}[{string.Join(",", o.Skus)}]"))),
-                "nested collection projections, including empty ones");
-        });
+        var nested = await db.Customers
+            .OrderBy(c => c.Name)
+            .Select(c => new { c.Name, Orders = c.Orders.OrderBy(o => o.Total).Select(o => new { o.Total, Skus = o.Lines.OrderBy(l => l.Sku).Select(l => l.Sku).ToList() }).ToList() })
+            .ToListAsync();
+        runner.Sequence(["Ada:99.90[]", "Bob:10.00[A-1]25.50[B-1,B-2]", "Cy:40.00[C-1]", "Dee:"],
+            nested.Select(c => c.Name + ":" + string.Concat(c.Orders.Select(o => $"{o.Total}[{string.Join(",", o.Skus)}]"))),
+            "nested collection projections, including empty ones");
     }
 }
 

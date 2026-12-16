@@ -142,16 +142,36 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters);
 
+    /// <summary>
+    /// <c>timestamptz</c> stores an instant and Npgsql accepts only UTC values: a Local value is sent as the same instant
+    /// in UTC; an Unspecified one is rejected by Npgsql (the instant is ambiguous).
+    /// </summary>
     protected override void ConfigureParameter(DbParameter parameter)
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
             npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
+            if (npgsqlParameter.Value is DateTime { Kind: DateTimeKind.Local } local)
+            {
+                npgsqlParameter.Value = local.ToUniversalTime();
+            }
         }
     }
 
+    /// <summary>The same rules as parameters: UTC as is, Local converted to UTC, Unspecified rejected.</summary>
     protected override string GenerateNonNullSqlLiteral(object value)
-        => $"TIMESTAMPTZ '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
+    {
+        var dateTime = (DateTime)value;
+        dateTime = dateTime.Kind switch
+        {
+            DateTimeKind.Utc => dateTime,
+            DateTimeKind.Local => dateTime.ToUniversalTime(),
+            _ => throw new InvalidOperationException(
+                $"EF Micro: the DateTime {dateTime.ToString("O", CultureInfo.InvariantCulture)} has Kind=Unspecified, but PostgreSQL's 'timestamp with time zone' stores an instant and only UTC values are supported. "
+                + "Use DateTime.SpecifyKind(value, DateTimeKind.Utc) or value.ToUniversalTime()."),
+        };
+        return $"TIMESTAMPTZ '{dateTime.ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
+    }
 }
 
 [Experimental("EFMICRO001")]

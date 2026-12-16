@@ -122,6 +122,16 @@ public class Event
     public DateTimeOffset Starts { get; set; }
 
     public TimeSpan Duration { get; set; }
+
+    /// <summary>Stored as text (HasConversion&lt;string&gt;).</summary>
+    public EventKind Kind { get; set; }
+}
+
+public enum EventKind
+{
+    Talk,
+    Workshop,
+    Keynote,
 }
 
 public sealed record AuthorDto(int Id, string Name);
@@ -156,6 +166,7 @@ public class LibraryContext(MicroContextOptions options) : MicroContext(options)
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Author>().Property(a => a.IsVip).HasConversion(new ValueConverter<bool, int>(v => v ? 1 : 0, v => v == 1));
+        modelBuilder.Entity<Event>().Property(e => e.Kind).HasConversion<string>();
         modelBuilder.Entity<Book>(book =>
         {
             book.HasQueryFilter("SoftDelete", b => !b.IsDeleted);

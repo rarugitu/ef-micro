@@ -36,7 +36,14 @@ public enum CollectionParameterKind
 
 /// <summary>The source of a parameter rendered from a collection parameter.</summary>
 [Experimental("EFMICRO001")]
-public sealed record CollectionParameterSource(string CollectionName, CollectionParameterKind Kind, int Index, Storage.TypeMapping ElementMapping, bool SkipNulls);
+public sealed record CollectionParameterSource(string CollectionName, CollectionParameterKind Kind, int Index, Storage.TypeMapping ElementMapping, bool SkipNulls)
+{
+    /// <summary>
+    /// The index of the value bound to the element at <see cref="Index"/> in a list of <paramref name="count"/> non-null
+    /// values: positions past the end (padding, QRY-9) repeat the last value.
+    /// </summary>
+    public int ValueIndex(int count) => Math.Min(Index, count - 1);
+}
 
 /// <summary>
 /// Renders a <see cref="SelectExpression"/> (or an ExecuteUpdate/ExecuteDelete command) to SQL text. The base class
@@ -189,7 +196,71 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     /// <summary>Renders a parameter declaration for <c>ToQueryString</c> (QRY-11). The default is a SQL comment.</summary>
     public virtual string GenerateParameterDeclaration(SqlParameterExpression parameter, object? value)
-        => $"-- {ParameterPrefix}{parameter.Name}='{FormatParameterValue(parameter, value)}'";
+        => $"-- {ParameterPrefix}{parameter.Name}='{EscapeForLineComment(FormatParameterValue(parameter, value))}'";
+
+    /// <summary>
+    /// Splits text into lines that are safe inside <c>-- </c> comments (QRY-12, PRD §9). Databases end line comments at
+    /// different characters (PostgreSQL also at a bare carriage return), so every line terminator (CR, LF, NEL, LS, PS)
+    /// splits, other control characters become spaces, and block comment markers are broken up.
+    /// </summary>
+    public static IEnumerable<string> SplitCommentLines(string text)
+    {
+        var line = new StringBuilder();
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029')
+            {
+                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                yield return DefuseBlockComments(line.ToString());
+                line.Clear();
+                continue;
+            }
+
+            line.Append(char.IsControl(c) ? ' ' : c);
+        }
+
+        yield return DefuseBlockComments(line.ToString());
+    }
+
+    /// <summary>
+    /// Makes a value safe inside a <c>-- </c> comment on one line: line terminators and other control characters are
+    /// written as escapes (<c>\n</c>, <c>\r</c>, <c>\u0085</c>, …), and block comment markers are broken up.
+    /// </summary>
+    public static string EscapeForLineComment(string value)
+    {
+        StringBuilder? builder = null;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            var unsafeChar = char.IsControl(c) || c is '\u2028' or '\u2029';
+            if (!unsafeChar)
+            {
+                builder?.Append(c);
+                continue;
+            }
+
+            builder ??= new StringBuilder(value, 0, i, value.Length + 8);
+            builder.Append(c switch
+            {
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                _ => "\\u" + ((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture),
+            });
+        }
+
+        return DefuseBlockComments(builder?.ToString() ?? value);
+    }
+
+    private static string DefuseBlockComments(string text)
+        => text.Contains("/*", StringComparison.Ordinal) || text.Contains("*/", StringComparison.Ordinal)
+            ? text.Replace("/*", "/ *", StringComparison.Ordinal).Replace("*/", "* /", StringComparison.Ordinal)
+            : text;
 
     protected static string FormatParameterValue(SqlParameterExpression parameter, object? value)
     {
@@ -328,10 +399,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     {
         foreach (var tag in node.Tags)
         {
-            foreach (var line in tag.Split('\n'))
+            foreach (var line in SplitCommentLines(tag))
             {
                 Append("-- ");
-                Append(line.TrimEnd('\r'));
+                Append(line);
                 Append("\n");
             }
         }
@@ -536,9 +607,22 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             throw new InvalidOperationException($"EF Micro: the constant '{node.Value}' has no type mapping. This is a bug in the query translator.");
         }
 
+        if (node.Value is double.NaN or double.PositiveInfinity or double.NegativeInfinity or float.NaN or float.PositiveInfinity or float.NegativeInfinity)
+        {
+            Append(GenerateNonFiniteLiteral(Convert.ToDouble(node.Value, System.Globalization.CultureInfo.InvariantCulture), node.TypeMapping));
+            return node;
+        }
+
         Append(node.TypeMapping.GenerateSqlLiteral(node.Value));
         return node;
     }
+
+    /// <summary>
+    /// A NaN or infinite floating-point literal, which has no numeric literal syntax: <c>CAST('NaN' AS double precision)</c>
+    /// (PostgreSQL's spelling). Providers whose floating-point types cannot hold these values throw.
+    /// </summary>
+    protected virtual string GenerateNonFiniteLiteral(double value, Storage.TypeMapping mapping)
+        => $"CAST('{(double.IsNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity")}' AS {mapping.StoreType})";
 
     protected internal override SqlExpression VisitFragment(SqlFragmentExpression node)
     {
@@ -560,8 +644,9 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     private void GenerateOperand(SqlExpression operand, int parentPrecedence, bool isRight, SqlBinaryExpression parent)
     {
         var precedence = GetPrecedence(operand);
+        // Comparisons do not chain (PostgreSQL rejects "a > 1 = b"), so a predicate compared with something is parenthesized.
         var needsParentheses = precedence < parentPrecedence
-                               || (precedence == parentPrecedence && isRight && !IsAssociative(parent.OperatorType))
+                               || (precedence == parentPrecedence && (isRight || IsComparison(parent.OperatorType)) && !IsAssociative(parent.OperatorType))
                                || (operand is SqlBinaryExpression child && IsLogical(child.OperatorType) && IsLogical(parent.OperatorType) && child.OperatorType != parent.OperatorType);
         if (needsParentheses)
         {
@@ -576,6 +661,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     }
 
     private static bool IsLogical(SqlBinaryOperator op) => op is SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse;
+
+    private static bool IsComparison(SqlBinaryOperator op)
+        => op is SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
+            or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual;
 
     private static bool IsAssociative(SqlBinaryOperator op)
         => op is SqlBinaryOperator.Add or SqlBinaryOperator.Multiply or SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse
@@ -700,7 +789,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     {
         switch (node.OperatorType)
         {
-            case SqlUnaryOperator.Not when node.Type == typeof(bool):
+            case SqlUnaryOperator.Not when node.Type == typeof(bool) || node.Type == typeof(bool?):
                 Append("NOT (");
                 Visit(node.Operand);
                 Append(")");
@@ -732,7 +821,11 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     private void GenerateUnaryOperand(SqlUnaryExpression node)
     {
-        if (GetPrecedence(node.Operand) < GetPrecedence(node) || node.Operand is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
+        // IS [NOT] NULL of a predicate needs parentheses too ("a > 1 IS NULL" is "a > (1 IS NULL)" on PostgreSQL).
+        var precedence = GetPrecedence(node.Operand);
+        if (precedence < GetPrecedence(node)
+            || (precedence == GetPrecedence(node) && node.OperatorType is SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull)
+            || node.Operand is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
         {
             Append("(");
             Visit(node.Operand);
@@ -898,7 +991,9 @@ public class QuerySqlGenerator : SqlExpressionVisitor
                 }
 
                 var element = new SqlParameterExpression(parameter.Name + "_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), mapping.ClrType, mapping, isNullable: false);
-                AddCollectionParameter(element, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Element, Math.Min(i, count - 1), mapping, SkipNulls: true));
+                // The position, not the value index: the text is reused for every count with the same padded size, so the
+                // padding (repeating the last value) is resolved when the values are bound (CollectionParameterSource.ValueIndex).
+                AddCollectionParameter(element, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Element, i, mapping, SkipNulls: true));
                 Append(ParameterPrefix);
                 Append(element.Name);
             }

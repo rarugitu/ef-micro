@@ -75,6 +75,24 @@ public abstract class LibraryWriteTests(ILibraryFixture fixture)
 
     [Fact]
     [Trait("Requirement", "WRT-5")]
+    public async Task ExecuteUpdate_and_ExecuteDelete_with_Take_zero_affect_nothing()
+    {
+        await using var db = fixture.CreateContext(tenantId: 108);
+        await ArrangeBooksAsync(db, (1m, false), (2m, false), (3m, false));
+        var (skip, take) = (1, 0);
+
+        Assert.Equal(0, await db.Books.OrderBy(b => b.Price).Skip(skip).Take(take).ExecuteUpdateAsync(s => s.SetProperty(b => b.Title, "x"), Ct));
+        Assert.Equal(0, await db.Books.OrderBy(b => b.Price).Skip(skip).Take(take).ExecuteDeleteAsync(Ct));
+        Assert.Equal(0, await db.Books.OrderBy(b => b.Price).Take(take).ExecuteDeleteAsync(Ct));
+        Assert.Equal(["w1", "w2", "w3"], (await AllBooksAsync(db)).Select(b => b.Title));
+
+        take = 1;
+        Assert.Equal(1, await db.Books.OrderBy(b => b.Price).Skip(skip).Take(take).ExecuteDeleteAsync(Ct));
+        Assert.Equal([1m, 3m], (await AllBooksAsync(db)).Select(b => b.Price));
+    }
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
     [Trait("Requirement", "FLT-2")]
     [Trait("Requirement", "FLT-4")]
     public async Task ExecuteDelete_applies_query_filters_unless_ignored()

@@ -117,9 +117,19 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
         var amount = f.ApplyDefaultTypeMapping(arguments[0] is SqlConstantExpression { Value: double d } && d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue && name != "AddMilliseconds"
             ? f.Constant((int)d, typeof(int))
             : arguments[0]);
-        var template = name == "AddMilliseconds"
-            ? "{1} + make_interval(secs => {0} / 1000.0)"
-            : unit is "secs" ? "{1} + make_interval(secs => {0})" : amount.Type == typeof(int) ? "{1} + make_interval(" + unit + " => {0})" : "{1} + make_interval(" + unit + " => {0}::int)";
+
+        // make_interval's whole units are integers; a fractional amount (C#'s AddDays(1.4)) is converted to seconds so the
+        // fraction is kept, as in .NET.
+        var template = name switch
+        {
+            "AddMilliseconds" => "{1} + make_interval(secs => {0} / 1000.0)",
+            "AddSeconds" => "{1} + make_interval(secs => {0})",
+            _ when amount.Type == typeof(int) => "{1} + make_interval(" + unit + " => {0})",
+            "AddDays" => "{1} + make_interval(secs => {0} * 86400)",
+            "AddHours" => "{1} + make_interval(secs => {0} * 3600)",
+            "AddMinutes" => "{1} + make_interval(secs => {0} * 60)",
+            _ => "{1} + make_interval(" + unit + " => {0}::int)",
+        };
         if (type == typeof(DateOnly))
         {
             template = "CAST(" + template + " AS date)";
@@ -127,7 +137,7 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
         else if (type == typeof(TimeOnly))
         {
             return name is "AddHours" or "AddMinutes"
-                ? new SqlTemplateExpression("{1} + make_interval(" + unit + " => {0}::int)", [amount, instance], instance.Type, instance.TypeMapping)
+                ? new SqlTemplateExpression(template, [amount, instance], instance.Type, instance.TypeMapping)
                 : null;
         }
 

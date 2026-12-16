@@ -16,6 +16,9 @@ internal abstract class BindingExpression : Expression
     public sealed override bool CanReduce => false;
 
     protected sealed override Expression VisitChildren(ExpressionVisitor visitor) => this;
+
+    /// <summary>Never the BCL expression printer, which needs reflection metadata that NativeAOT trims (see <see cref="ExpressionPrinter"/>).</summary>
+    public override string ToString() => GetType().Name;
 }
 
 /// <summary>A scalar SQL value of CLR type <see cref="Type"/>.</summary>

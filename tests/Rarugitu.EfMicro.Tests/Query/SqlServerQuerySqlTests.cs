@@ -168,8 +168,12 @@ public sealed class SqlServerQuerySqlTests
             FROM (
                 SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
                 FROM [Authors] AS [a]
+                WHERE @__p_1 > 0
                 ORDER BY [a].[Id]
-                OFFSET @__p_0 ROWS FETCH NEXT @__p_1 ROWS ONLY
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
             ) AS [a0]
             """);
 
@@ -246,7 +250,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(DateOnly_TimeOnly_and_DateTimeOffset_members),
             """
-            SELECT [e].[Id], [e].[Day], [e].[At], [e].[Starts], [e].[Duration]
+            SELECT [e].[Id], [e].[Day], [e].[At], [e].[Starts], [e].[Duration], [e].[Kind]
             FROM [Events] AS [e]
             WHERE DATEPART(year, [e].[Day]) = 2020 AND DATEPART(hour, [e].[At]) > 3 AND DATEPART(day, [e].[Starts]) = 2
             """);
@@ -524,7 +528,7 @@ public sealed class SqlServerQuerySqlTests
             FROM (
                 SELECT TOP(@__p_0) [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
                 FROM [Authors] AS [a]
-                ORDER BY [a].[Name]
+                ORDER BY [a].[Name], [a].[Id]
             ) AS [a0]
             LEFT JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 5.0
             ORDER BY [a0].[Name], [a0].[Id], [b].[Title], [b].[Id]
@@ -770,7 +774,7 @@ public sealed class SqlServerQuerySqlTests
             """
             DECLARE @__Empty_0 uniqueidentifier = '00000000-0000-0000-0000-000000000000';
 
-            SELECT [e].[Id], [e].[Day], [e].[At], [e].[Starts], [e].[Duration]
+            SELECT [e].[Id], [e].[Day], [e].[At], [e].[Starts], [e].[Duration], [e].[Kind]
             FROM [Events] AS [e]
             WHERE [e].[Id] = @__Empty_0
             """);
@@ -787,9 +791,12 @@ public sealed class SqlServerQuerySqlTests
 
             SELECT [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
             FROM [Books] AS [b]
-            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND @__p_1 > 0
             ORDER BY [b].[AuthorId], [b].[Price] DESC
-            OFFSET @__p_0 ROWS FETCH NEXT @__p_1 ROWS ONLY
+            OFFSET @__p_0 ROWS FETCH NEXT CASE
+                WHEN @__p_1 > 0 THEN @__p_1
+                ELSE 1
+            END ROWS ONLY
             """);
 
     [Fact]
@@ -1055,6 +1062,555 @@ public sealed class SqlServerQuerySqlTests
             FROM [Books] AS [b]
             INNER JOIN [Authors] AS [a] ON [b].[AuthorId] = [a].[Id]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = N'x';
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-12")]
+    public void TagWith_line_breaks_and_comment_markers_stay_in_comments()
+        => AssertSql(
+            nameof(TagWith_line_breaks_and_comment_markers_stay_in_comments),
+            """
+            -- one
+            -- two
+            -- three * / four five
+
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-12")]
+    public void Parameter_declarations_escape_line_breaks()
+        => AssertSql(
+            nameof(Parameter_declarations_escape_line_breaks),
+            """
+            DECLARE @__multiLine_0 nvarchar(100) = N'a
+            b */ c';
+
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE [a].[Name] = @__multiLine_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-3")]
+    public void Concat_keeps_constant_members_per_branch()
+        => AssertSql(
+            nameof(Concat_keeps_constant_members_per_branch),
+            """
+            SELECT [a1].[Id], [a1].[Kind]
+            FROM (
+                SELECT [a].[Id], N'first' AS [Kind]
+                FROM [Authors] AS [a]
+                WHERE [a].[Id] = 1
+                UNION ALL
+                SELECT [a0].[Id], N'second' AS [Kind]
+                FROM [Authors] AS [a0]
+                WHERE [a0].[Id] = 2
+            ) AS [a1]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Conditional_of_converted_enum_compared_with_a_column()
+        => AssertSql(
+            nameof(Conditional_of_converted_enum_compared_with_a_column),
+            """
+            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+
+            SELECT [e].[Id]
+            FROM [Events] AS [e]
+            WHERE CASE
+                WHEN DATEPART(year, [e].[Day]) > 2000 THEN N'Talk'
+                ELSE @__kind_0
+            END = [e].[Kind]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteUpdate_conditional_converted_enum()
+        => AssertSql(
+            nameof(ExecuteUpdate_conditional_converted_enum),
+            """
+            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+
+            UPDATE [e]
+            SET [e].[Kind] = CASE
+                WHEN DATEPART(year, [e].[Day]) > 2000 THEN N'Keynote'
+                ELSE @__kind_0
+            END
+            FROM [Events] AS [e];
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void OrderBy_nullable_comparison_is_null_safe()
+        => AssertSql(
+            nameof(OrderBy_nullable_comparison_is_null_safe),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            ORDER BY CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END, [b].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void GroupBy_nullable_comparison_is_null_safe()
+        => AssertSql(
+            nameof(GroupBy_nullable_comparison_is_null_safe),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END AS [Key], COUNT(*) AS [Count]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            GROUP BY CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Projected_comparison_read_through_a_subquery()
+        => AssertSql(
+            nameof(Projected_comparison_read_through_a_subquery),
+            """
+            DECLARE @__p_0 int = 10;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b0].[Id], [b0].[Big]
+            FROM (
+                SELECT TOP(@__p_0) [b].[Id], CASE
+                    WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                    ELSE CAST(0 AS bit)
+                END AS [Big]
+                FROM [Books] AS [b]
+                WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+                ORDER BY [b].[Id]
+            ) AS [b0]
+            WHERE [b0].[Id] > 0
+            ORDER BY [b0].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Conditional_with_a_nullable_comparison_result()
+        => AssertSql(
+            nameof(Conditional_with_a_nullable_comparison_result),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT CASE
+                WHEN [b].[Id] > 2 THEN CASE
+                    WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                    ELSE CAST(0 AS bit)
+                END
+                ELSE CASE
+                    WHEN [b].[IsAvailable] = CAST(1 AS bit) THEN CAST(1 AS bit)
+                    ELSE CAST(0 AS bit)
+                END
+            END
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Comparison_of_two_predicates()
+        => AssertSql(
+            nameof(Comparison_of_two_predicates),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND CASE
+                WHEN [b].[Id] > 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END = CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Predicates_not_equal()
+        => AssertSql(
+            nameof(Predicates_not_equal),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND CASE
+                WHEN [b].[Id] > 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END <> CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Predicate_compared_with_a_nullable_bool_column()
+        => AssertSql(
+            nameof(Predicate_compared_with_a_nullable_bool_column),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND (CASE
+                WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END <> [b].[IsAvailable] OR [b].[IsAvailable] IS NULL)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Nullable_bool_Value_as_a_predicate()
+        => AssertSql(
+            nameof(Nullable_bool_Value_as_a_predicate),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[IsAvailable] = CAST(1 AS bit) AND [b].[Id] > 1
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Not_of_nullable_bool_Value()
+        => AssertSql(
+            nameof(Not_of_nullable_bool_Value),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[IsAvailable] = CAST(0 AS bit)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Not_of_nullable_bool_in_projection()
+        => AssertSql(
+            nameof(Not_of_nullable_bool_in_projection),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT ~[b].[IsAvailable]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Xor_of_bools()
+        => AssertSql(
+            nameof(Xor_of_bools),
+            """
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE [a].[IsActive] <> CASE
+                WHEN [a].[Id] > 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Converted_bool_compared_with_a_bool_column()
+        => AssertSql(
+            nameof(Converted_bool_compared_with_a_bool_column),
+            """
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE CASE
+                WHEN [a].[IsVip] = 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END = [a].[IsActive]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Converted_bool_compared_with_a_predicate()
+        => AssertSql(
+            nameof(Converted_bool_compared_with_a_predicate),
+            """
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE CASE
+                WHEN [a].[IsVip] = 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END <> CASE
+                WHEN [a].[Id] > 1 THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
+            END
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-4")]
+    public void AddDays_and_AddHours_keep_fractions()
+        => AssertSql(
+            nameof(AddDays_and_AddHours_keep_fractions),
+            """
+            DECLARE @__days_0 float = 1.4E0;
+            DECLARE @__cutoff_1 datetime2 = '2024-01-01T00:00:00.0000000';
+            DECLARE @__hours_2 float = 2.5E0;
+            DECLARE @__cutoff_3 datetime2 = '2024-01-01T00:00:00.0000000';
+            DECLARE @__cutoff_4 datetime2 = '2024-01-01T00:00:00.0000000';
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND DATEADD(millisecond, CAST(ROUND((@__days_0 - ROUND(@__days_0, 0, 1)) * 86400000, 0) AS int), DATEADD(day, CAST(@__days_0 AS int), [b].[PublishedAt])) < @__cutoff_1 AND DATEADD(millisecond, CAST(ROUND((@__hours_2 - ROUND(@__hours_2, 0, 1)) * 3600000, 0) AS int), DATEADD(hour, CAST(@__hours_2 AS int), [b].[PublishedAt])) > @__cutoff_3 AND DATEADD(day, 2, [b].[PublishedAt]) > @__cutoff_4
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Equality_with_NaN_is_false_like_CSharp()
+        => AssertSql(
+            nameof(Equality_with_NaN_is_false_like_CSharp),
+            """
+            SELECT [a].[Id]
+            FROM [Authors] AS [a]
+            WHERE [a].[Id] > 0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-5a")]
+    public void Split_query_with_an_unordered_Take_orders_by_the_key()
+        => AssertSql(
+            nameof(Split_query_with_an_unordered_Take_orders_by_the_key),
+            """
+            DECLARE @__p_0 int = 2;
+
+            SELECT [a0].[Id], [a0].[Name], [a0].[Country], [a0].[IsActive], [a0].[IsVip], [a0].[Rating], [a0].[Born], [a0].[Contact_Email], [a0].[Contact_Phone]
+            FROM (
+                SELECT TOP(@__p_0) [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
+                FROM [Authors] AS [a]
+                ORDER BY [a].[Id]
+            ) AS [a0]
+            ORDER BY [a0].[Id]
+
+            DECLARE @__p_0 int = 2;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [a0].[Id], [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
+            FROM (
+                SELECT TOP(@__p_0) [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
+                FROM [Authors] AS [a]
+                ORDER BY [a].[Id]
+            ) AS [a0]
+            INNER JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            ORDER BY [a0].[Id], [b].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-3")]
+    public void Single_query_paged_include_breaks_ties_by_the_key()
+        => AssertSql(
+            nameof(Single_query_paged_include_breaks_ties_by_the_key),
+            """
+            DECLARE @__p_0 int = 1;
+            DECLARE @__p_1 int = 2;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [a0].[Id], [a0].[Name], [a0].[Country], [a0].[IsActive], [a0].[IsVip], [a0].[Rating], [a0].[Born], [a0].[Contact_Email], [a0].[Contact_Phone], [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
+            FROM (
+                SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
+                FROM [Authors] AS [a]
+                WHERE @__p_1 > 0
+                ORDER BY [a].[Country], [a].[Id]
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
+            ) AS [a0]
+            LEFT JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            ORDER BY [a0].[Country], [a0].[Id], [b].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-4")]
+    public void DateTime_UTC_literal()
+        => AssertSql(
+            nameof(DateTime_UTC_literal),
+            """
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[PublishedAt] > '2020-01-01T00:00:00.0000000'
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Skip_and_Take_with_a_zero_count),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND @__p_1 > 0
+            ORDER BY [b].[Id]
+            OFFSET @__p_0 ROWS FETCH NEXT CASE
+                WHEN @__p_1 > 0 THEN @__p_1
+                ELSE 1
+            END ROWS ONLY
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Take_alone_with_a_zero_count()
+        => AssertSql(
+            nameof(Take_alone_with_a_zero_count),
+            """
+            DECLARE @__p_0 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT TOP(@__p_0) [b].[Id]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            ORDER BY [b].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Count_over_Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Count_over_Skip_and_Take_with_a_zero_count),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT COUNT(*)
+            FROM (
+                SELECT [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
+                FROM [Books] AS [b]
+                WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND @__p_1 > 0
+                ORDER BY [b].[Id]
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
+            ) AS [b0]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-3")]
+    public void Include_on_a_root_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(Include_on_a_root_paged_with_Skip_and_Take),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [a0].[Id], [a0].[Name], [a0].[Country], [a0].[IsActive], [a0].[IsVip], [a0].[Rating], [a0].[Born], [a0].[Contact_Email], [a0].[Contact_Phone], [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
+            FROM (
+                SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
+                FROM [Authors] AS [a]
+                WHERE @__p_1 > 0
+                ORDER BY [a].[Id]
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
+            ) AS [a0]
+            LEFT JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            ORDER BY [a0].[Id], [b].[Id]
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void GroupBy_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(GroupBy_paged_with_Skip_and_Take),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            SELECT [b].[AuthorId], COUNT(*) AS [Count]
+            FROM [Books] AS [b]
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
+            GROUP BY [b].[AuthorId]
+            HAVING @__p_1 > 0
+            ORDER BY [b].[AuthorId]
+            OFFSET @__p_0 ROWS FETCH NEXT CASE
+                WHEN @__p_1 > 0 THEN @__p_1
+                ELSE 1
+            END ROWS ONLY
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteDelete_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteDelete_with_Skip_and_Take),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            DELETE FROM [b0]
+            FROM [Books] AS [b0]
+            WHERE [b0].[Id] IN (
+                SELECT [b].[Id]
+                FROM [Books] AS [b]
+                WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND @__p_1 > 0
+                ORDER BY [b].[Id]
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
+            );
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteUpdate_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteUpdate_with_Skip_and_Take),
+            """
+            DECLARE @__p_0 int = 2;
+            DECLARE @__p_1 int = 0;
+            DECLARE @__Value_2 int = 1;
+            DECLARE @__ef_filter_TenantId_0 int = 1;
+
+            UPDATE [b0]
+            SET [b0].[Pages] = @__Value_2
+            FROM [Books] AS [b0]
+            WHERE [b0].[Id] IN (
+                SELECT [b].[Id]
+                FROM [Books] AS [b]
+                WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND @__p_1 > 0
+                ORDER BY [b].[Id]
+                OFFSET @__p_0 ROWS FETCH NEXT CASE
+                    WHEN @__p_1 > 0 THEN @__p_1
+                    ELSE 1
+                END ROWS ONLY
+            );
             """);
 
     [Fact]

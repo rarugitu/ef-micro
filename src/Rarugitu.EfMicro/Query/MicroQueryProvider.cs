@@ -55,7 +55,7 @@ internal class MicroQueryable<TElement>(MicroQueryProvider provider, Expression 
     public IAsyncEnumerator<TElement> GetAsyncEnumerator(CancellationToken cancellationToken = default)
         => provider.EnumerateAsync<TElement>(Expression, cancellationToken).GetAsyncEnumerator(cancellationToken);
 
-    public override string ToString() => Expression.ToString();
+    public override string ToString() => ExpressionPrinter.Print(Expression, int.MaxValue);
 }
 
 /// <summary>The result of <c>Include</c>, which <c>ThenInclude</c> continues from.</summary>

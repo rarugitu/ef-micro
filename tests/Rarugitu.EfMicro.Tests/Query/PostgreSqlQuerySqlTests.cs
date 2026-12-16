@@ -233,7 +233,7 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(DateOnly_TimeOnly_and_DateTimeOffset_members),
             """
-            SELECT "e"."Id", "e"."Day", "e"."At", "e"."Starts", "e"."Duration"
+            SELECT "e"."Id", "e"."Day", "e"."At", "e"."Starts", "e"."Duration", "e"."Kind"
             FROM "Events" AS "e"
             WHERE date_part('year', "e"."Day")::int = 2020 AND date_part('hour', "e"."At")::int > 3 AND date_part('day', ("e"."Starts" AT TIME ZONE 'UTC'))::int = 2
             """);
@@ -508,7 +508,7 @@ public sealed class PostgreSqlQuerySqlTests
             FROM (
                 SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
                 FROM "Authors" AS "a"
-                ORDER BY "a"."Name"
+                ORDER BY "a"."Name", "a"."Id"
                 LIMIT @__p_0
             ) AS "a0"
             LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 5.0
@@ -755,7 +755,7 @@ public sealed class PostgreSqlQuerySqlTests
             """
             -- @__Empty_0='00000000-0000-0000-0000-000000000000'
 
-            SELECT "e"."Id", "e"."Day", "e"."At", "e"."Starts", "e"."Duration"
+            SELECT "e"."Id", "e"."Day", "e"."At", "e"."Starts", "e"."Duration", "e"."Kind"
             FROM "Events" AS "e"
             WHERE "e"."Id" = @__Empty_0
             """);
@@ -1036,6 +1036,486 @@ public sealed class PostgreSqlQuerySqlTests
             DELETE FROM "Books" AS "b"
             USING "Authors" AS "a"
             WHERE "b"."AuthorId" = "a"."Id" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "a"."Name" = 'x';
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-12")]
+    public void TagWith_line_breaks_and_comment_markers_stay_in_comments()
+        => AssertSql(
+            nameof(TagWith_line_breaks_and_comment_markers_stay_in_comments),
+            """
+            -- one
+            -- two
+            -- three * / four five
+
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-12")]
+    public void Parameter_declarations_escape_line_breaks()
+        => AssertSql(
+            nameof(Parameter_declarations_escape_line_breaks),
+            """
+            -- @__multiLine_0='a\r\nb * / c'
+
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            WHERE "a"."Name" = @__multiLine_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-3")]
+    public void Concat_keeps_constant_members_per_branch()
+        => AssertSql(
+            nameof(Concat_keeps_constant_members_per_branch),
+            """
+            SELECT "a1"."Id", "a1"."Kind"
+            FROM (
+                SELECT "a"."Id", 'first' AS "Kind"
+                FROM "Authors" AS "a"
+                WHERE "a"."Id" = 1
+                UNION ALL
+                SELECT "a0"."Id", 'second' AS "Kind"
+                FROM "Authors" AS "a0"
+                WHERE "a0"."Id" = 2
+            ) AS "a1"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Conditional_of_converted_enum_compared_with_a_column()
+        => AssertSql(
+            nameof(Conditional_of_converted_enum_compared_with_a_column),
+            """
+            -- @__kind_0='Workshop'
+
+            SELECT "e"."Id"
+            FROM "Events" AS "e"
+            WHERE CASE
+                WHEN date_part('year', "e"."Day")::int > 2000 THEN 'Talk'
+                ELSE @__kind_0
+            END = "e"."Kind"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteUpdate_conditional_converted_enum()
+        => AssertSql(
+            nameof(ExecuteUpdate_conditional_converted_enum),
+            """
+            -- @__kind_0='Workshop'
+
+            UPDATE "Events" AS "e"
+            SET "Kind" = CASE
+                WHEN date_part('year', "e"."Day")::int > 2000 THEN 'Keynote'
+                ELSE @__kind_0
+            END;
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void OrderBy_nullable_comparison_is_null_safe()
+        => AssertSql(
+            nameof(OrderBy_nullable_comparison_is_null_safe),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY COALESCE("b"."Pages" > 3, FALSE), "b"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void GroupBy_nullable_comparison_is_null_safe()
+        => AssertSql(
+            nameof(GroupBy_nullable_comparison_is_null_safe),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT COALESCE("b"."Pages" > 3, FALSE) AS "Key", COUNT(*)::int AS "Count"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            GROUP BY COALESCE("b"."Pages" > 3, FALSE)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Projected_comparison_read_through_a_subquery()
+        => AssertSql(
+            nameof(Projected_comparison_read_through_a_subquery),
+            """
+            -- @__p_0='10'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b0"."Id", "b0"."Big"
+            FROM (
+                SELECT "b"."Id", COALESCE("b"."Pages" > 3, FALSE) AS "Big"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_0
+            ) AS "b0"
+            WHERE "b0"."Id" > 0
+            ORDER BY "b0"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Conditional_with_a_nullable_comparison_result()
+        => AssertSql(
+            nameof(Conditional_with_a_nullable_comparison_result),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT CASE
+                WHEN "b"."Id" > 2 THEN COALESCE("b"."Pages" > 3, FALSE)
+                ELSE COALESCE("b"."IsAvailable" = TRUE, FALSE)
+            END
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Comparison_of_two_predicates()
+        => AssertSql(
+            nameof(Comparison_of_two_predicates),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND ("b"."Id" > 1) = COALESCE("b"."Pages" > 3, FALSE)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Predicates_not_equal()
+        => AssertSql(
+            nameof(Predicates_not_equal),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND ("b"."Id" > 1) <> COALESCE("b"."Pages" > 3, FALSE)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Predicate_compared_with_a_nullable_bool_column()
+        => AssertSql(
+            nameof(Predicate_compared_with_a_nullable_bool_column),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND (COALESCE("b"."Pages" > 3, FALSE) <> "b"."IsAvailable" OR "b"."IsAvailable" IS NULL)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Nullable_bool_Value_as_a_predicate()
+        => AssertSql(
+            nameof(Nullable_bool_Value_as_a_predicate),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."IsAvailable" AND "b"."Id" > 1
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Not_of_nullable_bool_Value()
+        => AssertSql(
+            nameof(Not_of_nullable_bool_Value),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND NOT ("b"."IsAvailable")
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Not_of_nullable_bool_in_projection()
+        => AssertSql(
+            nameof(Not_of_nullable_bool_in_projection),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT NOT ("b"."IsAvailable")
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Xor_of_bools()
+        => AssertSql(
+            nameof(Xor_of_bools),
+            """
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            WHERE "a"."IsActive" <> ("a"."Id" > 1)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Converted_bool_compared_with_a_bool_column()
+        => AssertSql(
+            nameof(Converted_bool_compared_with_a_bool_column),
+            """
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            WHERE ("a"."IsVip" = 1) = "a"."IsActive"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "VAL-5")]
+    public void Converted_bool_compared_with_a_predicate()
+        => AssertSql(
+            nameof(Converted_bool_compared_with_a_predicate),
+            """
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            WHERE ("a"."IsVip" = 1) <> ("a"."Id" > 1)
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-4")]
+    public void AddDays_and_AddHours_keep_fractions()
+        => AssertSql(
+            nameof(AddDays_and_AddHours_keep_fractions),
+            """
+            -- @__days_0='1.4'
+            -- @__cutoff_1='2024-01-01T00:00:00Z'
+            -- @__hours_2='2.5'
+            -- @__cutoff_3='2024-01-01T00:00:00Z'
+            -- @__cutoff_4='2024-01-01T00:00:00Z'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND ("b"."PublishedAt" + make_interval(secs => @__days_0 * 86400)) < @__cutoff_1 AND ("b"."PublishedAt" + make_interval(secs => @__hours_2 * 3600)) > @__cutoff_3 AND ("b"."PublishedAt" + make_interval(days => 2)) > @__cutoff_4
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-7")]
+    public void Equality_with_NaN_is_false_like_CSharp()
+        => AssertSql(
+            nameof(Equality_with_NaN_is_false_like_CSharp),
+            """
+            SELECT "a"."Id"
+            FROM "Authors" AS "a"
+            WHERE "a"."Id" > 0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-5a")]
+    public void Split_query_with_an_unordered_Take_orders_by_the_key()
+        => AssertSql(
+            nameof(Split_query_with_an_unordered_Take_orders_by_the_key),
+            """
+            -- @__p_0='2'
+
+            SELECT "a0"."Id", "a0"."Name", "a0"."Country", "a0"."IsActive", "a0"."IsVip", "a0"."Rating", "a0"."Born", "a0"."Contact_Email", "a0"."Contact_Phone"
+            FROM (
+                SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
+                FROM "Authors" AS "a"
+                ORDER BY "a"."Id"
+                LIMIT @__p_0
+            ) AS "a0"
+            ORDER BY "a0"."Id"
+
+            -- @__p_0='2'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "a0"."Id", "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+            FROM (
+                SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
+                FROM "Authors" AS "a"
+                ORDER BY "a"."Id"
+                LIMIT @__p_0
+            ) AS "a0"
+            INNER JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "a0"."Id", "b"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-3")]
+    public void Single_query_paged_include_breaks_ties_by_the_key()
+        => AssertSql(
+            nameof(Single_query_paged_include_breaks_ties_by_the_key),
+            """
+            -- @__p_0='1'
+            -- @__p_1='2'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "a0"."Id", "a0"."Name", "a0"."Country", "a0"."IsActive", "a0"."IsVip", "a0"."Rating", "a0"."Born", "a0"."Contact_Email", "a0"."Contact_Phone", "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+            FROM (
+                SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
+                FROM "Authors" AS "a"
+                ORDER BY "a"."Country", "a"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            ) AS "a0"
+            LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "a0"."Country", "a0"."Id", "b"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-4")]
+    public void DateTime_UTC_literal()
+        => AssertSql(
+            nameof(DateTime_UTC_literal),
+            """
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."PublishedAt" > TIMESTAMPTZ '2020-01-01 00:00:00Z'
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Skip_and_Take_with_a_zero_count),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "b"."Id"
+            LIMIT @__p_1 OFFSET @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Take_alone_with_a_zero_count()
+        => AssertSql(
+            nameof(Take_alone_with_a_zero_count),
+            """
+            -- @__p_0='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."Id"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "b"."Id"
+            LIMIT @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void Count_over_Skip_and_Take_with_a_zero_count()
+        => AssertSql(
+            nameof(Count_over_Skip_and_Take_with_a_zero_count),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT COUNT(*)::int
+            FROM (
+                SELECT "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            ) AS "b0"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "REL-3")]
+    public void Include_on_a_root_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(Include_on_a_root_paged_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "a0"."Id", "a0"."Name", "a0"."Country", "a0"."IsActive", "a0"."IsVip", "a0"."Rating", "a0"."Born", "a0"."Contact_Email", "a0"."Contact_Phone", "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
+            FROM (
+                SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
+                FROM "Authors" AS "a"
+                ORDER BY "a"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            ) AS "a0"
+            LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            ORDER BY "a0"."Id", "b"."Id"
+            """);
+
+    [Fact]
+    [Trait("Requirement", "QRY-2")]
+    public void GroupBy_paged_with_Skip_and_Take()
+        => AssertSql(
+            nameof(GroupBy_paged_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            SELECT "b"."AuthorId", COUNT(*)::int AS "Count"
+            FROM "Books" AS "b"
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+            GROUP BY "b"."AuthorId"
+            ORDER BY "b"."AuthorId"
+            LIMIT @__p_1 OFFSET @__p_0
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteDelete_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteDelete_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__ef_filter_TenantId_0='1'
+
+            DELETE FROM "Books" AS "b0"
+            WHERE "b0"."Id" IN (
+                SELECT "b"."Id"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            );
+            """);
+
+    [Fact]
+    [Trait("Requirement", "WRT-5")]
+    public void ExecuteUpdate_with_Skip_and_Take()
+        => AssertSql(
+            nameof(ExecuteUpdate_with_Skip_and_Take),
+            """
+            -- @__p_0='2'
+            -- @__p_1='0'
+            -- @__Value_2='1'
+            -- @__ef_filter_TenantId_0='1'
+
+            UPDATE "Books" AS "b0"
+            SET "Pages" = @__Value_2
+            WHERE "b0"."Id" IN (
+                SELECT "b"."Id"
+                FROM "Books" AS "b"
+                WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
+                ORDER BY "b"."Id"
+                LIMIT @__p_1 OFFSET @__p_0
+            );
             """);
 
     [Fact]

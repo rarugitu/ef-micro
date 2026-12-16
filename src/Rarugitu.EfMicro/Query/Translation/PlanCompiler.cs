@@ -22,6 +22,7 @@ internal sealed class PlanCompiler
     private readonly bool _split;
     private readonly List<Statement> _statements = [];
     private readonly List<CollectionNode?> _nodes = [];
+    private int _includeCollections;
 
     public PlanCompiler(QueryTranslator translator)
     {
@@ -45,6 +46,13 @@ internal sealed class PlanCompiler
         var hasCollections = QueryTranslator.HasCollections(root.Projection);
         if (hasCollections)
         {
+            if ((root.Select.Limit is not null || root.Select.Offset is not null) && root.Identifier is not null)
+            {
+                // The page must be the same rows every time it is evaluated (once per split statement, REL-5a): the key
+                // breaks ties of a partial ordering, or orders an unordered Take.
+                root.Select = root.Select.WithOrderings(AppendOrderings(root.Select.Orderings, [], root.Identifier));
+            }
+
             if (root.Select.Limit is not null || root.Select.Offset is not null || root.Select.IsDistinct || root.Select.GroupBy.Count > 0)
             {
                 root = _translator.Pushdown(root);
@@ -97,8 +105,8 @@ internal sealed class PlanCompiler
             ThrowOnEmptyScalar = root.ThrowOnEmptyScalar,
             ElementType = root.ElementType,
             RuntimeParameters = _context.RuntimeParameters.Values.ToArray(),
-            WarnMultipleCollections = !_split && nodes.Length >= 2,
-            WarningQueryText = nodes.Length >= 2 ? TranslationErrors.Print(root.Projection) : null,
+            WarnMultipleCollections = !_split && _includeCollections >= 2,
+            WarningQuery = !_split && _includeCollections >= 2 ? root.Projection : null,
         };
     }
 
@@ -169,7 +177,7 @@ internal sealed class PlanCompiler
     private Expression ReadScalar(ScalarBinding scalar, Level level, string? nameHint, bool allowNull = false)
     {
         var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
-        if (_context.Provider.SupportsBooleanPredicatesInProjection && IsCondition(sql) && SqlNullability.IsNullable(sql))
+        if (_context.Provider.SupportsBooleanPredicatesInProjection && sql.Type == typeof(bool) && IsCondition(sql) && SqlNullability.IsNullable(sql))
         {
             // A comparison with NULL is unknown; C# results are false.
             sql = Sql.Function("COALESCE", [sql, new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping)], typeof(bool), Sql.BoolTypeMapping, isNullable: false);
@@ -247,6 +255,7 @@ internal sealed class PlanCompiler
                 $"EF Micro: the collection '{include.Navigation!.DeclaringEntityType.DisplayName}.{include.Navigation.Name}' cannot be included because the query results have no key.");
         }
 
+        _includeCollections++;
         var inner = _translator.CreateIncludeQuery(parent, include);
         var (childLevel, projection) = JoinCollection(level, inner);
         var index = _nodes.Count;

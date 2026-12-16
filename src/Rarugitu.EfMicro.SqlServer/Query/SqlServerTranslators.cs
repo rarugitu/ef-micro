@@ -112,9 +112,33 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
         {
             { Type: var t } when t == typeof(int) => arguments[0],
             SqlConstantExpression { Value: double d } when d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue => f.Constant((int)d, typeof(int)),
-            _ => f.Convert(arguments[0], typeof(int)),
+            _ => null,
         };
-        return new SqlTemplateExpression("DATEADD(" + part + ", {0}, {1})", [f.ApplyDefaultTypeMapping(amount), instance], instance.Type, instance.TypeMapping);
+        if (amount is not null)
+        {
+            return new SqlTemplateExpression("DATEADD(" + part + ", {0}, {1})", [f.ApplyDefaultTypeMapping(amount), instance], instance.Type, instance.TypeMapping);
+        }
+
+        // DATEADD takes whole units (it truncates a fraction), while .NET keeps it (AddDays(1.4) adds 1 day 9.6 hours): add
+        // the whole units, then the fraction in milliseconds (precision: 1 ms). Sub-millisecond parts of AddMilliseconds
+        // are truncated.
+        var value = f.ApplyDefaultTypeMapping(arguments[0]);
+        var millisecondsPerUnit = part switch
+        {
+            "day" => "86400000",
+            "hour" => "3600000",
+            "minute" => "60000",
+            "second" => "1000",
+            _ => null,
+        };
+        var whole = "DATEADD(" + part + ", CAST({0} AS int), {1})";
+        return millisecondsPerUnit is null
+            ? new SqlTemplateExpression(whole, [value, instance], instance.Type, instance.TypeMapping)
+            : new SqlTemplateExpression(
+                "DATEADD(millisecond, CAST(ROUND(({0} - ROUND({0}, 0, 1)) * " + millisecondsPerUnit + ", 0) AS int), " + whole + ")",
+                [value, instance],
+                instance.Type,
+                instance.TypeMapping);
     }
 
     private static SqlExpression? TranslateString(SqlExpression? instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
