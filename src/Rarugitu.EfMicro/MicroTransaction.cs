@@ -49,6 +49,30 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         await EndAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Whether the provider supports savepoints (TX-6). Both SQL Server and PostgreSQL do.</summary>
+    public bool SupportsSavepoints => DbTransaction.SupportsSavepoints;
+
+    /// <summary>Creates a savepoint to roll back to later (TX-6).</summary>
+    public async Task CreateSavepointAsync(string name, CancellationToken cancellationToken = default)
+    {
+        EnsureSavepointsUsable(name);
+        await DbTransaction.SaveAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Rolls back everything done after the savepoint; the transaction stays active (TX-6).</summary>
+    public async Task RollbackToSavepointAsync(string name, CancellationToken cancellationToken = default)
+    {
+        EnsureSavepointsUsable(name);
+        await DbTransaction.RollbackAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Releases (forgets) a savepoint (TX-6). A no-op on SQL Server, which has no release statement.</summary>
+    public async Task ReleaseSavepointAsync(string name, CancellationToken cancellationToken = default)
+    {
+        EnsureSavepointsUsable(name);
+        await DbTransaction.ReleaseAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
@@ -102,6 +126,16 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         _manager.OnTransactionEnded(this);
         await DbTransaction.DisposeAsync().ConfigureAwait(false);
         await ConnectionManager.ReleaseTransactionConnectionAsync(_connection, _ownsConnection, _closeConnection).ConfigureAwait(false);
+    }
+
+    private void EnsureSavepointsUsable(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        EnsureActive();
+        if (!SupportsSavepoints)
+        {
+            throw new NotSupportedException("EF Micro: the database provider does not support savepoints.");
+        }
     }
 
     private void EnsureActive()
