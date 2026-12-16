@@ -1,0 +1,207 @@
+# EF Micro: Implementation Architecture (V1)
+
+This document is the contract for implementing [PRD.md](PRD.md). The PRD says **what** to build; this says **where and how**. If the two conflict, the PRD wins. In that case, update this document.
+
+## 1. Repository layout
+
+```
+EfMicro.slnx
+Directory.Build.props            # shared settings (see §2)
+Directory.Packages.props         # central package management, all versions pinned here
+src/
+  Rarugitu.EfMicro/              # core library (net10.0)
+  Rarugitu.EfMicro.Generator/    # Roslyn incremental source generator + analyzers (netstandard2.0)
+  Rarugitu.EfMicro.SqlServer/    # SQL Server provider (net10.0)
+  Rarugitu.EfMicro.PostgreSql/   # PostgreSQL provider (net10.0)
+tests/
+  Rarugitu.EfMicro.Tests/                 # unit tests: model building, SQL text per provider, no database
+  Rarugitu.EfMicro.IntegrationTests/      # real databases via Testcontainers (net10.0;net11.0)
+  Rarugitu.EfMicro.Generator.Tests/       # generator/analyzer tests
+samples/
+  Rarugitu.EfMicro.AotSample/    # NativeAOT console app exercising every V1 feature against PostgreSQL
+benchmarks/
+  Rarugitu.EfMicro.Benchmarks/   # BenchmarkDotNet vs Dapper, EF Core 10, linq2db
+```
+
+The core package ships the generator in `analyzers/dotnet/cs`. Inside the repo, projects reference the generator as `<ProjectReference ... OutputItemType="Analyzer" ReferenceOutputAssembly="false" />`.
+
+## 2. Build settings
+
+- Libraries target `net10.0` only. Integration tests target `net10.0;net11.0`. The installed SDK is 11.0.x, and the .NET 10 runtime is also installed.
+- `Nullable=enable`, `LangVersion=latest`, `ImplicitUsings=enable`, `TreatWarningsAsErrors=true` in `src/`.
+- `IsAotCompatible=true` on all `src/` runtime libraries. This turns on the trim, AOT and single-file analyzers, and **zero warnings is a hard requirement**.
+- No `Reflection.Emit`, no `Assembly.GetTypes()` scanning, no `MakeGenericType`/`MakeGenericMethod` on runtime-chosen types without proper annotations.
+- The generator references `Microsoft.CodeAnalysis.CSharp` **4.14.0**, so it works with the .NET 10 SDK compiler too.
+- Package versions (central management): Microsoft.Data.SqlClient 8.0.0, Npgsql 11.0.0, Microsoft.Extensions.* 10.0.x (the library targets net10.0, so use the latest 10.0.x and not 11.x), xunit.v3 4.0.4, xunit.runner.visualstudio 4.0.2, Microsoft.NET.Test.Sdk 18.13.0, Testcontainers.PostgreSql/MsSql 4.17.0, BenchmarkDotNet 0.15.8, Dapper 2.1.100, EF Core 10.0.16, Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0.
+
+## 3. Namespaces
+
+| Namespace | Contents |
+|---|---|
+| `Rarugitu.EfMicro` | Everything a user types: `MicroContext`, `MicroSet<T>`, options and builders, `ModelBuilder` and the builders, queryable extensions, `MicroFunctions`, attributes, exceptions, DI extensions, `UseSqlServer`/`UseNpgsql` extension methods |
+| `Rarugitu.EfMicro.Metadata` | Read-only model: `IModel`, `IEntityType`, `IProperty`, `INavigation`, `IComplexProperty`, `ValueConverter` |
+| `Rarugitu.EfMicro.Query` | LINQ pipeline: parameter extraction, plan cache, translation, shapers |
+| `Rarugitu.EfMicro.Query.Sql` | SQL syntax tree (§6) |
+| `Rarugitu.EfMicro.Update` | Entity writes (insert/update/delete commands) |
+| `Rarugitu.EfMicro.Storage` | Connections, transactions, command execution, type mapping |
+| `Rarugitu.EfMicro.Providers` | Provider SPI (§7), public but marked `[Experimental("EFMICRO001")]` |
+| `Rarugitu.EfMicro.Diagnostics` | Logging events, `ActivitySource`, `Meter` |
+| `Rarugitu.EfMicro.Internal` | Generated-code contract (§8), `[EditorBrowsable(Never)]` |
+
+Everything not meant for users is `internal`. The provider assemblies get `InternalsVisibleTo` only where unavoidable; prefer the public SPI.
+
+## 4. Public API (shape is fixed; mirror EF Core 10 names)
+
+```csharp
+public abstract class MicroContext : IDisposable, IAsyncDisposable
+{
+    protected MicroContext(MicroContextOptions options);
+    protected MicroContext();                                    // then OnConfiguring must configure a provider
+    protected virtual void OnConfiguring(MicroContextOptionsBuilder optionsBuilder);
+    protected virtual void OnModelCreating(ModelBuilder modelBuilder);
+    protected virtual void ConfigureConventions(ModelConfigurationBuilder configurationBuilder);
+    public MicroSet<TEntity> Set<[DynamicallyAccessedMembers(Entity)] TEntity>() where TEntity : class;
+    public IModel Model { get; }
+    public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel = IsolationLevel.Unspecified, CancellationToken cancellationToken = default);
+    public MicroTransaction? CurrentTransaction { get; }
+    public MicroContext UseTransaction(DbTransaction? transaction);      // external ADO.NET transaction (TX-4)
+}
+// MicroSet<T> properties on a derived context may be auto-properties ({ get; set; } / { get; init; });
+// the base constructor initialises them (generated code when available, otherwise trim-safe reflection on the context type).
+
+public sealed class MicroSet<TEntity> : IQueryable<TEntity>, IAsyncEnumerable<TEntity>, IOrderedQueryable<TEntity> where TEntity : class
+{
+    ValueTask<TEntity?> FindAsync(params object?[]? keyValues);
+    ValueTask<TEntity?> FindAsync(object?[]? keyValues, CancellationToken cancellationToken);
+    Task InsertAsync(TEntity entity, CancellationToken cancellationToken = default);
+    Task InsertRangeAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default);
+    Task UpdateAsync(TEntity entity, CancellationToken cancellationToken = default);
+    Task UpdateAsync<TProperties>(TEntity entity, Expression<Func<TEntity, TProperties>> properties, CancellationToken cancellationToken = default); // WRT-9
+    Task DeleteAsync(TEntity entity, CancellationToken cancellationToken = default);
+}
+
+public sealed class MicroTransaction : IAsyncDisposable, IDisposable   // CommitAsync, RollbackAsync, DbTransaction
+public class MicroContextOptions / MicroContextOptions<TContext>
+public class MicroContextOptionsBuilder / MicroContextOptionsBuilder<TContext>
+    // UseLoggerFactory, EnableSensitiveDataLogging, UseNamingConvention(NamingConvention),
+    // UseSnakeCaseNamingConvention, UseLowerCaseNamingConvention
+public enum NamingConvention { AsIs, SnakeCase, LowerCase }
+
+// Provider entry points (in the provider assemblies, namespace Rarugitu.EfMicro):
+UseSqlServer(string connectionString, Action<SqlServerOptionsBuilder>? = null)
+UseSqlServer(DbConnection connection, ...)
+UseNpgsql(string connectionString, ...), UseNpgsql(NpgsqlDataSource dataSource, ...), UseNpgsql(DbConnection connection, ...)
+
+// DI (namespace Rarugitu.EfMicro, in the core assembly):
+services.AddMicroContext<TContext>(Action<MicroContextOptionsBuilder<TContext>> configure, ServiceLifetime contextLifetime = ServiceLifetime.Scoped)
+services.AddMicroContextFactory<TContext>(...)            // IMicroContextFactory<TContext>.CreateContext()
+
+// Queryable extensions (static class MicroQueryableExtensions), with EF Core 10 signatures:
+ToListAsync, ToArrayAsync, ToDictionaryAsync, FirstAsync, FirstOrDefaultAsync, SingleAsync, SingleOrDefaultAsync,
+LastAsync, LastOrDefaultAsync, AnyAsync, AllAsync, CountAsync, LongCountAsync, SumAsync, MinAsync, MaxAsync,
+AverageAsync, ContainsAsync, AsAsyncEnumerable,
+Include / ThenInclude (IIncludableQueryable<TEntity, TProperty>), AsSplitQuery, AsSingleQuery,
+IgnoreQueryFilters(), IgnoreQueryFilters(IReadOnlyCollection<string> filterNames), TagWith(string), ToQueryString(),
+ExecuteUpdateAsync(Action<UpdateSettersBuilder<TSource>> setPropertyCalls, CancellationToken),
+ExecuteDeleteAsync(CancellationToken)
+
+public static class MicroFunctions { bool Like(string? matchExpression, string? pattern); bool Like(string?, string?, string? escapeCharacter); }
+// Attributes: PrimaryKeyAttribute, KeylessAttribute, PrecisionAttribute, UnicodeAttribute
+// Exceptions: MicroException (base), MicroConcurrencyException, MicroUpdateException
+```
+
+Model building (EF names): `ModelBuilder.Entity<T>()`, `Entity<T>(Action<EntityTypeBuilder<T>>)`, `ApplyConfiguration<T>(IEntityTypeConfiguration<T>)`, `Ignore<T>()`. `EntityTypeBuilder<T>` has: `ToTable(name, schema)`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `Ignore`, `HasOne(...).WithMany(...)/WithOne(...).HasForeignKey(...)`, `HasMany(...).WithOne(...).HasForeignKey(...)`, `ComplexProperty(...)`, `HasQueryFilter(filter)`, `HasQueryFilter(name, filter, applyToWrites: false)`, `HasTrigger(name)`. `PropertyBuilder<TProperty>` has: `HasColumnName`, `HasColumnType`, `HasConversion<TProvider>()`, `HasConversion(ValueConverter)`, `HasConversion<TProvider>(toProvider, fromProvider)`, `IsRequired`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedOnAdd`, `ValueGeneratedOnAddOrUpdate`, `ValueGeneratedNever`. `ModelConfigurationBuilder.Properties<T>().HaveConversion<...>()`.
+
+Public facades (`MicroContext`, `MicroSet<T>`, the extension classes) stay **thin**. They delegate to internal services (`IQueryPipeline`, `IUpdatePipeline`, `IConnectionManager`) so each area can be implemented in its own folder.
+
+## 5. Runtime services per context type
+
+A context **type** gets one immutable `ContextServices` bundle, built lazily, cached in a static `ConcurrentDictionary<(Type, options identity), ...>`, and thread-safe. It holds the `IModel`, provider, type mapping source, query plan cache, logger and diagnostics.
+
+A context **instance** holds only: a reference to the bundle, the options, the current transaction/connection state, and a concurrency guard. Creating one must be O(1) (CTX-3).
+
+Connections (CTX-4, TX-1..TX-6):
+- With no transaction, every operation opens its own connection (from `DbDataSource`, or a new pooled `SqlConnection`) and disposes it afterwards. That makes concurrent operations safe.
+- With a `MicroTransaction` or `UseTransaction` active, every operation uses that connection. A second concurrent operation throws `InvalidOperationException("A second operation was started on this context instance while a transaction is active...")`.
+- When the user supplies a `DbConnection`, EF Micro never disposes it. It opens the connection if it's closed and restores the previous state afterwards.
+
+## 6. Query pipeline (`Query/`, `Query/Sql/`)
+
+1. **Parameter extraction.** Walk the expression and replace every evaluatable subtree (closure field access, locals, method calls not depending on query roots or lambda parameters) with a `QueryParameterExpression(name, type)`, collecting the values. Constants written literally in the query stay constants. A constant holding a `MicroContext` (from filters built in `OnModelCreating`) is **rebound to the executing context instance** (FLT-3).
+2. **Plan cache.** Key on the parameterized expression's structural shape (a custom `ExpressionEqualityComparer`) plus the options that affect translation (ignored filters, split, tags). A hit does no translation work (QRY-10).
+3. **Preprocessing.** Normalize (inline `Queryable.Where` chains etc.), apply global query filters to every entity reference (top level, navigation joins, Include, subqueries) unless ignored, expand navigations into joins or subqueries, and collect Include trees.
+4. **Translation** into the SQL syntax tree (`SelectExpression`) plus a **shaper**: an expression that builds results from a `DbDataReader` and is compiled to a delegate. Anything untranslatable throws `InvalidOperationException` with the expression text, the reason and a hint (QRY-8). Client evaluation is allowed only in the final projection.
+5. **SQL generation.** The provider renders the tree to a string once per plan. Parameters that are collections (`Contains`) are rendered per execution: SQL Server expands them to `IN (@p0_0, …)`, padded to powers of two (and switches strategy when the 2,100-parameter limit is near); PostgreSQL uses `= ANY(@p)` with an array parameter.
+6. **Execution and materialization.** Results are materialized with per-query identity resolution (REL-4), and Include collections are fixed up, including inverse navigations (REL-3).
+
+SQL syntax tree (`Query.Sql`), immutable nodes with a visitor:
+
+- `SelectExpression` (projections, tables, predicate, group by, having, orderings, offset, limit, distinct, tags)
+- tables: `TableExpression`, `JoinExpression` (Inner, Left, Cross, OuterApply/lateral), `SetOperationExpression` (Union/Concat/Intersect/Except)
+- scalar nodes: `ColumnExpression`, `SqlParameterExpression`, `SqlConstantExpression`, `SqlBinaryExpression`, `SqlUnaryExpression` (Not, Negate, IsNull, IsNotNull, Convert), `SqlFunctionExpression`, `CaseExpression`, `InExpression` (values, parameter list, subquery), `ExistsExpression`, `LikeExpression`, `ScalarSubqueryExpression`, `ProjectionExpression`
+- commands: `InsertCommand`, `UpdateCommand`, `DeleteCommand` (with returning columns), plus `UpdateFromQueryCommand` and `DeleteFromQueryCommand` for ExecuteUpdate/ExecuteDelete
+
+Every scalar node carries its CLR type and its `TypeMapping`.
+
+**Null semantics (QRY-7):** `a == b` with both sides nullable becomes `(a = b OR (a IS NULL AND b IS NULL))`, simplified when a side is known non-null or is a constant or parameter null. `!=` follows the same rules. Comparing to `null` becomes `IS NULL`.
+
+**SQL Server has no boolean expressions in projections.** A boolean column used as a predicate becomes `col = CAST(1 AS bit)`. A predicate projected as a value becomes `CASE WHEN … THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END`. This conversion is a provider post-processing step.
+
+## 7. Provider SPI (`Providers/`)
+
+```csharp
+public abstract class DatabaseProvider
+{
+    string Name; int MaxParameterCount; bool SupportsBooleanPredicatesInProjection;
+    DbConnection CreateConnection(); DbDataSource? DataSource;
+    TypeMappingSource TypeMappings;
+    QuerySqlGenerator CreateQuerySqlGenerator();      // renders SelectExpression / *FromQueryCommand
+    UpdateSqlGenerator UpdateSqlGenerator;            // renders Insert/Update/Delete with read-back
+    IReadOnlyList<IMethodCallTranslator> MethodTranslators; IReadOnlyList<IMemberTranslator> MemberTranslators;
+    SqlExpression PostProcess(SqlExpression)           // e.g. the SQL Server boolean conversion
+    string DelimitIdentifier(string); string DefaultSchema;
+}
+```
+
+- **SQL Server:** brackets, `OFFSET … ROWS FETCH NEXT … ROWS ONLY` (and `TOP` when there is no offset), `OUTPUT INSERTED.*`, and a trigger-safe read-back (`OUTPUT INTO @t` table variable) when `HasTrigger` is configured (WRT-7). Batches insert several single-row `INSERT … OUTPUT` statements in one command so results stay in order.
+- **PostgreSQL:** double quotes, `LIMIT/OFFSET`, `RETURNING`, the `xmin` system column as row version (`uint`), `ILIKE` via provider functions, arrays for `Contains`, and multi-statement batches through `NpgsqlBatch`.
+
+## 8. Generated-code contract (`Internal/`, used by the generator)
+
+```csharp
+public static class GeneratedCodeRegistry           // [EditorBrowsable(Never)]
+{
+    static void RegisterEntity<T>(GeneratedEntityInfo<T> info);           // called from [ModuleInitializer]
+    static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info);
+    static bool TryGetEntity<T>(out GeneratedEntityInfo<T> info);
+}
+GeneratedEntityInfo<T>: typed property accessors (getter Func<T, TProp>, setter Action<T, TProp>, including
+    non-public and init-only setters via [UnsafeAccessor]), constructor binding (parameter → property mapping
+    + factory), discovered IEntityTypeConfiguration<T> instances.
+GeneratedContextInfo<TContext>: MicroSet property initializers, configuration classes to apply.
+```
+
+The core always prefers generated info. It falls back to reflection that stays trim-safe through `[DynamicallyAccessedMembers]` on `TEntity`/`TContext`, so EF Micro works even without the generator. Interceptor-based query precompilation is a later step on top of this contract. It must produce SQL identical to the runtime translator's.
+
+## 9. Testing
+
+- **Unit tests** (`Rarugitu.EfMicro.Tests`): model building and validation errors; SQL text for **both** providers (assert exact strings), without a database. This is the main safety net for SQL Server, because SQL Server can't run in the arm64 dev sandbox.
+- **Integration tests** (`Rarugitu.EfMicro.IntegrationTests`): one shared abstract test suite per feature, with concrete subclasses per provider.
+  - PostgreSQL always runs, through Testcontainers (`postgres:15` image; set `EFMICRO_PG_IMAGE` to override).
+  - SQL Server runs when `EFMICRO_SQLSERVER=1` (CI on x64), using Testcontainers `mcr.microsoft.com/mssql/server:2022-latest`. Otherwise it is skipped with a clear reason (xunit v3 `Assert.Skip`).
+  - Each fixture creates its schema with raw SQL scripts (tests may use raw SQL; the library doesn't).
+  - Containers are shared per test collection. Tests isolate data by unique keys or by rolling back transactions.
+- Every requirement ID in the PRD (CTX-*, MAP-*, QRY-*, …) has at least one test, named or traited with the ID.
+- **AOT:** `samples/Rarugitu.EfMicro.AotSample` publishes with `PublishAot=true` with **zero warnings**, and running it against PostgreSQL exercises every V1 feature (exit code 0 = pass).
+
+## 10. Ownership during parallel work
+
+| Area | Folders |
+|---|---|
+| Foundation | everything in §1–§5, public facades, metadata, SPI skeletons |
+| Query | `src/Rarugitu.EfMicro/Query/**`, `src/*/Query/**` in providers, query tests |
+| Update, storage, diagnostics | `src/Rarugitu.EfMicro/{Update,Storage,Diagnostics}/**`, `src/*/Update/**` in providers, write/transaction tests |
+| Generator and AOT | `src/Rarugitu.EfMicro.Generator/**`, `src/Rarugitu.EfMicro/Internal/**`, `samples/**`, generator tests |
+| Spec tests | `tests/Rarugitu.EfMicro.IntegrationTests/Spec/**` (black-box, written from the PRD) |
+
+Changes outside your area must be small and additive (for example, a new internal member). Mention them in your final report.
