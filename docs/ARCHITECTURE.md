@@ -179,20 +179,57 @@ Implemented additions to the SPI (all additive): `DatabaseProvider.Connection`, 
 ## 8. Generated-code contract (`Internal/`, used by the generator)
 
 ```csharp
-public static class GeneratedCodeRegistry           // [EditorBrowsable(Never)]
+public static class GeneratedCodeRegistry                    // [EditorBrowsable(Never)]; thread-safe
 {
-    static void RegisterEntity<T>(GeneratedEntityInfo<T> info);           // called from [ModuleInitializer]
-    static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info);
-    static bool TryGetEntity<T>(out GeneratedEntityInfo<T> info);
+    static void RegisterEntity<[DAM(Entity)] T>(GeneratedEntityInfo<T> info);   // called from [ModuleInitializer]
+    static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info) where TContext : MicroContext;
+    static bool TryGetEntity<[DAM(Entity)] T>(out GeneratedEntityInfo<T>? info);
+    static bool TryGetContext<TContext>(out GeneratedContextInfo<TContext>? info);
+    // internal: FindEntity(Type) / FindContext(Type), used by the model builder
 }
-GeneratedEntityInfo<T>: typed property accessors (getter Func<T, TProp>, setter Action<T, TProp>, including
-    non-public and init-only setters via [UnsafeAccessor]), constructor binding (parameter → property mapping
-    + factory), and an Action<ModelBuilder> that applies the discovered IEntityTypeConfiguration<T> instances.
-    T is unconstrained (complex types may be structs), so configurations are passed as a delegate, not a typed list.
-GeneratedContextInfo<TContext>: MicroSet property initializers, configuration classes to apply.
+GeneratedEntityInfo<T>(properties, constructors = null, isComplete = true)
+  - Properties: GeneratedPropertyAccessor<TDeclaring, TProperty>(name, getter, setter, nullability, collection)
+      setter: direct for accessible setters; [UnsafeAccessor] for private/protected/init setters and for the
+      backing field of get-only auto properties (or an explicit _name/m_name field). Struct complex types use
+      GeneratedStructPropertyAccessor (ref setter applied to the boxed value in place).
+      nullability: NotNull/Nullable/Unknown from the declared annotations (NullabilityInfoContext is disabled
+      in trimmed apps, so the core cannot read it at run time).
+      collection: GeneratedCollectionFactory<TElement> for collection navigations: creates the declared shape
+      (List, HashSet, Collection, ObservableCollection, array) and adds items without MakeGenericType.
+  - Constructors: every constructor the binder may pick (parameter names + types, Func<object?[], T> factory,
+      IsPublic, implicit struct default). Private constructors and constructors of types with `required`
+      members use [UnsafeAccessor(Constructor)]. null = "not described, use reflection".
+  - IsComplete = false for types declared in other assemblies: only members whose setters are visible are
+      described; a complete registration from that type's own assembly replaces a partial one.
+GeneratedContextInfo<TContext>(sets, initializeSets, applyConfigurations)
+  - Sets: (property name, entity type) for every MicroSet<T> property, in declaration order.
+  - initializeSets: assigns auto-property sets (public/private/init setters, get-only via backing field);
+      computed sets (`=> Set<T>()`) are left alone.
+  - applyConfigurations: applies, before OnModelCreating runs, every IEntityTypeConfiguration<T> declared in
+      the context's assembly whose T the context reaches (sets, reachable navigations and complex types, types
+      named in OnModelCreating). Classes the context applies itself (`ApplyConfiguration(new X())`) are skipped.
 ```
 
-The core always prefers generated info. It falls back to reflection that stays trim-safe through `[DynamicallyAccessedMembers]` on `TEntity`/`TContext`, so EF Micro works even without the generator. Interceptor-based query precompilation is a later step on top of this contract. It must produce SQL identical to the runtime translator's.
+**Consumption.** `TypeBase.CreateAccessor` takes the generated accessor and otherwise falls back to `ReflectionPropertyAccessor`. Two more consumers work the same way: `ModelFinalizer.BindConstructors` (generated constructors, same selection rules) and nullability. `ContextServices` uses the generated set list and initializer, then applies the configurations. `NavigationCollections.Populate` is the Include fix-up helper: it fills or creates navigation collections through the generated factory. `TypeDiscovery.ResolveMapped` returns the `[DynamicallyAccessedMembers]`-annotated `Type` from the registry. That is why the generated path needs no trimming suppressions. Only the reflection fallback (`AssumeMappedWithoutGeneratedCode`) still carries one.
+
+**Generator rules.** The generator is an incremental generator. It runs a syntax-only predicate on class declarations with a base list, and its models are equatable records that hold no symbols. Edits that don't touch a model therefore reuse the cached output. It generates nothing unless the compilation references EF Micro and some non-abstract, non-generic class derives from `MicroContext` (intermediate base classes included). Output is deterministic: `// <auto-generated/>`, `#nullable enable`, `global::` names only, `internal static` classes in `Rarugitu.EfMicro.Generated`, and one file per context and per reachable type. When a type isn't accessible from generated code (a private nested entity, a generic or abstract type), the generator emits no accessors for it. It emits a `[DynamicDependency]` preservation stub instead, so the reflection fallback still works when trimmed. Configuration classes that can't be applied automatically are reported as EFM1007 (see `docs/diagnostics.md`).
+
+**Expression trees under NativeAOT.** For any operand type that isn't a primitive or an enum, `Expression.Equal`/`GreaterThan`/`Add`/... built without a `MethodInfo` find the operator (`op_Equality`, ...) by reflection. NativeAOT keeps reflection metadata only for methods something asks for. The lookup therefore fails with `InvalidOperationException: The binary operator GreaterThan is not defined for the types 'System.Decimal' and 'System.Decimal'`. Two callers hit this:
+
+- The C# compiler, for `decimal` only, which it treats as built-in. The crash used to happen in user code such as `p => p.Price > 10m`.
+- EF Micro itself, for example `FindAsync` on a `Guid` key.
+
+`MicroSet<T>`'s constructor has a `[DynamicDependency]` on `Internal.ExpressionTreeSupport.PreserveOperators`. That method keeps the decimal arithmetic and comparison operators, plus the comparison operators of `Guid`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan`. The generator does the same for user-defined operators on struct member types, such as strongly typed ids. No rd.xml or app-side setting is needed.
+
+**Interceptor precompilation (not implemented; design note).** The generator would find `ToListAsync`/`FirstOrDefaultAsync`/`CountAsync`/... call sites whose receiver is a `MicroSet<T>` query chain built only from translatable operators, with lambdas that capture locals only. It would emit `[InterceptsLocation]` methods. Each method would extract the captured values with typed accessors, bind them to precomputed `DbParameter`s, run a constant SQL string and materialize through the generated accessors, so no expression tree is built or compiled at run time. The feature would be opt-in through `<EfMicroPrecompileQueries>true</EfMicroPrecompileQueries>`, exposed with `CompilerVisibleProperty`.
+
+It has three prerequisites:
+
+1. The translator can run at build time. The SQL text must not depend on run-time state other than the provider and the model, so the model would have to be built from syntax, or its runtime build reproduced in the generator.
+2. A test harness checks that the SQL is identical to the runtime translator's for every precompiled shape.
+3. Any query the generator can't prove translatable falls back to the runtime pipeline.
+
+It was not started: (1) needs the query pipeline (owned by the Query workstream) to stabilize first.
 
 ## 9. Testing
 
