@@ -6,7 +6,7 @@ namespace Rarugitu.EfMicro;
 
 /// <summary>
 /// Async LINQ operators and EF Micro query modifiers, with EF Core 10 names and signatures (QRY-5, QRY-11, QRY-12,
-/// REL-3, FLT-1, WRT-5). Each operator builds the matching <see cref="Queryable"/> call and hands it to the query
+/// REL-3, FLT-4, WRT-5). Each operator builds the matching <see cref="Queryable"/> call and hands it to the query
 /// pipeline; nothing here translates or executes SQL itself.
 /// </summary>
 public static class MicroQueryableExtensions
@@ -350,12 +350,12 @@ public static class MicroQueryableExtensions
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(AsSingleQuery).Method, source);
 
-    /// <summary>Disables all global query filters for this query (FLT-1).</summary>
+    /// <summary>Disables all global query filters for this query (FLT-4).</summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source)
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(IgnoreQueryFilters).Method, source);
 
-    /// <summary>Disables the named global query filters for this query (FLT-1).</summary>
+    /// <summary>Disables the named global query filters for this query (FLT-4).</summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source, IReadOnlyCollection<string> filterKeys)
         where TEntity : class
     {

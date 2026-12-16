@@ -4,6 +4,7 @@ using Npgsql;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.PostgreSql.Query;
 using Rarugitu.EfMicro.PostgreSql.Storage;
+using Rarugitu.EfMicro.PostgreSql.Update;
 using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
 using Rarugitu.EfMicro.Storage;

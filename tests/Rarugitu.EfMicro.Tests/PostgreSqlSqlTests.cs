@@ -23,8 +23,8 @@ public class PostgreSqlSqlTests
             """
             -- @__minTotal_0='10'
             -- @__status_1='Paid'
-            -- @__p_3='10'
             -- @__p_2='20'
+            -- @__p_3='10'
 
             SELECT "o"."Id", "o"."CustomerId", "o"."Status", "o"."Total", "o"."CreatedAt", "o"."IsPriority", "o"."ShippingDays"
             FROM "Orders" AS "o"

@@ -95,11 +95,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 $"EF Micro: '{entityType.DisplayName}' is keyless{(entityType.IsView ? " (mapped to a view)" : string.Empty)} and cannot be inserted. Keyless entity types are read-only.");
         }
 
-        if (entityType.QueryFilters.Any(f => f.ApplyToWrites))
-        {
-            throw new NotImplementedException("EF Micro: query filters with applyToWrites on inserts not implemented yet (FLT-4).");
-        }
-
+        // Inserts are never constrained by query filters (FLT-6).
         var table = new TableExpression(entityType.TableName, entityType.Schema, string.Empty);
         var values = new List<IProperty>();
         var setters = new List<ColumnValueSetter>();

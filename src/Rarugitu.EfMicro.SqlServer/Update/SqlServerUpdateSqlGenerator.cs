@@ -1,8 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.SqlServer.Query;
 using Rarugitu.EfMicro.Update;
 
-namespace Rarugitu.EfMicro.SqlServer.Query;
+namespace Rarugitu.EfMicro.SqlServer.Update;
 
 /// <summary>
 /// T-SQL writes. Generated values are read back with <c>OUTPUT INSERTED</c>; tables with triggers use

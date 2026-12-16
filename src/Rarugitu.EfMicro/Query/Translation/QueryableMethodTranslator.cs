@@ -61,7 +61,7 @@ internal sealed class QueryableMethodTranslator
         {
             throw TranslationErrors.NotImplemented(
                 $"global query filters (querying '{entityType.DisplayName}', which has filters; use IgnoreQueryFilters() until they are)",
-                "FLT-1");
+                "FLT-2");
         }
 
         var alias = _context.CreateTableAlias(entityType.ClrType.Name);

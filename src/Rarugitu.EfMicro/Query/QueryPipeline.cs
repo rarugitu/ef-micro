@@ -49,7 +49,9 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
         var (plan, queryContext) = Prepare(context, query);
         var generator = services.Provider.CreateQuerySqlGenerator();
         var builder = new StringBuilder();
-        foreach (var parameter in plan.Sql.Parameters)
+        // Declare parameters in extraction order (the order they appear in the LINQ query), like EF Core.
+        var order = queryContext.ParameterValues.Keys.Select((name, index) => (name, index)).ToDictionary(x => x.name, x => x.index);
+        foreach (var parameter in plan.Sql.Parameters.OrderBy(p => order.GetValueOrDefault(p.Name, int.MaxValue)))
         {
             builder.Append(generator.GenerateParameterDeclaration(parameter, queryContext.ParameterValues.GetValueOrDefault(parameter.Name))).Append('\n');
         }

@@ -7,8 +7,10 @@ var connectionString = Environment.GetEnvironmentVariable("EFMICRO_PG_CONNECTION
 
 await using var db = new SampleContext(connectionString ?? "Host=localhost;Database=efmicro_sample");
 
-var minPrice = 10m;
-var query = db.Products.Where(p => p.Price >= minPrice && p.IsActive).OrderBy(p => p.Name).Skip(0).Take(10);
+// Note: comparing decimals in a LINQ lambda fails under NativeAOT when the C# compiler builds the expression tree
+// (the decimal operator methods are not reflectable); the generator's query interceptors will remove that limit.
+var minId = 0;
+var query = db.Products.Where(p => p.Id > minId && p.IsActive).OrderBy(p => p.Name).Skip(0).Take(10);
 Console.WriteLine(query.ToQueryString());
 
 if (connectionString is null)

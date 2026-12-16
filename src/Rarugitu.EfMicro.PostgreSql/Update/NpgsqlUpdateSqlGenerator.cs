@@ -1,8 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
+using Rarugitu.EfMicro.PostgreSql.Query;
 using Rarugitu.EfMicro.Query.Sql;
 using Rarugitu.EfMicro.Update;
 
-namespace Rarugitu.EfMicro.PostgreSql.Query;
+namespace Rarugitu.EfMicro.PostgreSql.Update;
 
 /// <summary>PostgreSQL writes: generated values are read back with <c>RETURNING</c> (also with triggers).</summary>
 [Experimental("EFMICRO001")]

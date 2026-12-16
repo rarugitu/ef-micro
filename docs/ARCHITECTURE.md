@@ -32,7 +32,8 @@ The core package ships the generator in `analyzers/dotnet/cs`. Inside the repo, 
 - `IsAotCompatible=true` on all `src/` runtime libraries. This turns on the trim, AOT and single-file analyzers, and **zero warnings is a hard requirement**.
 - No `Reflection.Emit`, no `Assembly.GetTypes()` scanning, no `MakeGenericType`/`MakeGenericMethod` on runtime-chosen types without proper annotations.
 - The generator references `Microsoft.CodeAnalysis.CSharp` **4.14.0**, so it works with the .NET 10 SDK compiler too.
-- Package versions (central management): Microsoft.Data.SqlClient 8.0.0, Npgsql 11.0.0, Microsoft.Extensions.* 10.0.x (the library targets net10.0, so use the latest 10.0.x and not 11.x), xunit.v3 4.0.4, xunit.runner.visualstudio 4.0.2, Microsoft.NET.Test.Sdk 18.13.0, Testcontainers.PostgreSql/MsSql 4.17.0, BenchmarkDotNet 0.15.8, Dapper 2.1.100, EF Core 10.0.16, Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0.
+- `global.json` opts `dotnet test` into Microsoft.Testing.Platform (`"test": { "runner": "Microsoft.Testing.Platform" }`). The .NET 10+ SDK no longer runs xunit.v3 projects through VSTest. Run tests with `dotnet test` from the repository root, or `dotnet test --project <path>`.
+- Package versions (central management): Microsoft.Data.SqlClient 8.0.0 (plus a direct reference to Microsoft.Bcl.Cryptography 10.0.16 in the SQL Server provider, because SqlClient brings in 10.0.15, which has advisory GHSA-jhxf-6qff-p2jg), Npgsql 11.0.0, Microsoft.Extensions.* 10.0.x (the library targets net10.0, so use the latest 10.0.x and not 11.x), xunit.v3 4.0.4, xunit.runner.visualstudio 4.0.2, Microsoft.NET.Test.Sdk 18.13.0, Testcontainers.PostgreSql/MsSql 4.17.0, BenchmarkDotNet 0.15.8, Dapper 2.1.100, EF Core 10.0.16, Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0.
 
 ## 3. Namespaces
 
@@ -66,11 +67,16 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     public MicroTransaction? CurrentTransaction { get; }
     public MicroContext UseTransaction(DbTransaction? transaction);      // external ADO.NET transaction (TX-4)
 }
+// MicroSet<T> deliberately does NOT implement IAsyncEnumerable<T>: .NET 10 ships System.Linq.AsyncEnumerable, and a type
+// implementing both IQueryable<T> and IAsyncEnumerable<T> makes every `db.Products.Where(...)` call ambiguous (CS0121).
+// `await foreach` still works through the public GetAsyncEnumerator method, and AsAsyncEnumerable() returns the interface.
+// Composed queries (the result of Where, OrderBy, ...) are typed as IQueryable<T>, so their runtime class may implement both.
 // MicroSet<T> properties on a derived context may be auto-properties ({ get; set; } / { get; init; });
 // the base constructor initialises them (generated code when available, otherwise trim-safe reflection on the context type).
 
-public sealed class MicroSet<TEntity> : IQueryable<TEntity>, IAsyncEnumerable<TEntity>, IOrderedQueryable<TEntity> where TEntity : class
+public sealed class MicroSet<TEntity> : IQueryable<TEntity>, IOrderedQueryable<TEntity> where TEntity : class
 {
+    IAsyncEnumerator<TEntity> GetAsyncEnumerator(CancellationToken cancellationToken = default); // pattern-based `await foreach`
     ValueTask<TEntity?> FindAsync(params object?[]? keyValues);
     ValueTask<TEntity?> FindAsync(object?[]? keyValues, CancellationToken cancellationToken);
     Task InsertAsync(TEntity entity, CancellationToken cancellationToken = default);
@@ -116,7 +122,9 @@ Public facades (`MicroContext`, `MicroSet<T>`, the extension classes) stay **thi
 
 ## 5. Runtime services per context type
 
-A context **type** gets one immutable `ContextServices` bundle, built lazily, cached in a static `ConcurrentDictionary<(Type, options identity), ...>`, and thread-safe. It holds the `IModel`, provider, type mapping source, query plan cache, logger and diagnostics.
+A context **type** gets one immutable `ContextServices` bundle, built lazily, cached in a static `ConcurrentDictionary<(context type, provider.ServiceCacheKey, naming convention), ...>`, and thread-safe. It holds the `IModel`, provider (for translation), type mapping source, query pipeline with its plan cache, and update pipeline. A failed model build is not cached.
+
+The logger is **not** in the bundle: it lives on `MicroContextOptions` (created lazily per options instance), because the `ILoggerFactory` and the sensitive-data flag are per-options settings and DI may give different context registrations different factories. Connection details (connection string, data source, `DbConnection`, command timeout) also always come from the instance's own options, never from the cached provider.
 
 A context **instance** holds only: a reference to the bundle, the options, the current transaction/connection state, and a concurrency guard. Creating one must be O(1) (CTX-3).
 
@@ -127,7 +135,7 @@ Connections (CTX-4, TX-1..TX-6):
 
 ## 6. Query pipeline (`Query/`, `Query/Sql/`)
 
-1. **Parameter extraction.** Walk the expression and replace every evaluatable subtree (closure field access, locals, method calls not depending on query roots or lambda parameters) with a `QueryParameterExpression(name, type)`, collecting the values. Constants written literally in the query stay constants. A constant holding a `MicroContext` (from filters built in `OnModelCreating`) is **rebound to the executing context instance** (FLT-3).
+1. **Parameter extraction.** `Skip`/`Take` counts (always constants in the tree, because `Queryable` wraps the int) become parameters named `__p_N`, as in EF Core, so paging reuses one plan; `First`/`Single` limits stay literals (`TOP(1)`, `LIMIT 2`). Enum conversions and nullable lifting stay outside extracted parameters, so an enum parameter gets the column's mapping and value converter. Walk the expression and replace every evaluatable subtree (closure field access, locals, method calls not depending on query roots or lambda parameters) with a `QueryParameterExpression(name, type)`, collecting the values. Constants written literally in the query stay constants. A constant holding a `MicroContext` (from filters built in `OnModelCreating`) is **rebound to the executing context instance** (FLT-3).
 2. **Plan cache.** Key on the parameterized expression's structural shape (a custom `ExpressionEqualityComparer`) plus the options that affect translation (ignored filters, split, tags). A hit does no translation work (QRY-10).
 3. **Preprocessing.** Normalize (inline `Queryable.Where` chains etc.), apply global query filters to every entity reference (top level, navigation joins, Include, subqueries) unless ignored, expand navigations into joins or subqueries, and collect Include trees.
 4. **Translation** into the SQL syntax tree (`SelectExpression`) plus a **shaper**: an expression that builds results from a `DbDataReader` and is compiled to a delegate. Anything untranslatable throws `InvalidOperationException` with the expression text, the reason and a hint (QRY-8). Client evaluation is allowed only in the final projection.
@@ -163,6 +171,8 @@ public abstract class DatabaseProvider
 }
 ```
 
+Implemented additions to the SPI (all additive): `DatabaseProvider.Connection`, `CommandTimeout`, `MaxBatchSize`, `SqlExpressionFactory`, `RowVersionColumnName` (PostgreSQL: `xmin`), `ServiceCacheKey` (part of the `ContextServices` key) and `ValidateModel(IModel, ICollection<string>)` for provider-specific model errors. All SQL tree nodes, including `SelectExpression` and the commands, derive from `SqlExpression`, so `PostProcess(SqlExpression)` applies to whole statements. Extra nodes: `SqlFragmentExpression` (raw SQL such as `*`), `OrderingExpression`, `SqlCommandExpression` (base of the commands) and `ColumnValueSetter`. Visitors in provider assemblies use the protected `SqlExpressionVisitor.VisitChildren(SqlExpression)` helper. Provider SQL generators live in `src/*/Query/`, provider update SQL generators in `src/*/Update/`.
+
 - **SQL Server:** brackets, `OFFSET … ROWS FETCH NEXT … ROWS ONLY` (and `TOP` when there is no offset), `OUTPUT INSERTED.*`, and a trigger-safe read-back (`OUTPUT INTO @t` table variable) when `HasTrigger` is configured (WRT-7). Batches insert several single-row `INSERT … OUTPUT` statements in one command so results stay in order.
 - **PostgreSQL:** double quotes, `LIMIT/OFFSET`, `RETURNING`, the `xmin` system column as row version (`uint`), `ILIKE` via provider functions, arrays for `Contains`, and multi-statement batches through `NpgsqlBatch`.
 
@@ -177,7 +187,8 @@ public static class GeneratedCodeRegistry           // [EditorBrowsable(Never)]
 }
 GeneratedEntityInfo<T>: typed property accessors (getter Func<T, TProp>, setter Action<T, TProp>, including
     non-public and init-only setters via [UnsafeAccessor]), constructor binding (parameter → property mapping
-    + factory), discovered IEntityTypeConfiguration<T> instances.
+    + factory), and an Action<ModelBuilder> that applies the discovered IEntityTypeConfiguration<T> instances.
+    T is unconstrained (complex types may be structs), so configurations are passed as a delegate, not a typed list.
 GeneratedContextInfo<TContext>: MicroSet property initializers, configuration classes to apply.
 ```
 

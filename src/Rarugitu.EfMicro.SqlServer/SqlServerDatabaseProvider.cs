@@ -6,6 +6,7 @@ using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
 using Rarugitu.EfMicro.SqlServer.Query;
 using Rarugitu.EfMicro.SqlServer.Storage;
+using Rarugitu.EfMicro.SqlServer.Update;
 using Rarugitu.EfMicro.Storage;
 using Rarugitu.EfMicro.Update;
 
