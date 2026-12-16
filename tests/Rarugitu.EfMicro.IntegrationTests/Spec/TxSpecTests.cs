@@ -189,27 +189,63 @@ public abstract class TxSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
 
         await using (var tx = await db.BeginTransactionAsync(cancellationToken: Ct))
         {
-            var tasks = Enumerable.Range(1, 10).Select(i => db.Orders.Where(o => o.Id == (i % 7) + 1).ToListAsync(Ct)).ToList();
-            var outcome = await Task.WhenAll(tasks.Select(async t =>
+            // Keep a streaming query open so every following operation certainly overlaps it.
+            var streamed = 0;
+            await using (var stream = db.Orders.OrderBy(o => o.Id).AsAsyncEnumerable().GetAsyncEnumerator(Ct))
             {
-                try
-                {
-                    await t;
-                    return null;
-                }
-                catch (Exception ex)
-                {
-                    return ex;
-                }
-            }));
+                Assert.True(await stream.MoveNextAsync());
+                streamed++;
 
-            Assert.Contains(outcome, e => e is InvalidOperationException);
-            Assert.DoesNotContain(outcome, e => e is not null and not InvalidOperationException);
+                var outcome = await Task.WhenAll(Enumerable.Range(1, 5).Select(async i =>
+                {
+                    try
+                    {
+                        await db.Orders.Where(o => o.Id == i).ToListAsync(Ct);
+                        return null;
+                    }
+                    catch (Exception ex)
+                    {
+                        return ex;
+                    }
+                }));
+
+                Assert.All(outcome, e => Assert.IsType<InvalidOperationException>(e, exactMatch: false));
+                Assert.All(outcome, e => Assert.Contains("transaction", e!.Message, StringComparison.OrdinalIgnoreCase));
+
+                while (await stream.MoveNextAsync())
+                {
+                    streamed++;
+                }
+            }
+
+            // The rejected operations did not break the stream or the transaction.
+            Assert.Equal(7, streamed);
+            Assert.Equal(5, await db.Customers.CountAsync(Ct));
             await tx.CommitAsync(Ct);
         }
 
+        Assert.Null(db.CurrentTransaction);
         var counts = await Task.WhenAll(Enumerable.Range(1, 10).Select(i => db.Orders.CountAsync(o => o.Id == (i % 7) + 1, Ct)));
         Assert.All(counts, c => Assert.Equal(1, c));
+    }
+
+    [Fact]
+    [Trait("Requirement", "TX-3")]
+    [Trait("Requirement", "CTX-4")]
+    public async Task Without_a_transaction_a_second_operation_may_overlap_an_open_stream()
+    {
+        await using var db = Fixture.Shop();
+        await using var stream = db.Orders.OrderBy(o => o.Id).AsAsyncEnumerable().GetAsyncEnumerator(Ct);
+        Assert.True(await stream.MoveNextAsync());
+
+        var customers = await db.Customers.CountAsync(Ct);
+        var streamed = 1;
+        while (await stream.MoveNextAsync())
+        {
+            streamed++;
+        }
+
+        Assert.Equal((5, 7), (customers, streamed));
     }
 
     // ------------------------------------------------------------------ TX-4
