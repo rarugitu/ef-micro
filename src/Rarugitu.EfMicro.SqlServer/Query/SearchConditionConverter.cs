@@ -1,0 +1,182 @@
+using System.Diagnostics.CodeAnalysis;
+using Rarugitu.EfMicro.Query.Sql;
+
+namespace Rarugitu.EfMicro.SqlServer.Query;
+
+/// <summary>
+/// SQL Server has no boolean values in expressions (ARCHITECTURE.md §6): a <c>bit</c> value used as a predicate becomes
+/// <c>x = CAST(1 AS bit)</c>, and a predicate used as a value becomes
+/// <c>CASE WHEN … THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END</c>.
+/// </summary>
+[Experimental("EFMICRO001")]
+internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlExpressionVisitor
+{
+    private bool _isSearchCondition;
+
+    private SqlExpression? Process(SqlExpression? expression, bool asCondition)
+    {
+        if (expression is null)
+        {
+            return null;
+        }
+
+        var parent = _isSearchCondition;
+        _isSearchCondition = asCondition;
+        try
+        {
+            return Visit(expression);
+        }
+        finally
+        {
+            _isSearchCondition = parent;
+        }
+    }
+
+    protected override SqlExpression VisitSelect(SelectExpression node)
+    {
+        var projections = node.Projections.Select(p => (ProjectionExpression)Process(p, false)!).ToList();
+        var tables = node.Tables.Select(t => (TableExpressionBase)Process(t, false)!).ToList();
+        var predicate = Process(node.Predicate, true);
+        var groupBy = node.GroupBy.Select(g => Process(g, false)!).ToList();
+        var having = Process(node.Having, true);
+        var orderings = node.Orderings.Select(o => (OrderingExpression)Process(o, false)!).ToList();
+        var offset = Process(node.Offset, false);
+        var limit = Process(node.Limit, false);
+        return node.WithProjections(projections)
+            .WithTables(tables)
+            .WithPredicate(predicate)
+            .WithGroupBy(groupBy, having)
+            .WithOrderings(orderings)
+            .WithOffset(offset)
+            .WithLimit(limit);
+    }
+
+    protected override SqlExpression VisitJoin(JoinExpression node)
+        => new JoinExpression(node.JoinType, (TableExpressionBase)Process(node.Table, false)!, Process(node.JoinPredicate, true));
+
+    protected override SqlExpression VisitProjection(ProjectionExpression node)
+    {
+        _isSearchCondition = false;
+        return base.VisitProjection(node);
+    }
+
+    protected override SqlExpression VisitOrdering(OrderingExpression node)
+    {
+        _isSearchCondition = false;
+        return base.VisitOrdering(node);
+    }
+
+    protected override SqlExpression VisitBinary(SqlBinaryExpression node)
+    {
+        var context = _isSearchCondition;
+        var logical = node.OperatorType is SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse;
+        var left = Process(node.Left, logical)!;
+        var right = Process(node.Right, logical)!;
+        var rebuilt = ReferenceEquals(left, node.Left) && ReferenceEquals(right, node.Right)
+            ? node
+            : new SqlBinaryExpression(node.OperatorType, left, right, node.Type, node.TypeMapping);
+        return Apply(rebuilt, node.IsCondition, context);
+    }
+
+    protected override SqlExpression VisitUnary(SqlUnaryExpression node)
+    {
+        var context = _isSearchCondition;
+        switch (node.OperatorType)
+        {
+            case SqlUnaryOperator.Not when node.Type == typeof(bool):
+            {
+                if (IsCondition(node.Operand))
+                {
+                    var operand = Process(node.Operand, true)!;
+                    return Apply(new SqlUnaryExpression(SqlUnaryOperator.Not, operand, node.Type, node.TypeMapping), isCondition: true, context);
+                }
+
+                // NOT on a bit value: x = CAST(0 AS bit).
+                var value = Process(node.Operand, false)!;
+                var equalsFalse = new SqlBinaryExpression(SqlBinaryOperator.Equal, value, sql.Constant(false, typeof(bool), sql.BoolTypeMapping), typeof(bool), sql.BoolTypeMapping);
+                return Apply(equalsFalse, isCondition: true, context);
+            }
+
+            case SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull:
+            {
+                var operand = Process(node.Operand, false)!;
+                return Apply(new SqlUnaryExpression(node.OperatorType, operand, node.Type, node.TypeMapping), isCondition: true, context);
+            }
+
+            default:
+            {
+                var operand = Process(node.Operand, false)!;
+                var rebuilt = ReferenceEquals(operand, node.Operand) ? node : new SqlUnaryExpression(node.OperatorType, operand, node.Type, node.TypeMapping);
+                return Apply(rebuilt, isCondition: false, context);
+            }
+        }
+    }
+
+    protected override SqlExpression VisitCase(CaseExpression node)
+    {
+        var context = _isSearchCondition;
+        var operand = Process(node.Operand, false);
+        var clauses = node.WhenClauses
+            .Select(c => new CaseWhenClause(Process(c.Test, operand is null)!, Process(c.Result, false)!))
+            .ToList();
+        var elseResult = Process(node.ElseResult, false);
+        return Apply(new CaseExpression(operand, clauses, elseResult, node.Type, node.TypeMapping), isCondition: false, context);
+    }
+
+    protected override SqlExpression VisitColumn(ColumnExpression node) => Apply(node, false, _isSearchCondition);
+
+    protected override SqlExpression VisitParameter(SqlParameterExpression node) => Apply(node, false, _isSearchCondition);
+
+    protected override SqlExpression VisitConstant(SqlConstantExpression node) => Apply(node, false, _isSearchCondition);
+
+    protected override SqlExpression VisitFunction(SqlFunctionExpression node) => Leaf(node, isCondition: false);
+
+    protected override SqlExpression VisitScalarSubquery(ScalarSubqueryExpression node) => Leaf(node, isCondition: false);
+
+    protected override SqlExpression VisitLike(LikeExpression node) => Leaf(node, isCondition: true);
+
+    protected override SqlExpression VisitIn(InExpression node) => Leaf(node, isCondition: true);
+
+    protected override SqlExpression VisitExists(ExistsExpression node) => Leaf(node, isCondition: true);
+
+    /// <summary>Visits children as values, then adapts the node to the surrounding context.</summary>
+    private SqlExpression Leaf(SqlExpression node, bool isCondition)
+    {
+        var context = _isSearchCondition;
+        _isSearchCondition = false;
+        var visited = VisitChildren(node);
+        _isSearchCondition = context;
+        return Apply(visited, isCondition, context);
+    }
+
+    private static bool IsCondition(SqlExpression expression)
+        => expression switch
+        {
+            SqlBinaryExpression binary => binary.IsCondition,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } unary => unary.Type == typeof(bool),
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull } => true,
+            LikeExpression or InExpression or ExistsExpression => true,
+            _ => false,
+        };
+
+    private SqlExpression Apply(SqlExpression expression, bool isCondition, bool searchCondition)
+    {
+        if (searchCondition && !isCondition && expression.Type == typeof(bool))
+        {
+            return new SqlBinaryExpression(
+                SqlBinaryOperator.Equal, expression, sql.Constant(true, typeof(bool), sql.BoolTypeMapping), typeof(bool), sql.BoolTypeMapping);
+        }
+
+        if (!searchCondition && isCondition)
+        {
+            return new CaseExpression(
+                null,
+                [new CaseWhenClause(expression, sql.Constant(true, typeof(bool), sql.BoolTypeMapping))],
+                sql.Constant(false, typeof(bool), sql.BoolTypeMapping),
+                typeof(bool),
+                sql.BoolTypeMapping);
+        }
+
+        return expression;
+    }
+}
