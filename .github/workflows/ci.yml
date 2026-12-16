@@ -62,6 +62,29 @@ jobs:
         env:
           EFMICRO_SQLSERVER: '1'
         run: dotnet test -c Release --no-build --report-xunit-trx --results-directory "${{ github.workspace }}/test-results"
+        working-directory: ${{ github.workspace }}
+
+      # Failed tests as annotations, readable through the API without downloading logs or artifacts.
+      - name: Annotate failed tests
+        if: failure()
+        shell: python
+        run: |
+          import glob, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          failures = []
+          for path in glob.glob("test-results/**/*.trx", recursive=True):
+              root = ET.parse(path).getroot()
+              for r in root.iterfind(".//t:UnitTestResult", ns):
+                  if r.get("outcome") == "Failed":
+                      msg = r.find(".//t:Message", ns)
+                      text = (msg.text or "").strip().splitlines() if msg is not None else []
+                      failures.append(f"{r.get('testName')} :: {' '.join(text[:3])[:400]}")
+          failures = sorted(set(failures))
+          print(f"{len(failures)} failed tests")
+          chunk = 25
+          for i in range(0, min(len(failures), chunk * 9), chunk):
+              body = "%0A".join(f.replace("%", "%25").replace("\r", "").replace("\n", " ") for f in failures[i:i + chunk])
+              print(f"::error title=Failed tests {i + 1}-{min(i + chunk, len(failures))} of {len(failures)}::{body}")
 
       - name: Publish NativeAOT sample (zero trim/AOT warnings)
         run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o "${{ runner.temp }}/aot"
