@@ -295,7 +295,8 @@ internal sealed class QueryFilter(EntityType entityType, string? name, System.Li
 {
     public string? Name { get; } = name;
 
-    public System.Linq.Expressions.LambdaExpression Filter { get; } = filter;
+    /// <summary>The filter lambda; rewritten at model finalization so references to the building context are rebindable (FLT-3).</summary>
+    public System.Linq.Expressions.LambdaExpression Filter { get; set; } = filter;
 
     public bool ApplyToWrites { get; } = applyToWrites;
 

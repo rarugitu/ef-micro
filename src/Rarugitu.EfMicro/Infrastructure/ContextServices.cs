@@ -76,7 +76,7 @@ internal sealed class ContextServices
         GeneratedCodeRegistry.FindContext(contextType)?.ApplyConfigurations(modelBuilder);
         context.OnModelCreatingInternal(modelBuilder);
 
-        ModelFinalizer.FinalizeModel(model, provider);
+        ModelFinalizer.FinalizeModel(model, provider, context);
         return new ContextServices(model, provider);
     }
 

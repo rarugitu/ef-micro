@@ -20,14 +20,21 @@ internal sealed class ModelFinalizer
     private readonly HashSet<(EntityType, string)> _consumedNavigations = [];
     private readonly Dictionary<ForeignKey, RelationshipConfiguration> _relationships = [];
     private readonly NullabilityInfoContext _nullability = new();
+    private readonly MicroContext? _buildingContext;
 
-    private ModelFinalizer(Model model, DatabaseProvider provider)
+    private ModelFinalizer(Model model, DatabaseProvider provider, MicroContext? buildingContext)
     {
         _model = model;
         _provider = provider;
+        _buildingContext = buildingContext;
     }
 
-    public static void FinalizeModel(Model model, DatabaseProvider provider) => new ModelFinalizer(model, provider).Run();
+    /// <summary>Finalizes and validates <paramref name="model"/>.</summary>
+    /// <param name="model">The configured model.</param>
+    /// <param name="provider">The database provider.</param>
+    /// <param name="buildingContext">The context instance whose <c>OnModelCreating</c> configured the model: query filters that reference it are rebound to the executing context (FLT-3).</param>
+    public static void FinalizeModel(Model model, DatabaseProvider provider, MicroContext? buildingContext = null)
+        => new ModelFinalizer(model, provider, buildingContext).Run();
 
     private void Run()
     {
@@ -1008,6 +1015,24 @@ internal sealed class ModelFinalizer
                     || filter.Filter.ReturnType != typeof(bool))
                 {
                     _errors.Add($"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' must be a lambda from '{entityType.DisplayName}' to bool.");
+                    continue;
+                }
+
+                if (_buildingContext is null)
+                {
+                    continue;
+                }
+
+                // FLT-3: every reference to the context that built the model becomes that context's constant, which
+                // the query pipeline replaces with the executing context (closure.db, config.db, a helper's parameter).
+                filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable);
+                if (unbindable is not null)
+                {
+                    _errors.Add(
+                        $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200)}', "
+                        + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
+                        + "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
+                        + "not through a method, property getter or delegate of another object that holds it.");
                 }
             }
         }
