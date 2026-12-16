@@ -915,14 +915,9 @@ internal sealed partial class QueryTranslator
 
         if (method.DeclaringType == typeof(MicroFunctions) && method.Name == nameof(MicroFunctions.Like))
         {
-            var match = TranslateSql(call.Arguments[1]);
-            var pattern = TranslateSql(call.Arguments[2]);
-            var escape = call.Arguments.Count > 3 ? TranslateSql(call.Arguments[3]) : null;
-            if (escape is SqlConstantExpression { Value: char c })
-            {
-                escape = new SqlConstantExpression(c.ToString(), typeof(string), null);
-            }
-
+            var match = TranslateSql(call.Arguments[0]);
+            var pattern = Sql.ApplyTypeMapping(TranslateSql(call.Arguments[1]), match.TypeMapping)!;
+            var escape = call.Arguments.Count > 2 ? TranslateSql(call.Arguments[2]) : null;
             return Sql.Like(match, pattern, escape is null ? null : Sql.ApplyTypeMapping(escape, match.TypeMapping));
         }
 

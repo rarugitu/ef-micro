@@ -86,7 +86,7 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
 
             SqlExpression AtUtc(SqlExpression timestamp)
                 => timestamp.TypeMapping?.StoreType.StartsWith("timestamp with", StringComparison.Ordinal) == true
-                    ? new SqlTemplateExpression("({0} AT TIME ZONE 'UTC')", [timestamp], timestamp.Type, timestamp.TypeMapping)
+                    ? new SqlTemplateExpression("{0} AT TIME ZONE 'UTC'", [timestamp], timestamp.Type, timestamp.TypeMapping)
                     : timestamp;
         }
 
@@ -114,10 +114,12 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             return null;
         }
 
-        var amount = f.ApplyDefaultTypeMapping(arguments[0]);
+        var amount = f.ApplyDefaultTypeMapping(arguments[0] is SqlConstantExpression { Value: double d } && d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue && name != "AddMilliseconds"
+            ? f.Constant((int)d, typeof(int))
+            : arguments[0]);
         var template = name == "AddMilliseconds"
             ? "{1} + make_interval(secs => {0} / 1000.0)"
-            : unit is "secs" ? "{1} + make_interval(secs => {0})" : "{1} + make_interval(" + unit + " => {0}::int)";
+            : unit is "secs" ? "{1} + make_interval(secs => {0})" : amount.Type == typeof(int) ? "{1} + make_interval(" + unit + " => {0})" : "{1} + make_interval(" + unit + " => {0}::int)";
         if (type == typeof(DateOnly))
         {
             template = "CAST(" + template + " AS date)";
@@ -143,7 +145,7 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
                 nameof(string.IsNullOrWhiteSpace) when arguments.Count == 1
                     => f.OrElse(
                         f.IsNull(arguments[0]),
-                        f.Equal(f.Function("btrim", [arguments[0], f.Constant(" \t\n\r", typeof(string), arguments[0].TypeMapping)], typeof(string), arguments[0].TypeMapping), f.Constant(string.Empty, typeof(string), arguments[0].TypeMapping))),
+                        f.Equal(f.Function("btrim", [arguments[0], f.Fragment("E' \\t\\n\\r'")], typeof(string), arguments[0].TypeMapping), f.Constant(string.Empty, typeof(string), arguments[0].TypeMapping))),
                 _ => null,
             };
         }

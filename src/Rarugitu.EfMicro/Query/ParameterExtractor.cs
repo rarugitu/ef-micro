@@ -61,6 +61,20 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         return base.Visit(node);
     }
 
+    /// <summary>The constructor of a member-init expression must stay a <see cref="NewExpression"/>: only its arguments are visited.</summary>
+    protected override Expression VisitMemberInit(MemberInitExpression node)
+    {
+        var newExpression = node.NewExpression.Update(Visit(node.NewExpression.Arguments));
+        return node.Update(newExpression, Visit(node.Bindings, VisitMemberBinding));
+    }
+
+    /// <summary>The constructor of a list-init expression must stay a <see cref="NewExpression"/>: only its arguments are visited.</summary>
+    protected override Expression VisitListInit(ListInitExpression node)
+    {
+        var newExpression = node.NewExpression.Update(Visit(node.NewExpression.Arguments));
+        return node.Update(newExpression, Visit(node.Initializers, VisitElementInit));
+    }
+
     /// <summary>
     /// <c>Skip(n)</c>/<c>Take(n)</c> always receive constants (Queryable wraps the int); they become parameters like in
     /// EF Core, so paging through results reuses one plan (QRY-10).

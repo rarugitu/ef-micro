@@ -122,9 +122,20 @@ public class SqlExpressionFactory
         return new(SqlUnaryOperator.Negate, mapped, operand.Type, mapped.TypeMapping);
     }
 
-    public SqlUnaryExpression IsNull(SqlExpression operand) => new(SqlUnaryOperator.IsNull, ApplyDefaultTypeMapping(operand), typeof(bool), _boolMapping);
+    /// <summary><c>x IS NULL</c>; a CAST is null exactly when its operand is, so <c>CAST(x AS t) IS NULL</c> tests <c>x</c>.</summary>
+    public SqlUnaryExpression IsNull(SqlExpression operand) => new(SqlUnaryOperator.IsNull, ApplyDefaultTypeMapping(StripConvert(operand)), typeof(bool), _boolMapping);
 
-    public SqlUnaryExpression IsNotNull(SqlExpression operand) => new(SqlUnaryOperator.IsNotNull, ApplyDefaultTypeMapping(operand), typeof(bool), _boolMapping);
+    public SqlUnaryExpression IsNotNull(SqlExpression operand) => new(SqlUnaryOperator.IsNotNull, ApplyDefaultTypeMapping(StripConvert(operand)), typeof(bool), _boolMapping);
+
+    private static SqlExpression StripConvert(SqlExpression operand)
+    {
+        while (operand is SqlUnaryExpression { OperatorType: SqlUnaryOperator.Convert } convert)
+        {
+            operand = convert.Operand;
+        }
+
+        return operand;
+    }
 
     public SqlUnaryExpression Convert(SqlExpression operand, Type type, TypeMapping? typeMapping = null)
         => new(SqlUnaryOperator.Convert, ApplyDefaultTypeMapping(operand), type, typeMapping ?? TypeMappingSource.GetMapping(type));

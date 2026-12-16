@@ -108,7 +108,12 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             return null;
         }
 
-        var amount = arguments[0].Type == typeof(int) ? arguments[0] : f.Convert(arguments[0], typeof(int));
+        var amount = arguments[0] switch
+        {
+            { Type: var t } when t == typeof(int) => arguments[0],
+            SqlConstantExpression { Value: double d } when d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue => f.Constant((int)d, typeof(int)),
+            _ => f.Convert(arguments[0], typeof(int)),
+        };
         return new SqlTemplateExpression("DATEADD(" + part + ", {0}, {1})", [f.ApplyDefaultTypeMapping(amount), instance], instance.Type, instance.TypeMapping);
     }
 

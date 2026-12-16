@@ -48,14 +48,18 @@ internal sealed class ShapedQuery(SelectExpression select, Expression projection
     /// <summary>The elements are groups (<c>GroupBy</c> before an aggregate projection).</summary>
     public bool IsGrouping => Projection is GroupingBinding;
 
+    /// <summary>A copy that can be changed without affecting this query (the SQL tree is immutable).</summary>
+    public ShapedQuery Clone()
+        => new(Select, Projection)
+        {
+            Cardinality = Cardinality,
+            Identifier = Identifier is null ? null : [.. Identifier],
+            ThrowOnEmptyScalar = ThrowOnEmptyScalar,
+            LastInclude = LastInclude,
+        };
+
     /// <summary>Whether joins (navigations) can be added without changing the rows (no paging, DISTINCT or GROUP BY yet).</summary>
     public bool CanAddJoins
         => Select.Limit is null && Select.Offset is null && !Select.IsDistinct && Select.GroupBy.Count == 0
            && !Select.Tables.Any(t => t is SetOperationExpression);
-}
-
-/// <summary>Thrown inside translation when a navigation join must be added to a query that first needs a subquery.</summary>
-internal sealed class PushdownRequiredException(ShapedQuery query) : Exception("EF Micro: internal pushdown request.")
-{
-    public ShapedQuery Query { get; } = query;
 }

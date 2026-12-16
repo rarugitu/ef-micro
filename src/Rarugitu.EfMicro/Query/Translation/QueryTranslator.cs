@@ -52,6 +52,9 @@ internal sealed partial class QueryTranslator
                 return CreateNavigationQuery(navigation.Parent, navigation.Navigation);
             case GroupJoinBinding groupJoin:
                 return CreateGroupJoinQuery(groupJoin);
+            case CollectionBinding { Terminal: null } collection:
+                // A navigation or GroupJoin group carried through an intermediate projection (from x in group ...).
+                return collection.Inner.Clone();
             case GroupingBinding:
                 throw TranslationErrors.Untranslatable(
                     expression,

@@ -198,6 +198,11 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         {
             null => "NULL",
             byte[] bytes => "0x" + Convert.ToHexString(bytes),
+            DateTime dateTime => dateTime.ToString(dateTime.Kind == DateTimeKind.Utc ? "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'" : "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", System.Globalization.CultureInfo.InvariantCulture),
+            DateTimeOffset dateTimeOffset => dateTimeOffset.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", System.Globalization.CultureInfo.InvariantCulture),
+            DateOnly date => date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+            TimeOnly time => time.ToString("HH:mm:ss.FFFFFFF", System.Globalization.CultureInfo.InvariantCulture),
+            bool b => b ? "True" : "False",
             IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
             _ => providerValue.ToString() ?? string.Empty,
         };
@@ -596,9 +601,76 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             LikeExpression => 40,
             InExpression { ValuesParameter: not null } => 5,
             InExpression => 40,
-            SqlTemplateExpression => 5,
+            SqlTemplateExpression template => IsAtomicTemplate(template.Template) ? 100 : 5,
             _ => 100,
         };
+
+    /// <summary>
+    /// Whether a template renders as one operand that never needs parentheses: a function call (optionally followed by a
+    /// PostgreSQL <c>::type</c> cast), or text wrapped in one pair of parentheses.
+    /// </summary>
+    private static bool IsAtomicTemplate(string template)
+    {
+        var text = template.AsSpan().Trim();
+        var start = 0;
+        while (start < text.Length && (char.IsAsciiLetterOrDigit(text[start]) || text[start] == '_'))
+        {
+            start++;
+        }
+
+        if (start >= text.Length || text[start] != '(' || (start > 0 && char.IsAsciiDigit(text[0])))
+        {
+            return false;
+        }
+
+        // Find the parenthesis closing the one at 'start'; quoted text is skipped.
+        var depth = 0;
+        var quoted = false;
+        var end = -1;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\'')
+            {
+                quoted = !quoted;
+            }
+            else if (!quoted && c == '(')
+            {
+                depth++;
+            }
+            else if (!quoted && c == ')' && --depth == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+
+        if (end < 0)
+        {
+            return false;
+        }
+
+        var rest = text[(end + 1)..];
+        if (rest.IsEmpty)
+        {
+            return true;
+        }
+
+        if (!rest.StartsWith("::", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var c in rest[2..])
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     protected virtual string GetOperator(SqlBinaryExpression node)
         => node.OperatorType switch
@@ -660,7 +732,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     private void GenerateUnaryOperand(SqlUnaryExpression node)
     {
-        if (GetPrecedence(node.Operand) < GetPrecedence(node) || node.Operand is SqlUnaryExpression)
+        if (GetPrecedence(node.Operand) < GetPrecedence(node) || node.Operand is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
         {
             Append("(");
             Visit(node.Operand);

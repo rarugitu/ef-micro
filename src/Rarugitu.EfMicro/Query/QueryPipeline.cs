@@ -97,6 +97,20 @@ internal sealed class QueryPipeline(ContextServices services) : IQueryPipeline
     public Task<int> ExecuteUpdateAsync(MicroContext context, Expression query, IReadOnlyList<UpdateSetter> setters, CancellationToken cancellationToken)
         => ExecuteWriteAsync(context, new ExecuteUpdateExpression(query, setters), cancellationToken);
 
+    /// <summary>Renders the SQL of an ExecuteDelete (<paramref name="setters"/> null) or ExecuteUpdate, with parameter declarations.</summary>
+    internal string ToWriteQueryString(MicroContext context, Expression query, IReadOnlyList<UpdateSetter>? setters)
+    {
+        Expression command = setters is null ? new ExecuteDeleteExpression(query) : new ExecuteUpdateExpression(query, setters);
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var parameterized = ParameterExtractor.Extract(command, context, values);
+        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
+        var queryContext = new QueryContext(context, values);
+        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        var builder = new StringBuilder();
+        AppendStatement(builder, plan.GetSql(queryContext.ParameterValues), queryContext);
+        return builder.ToString();
+    }
+
     private async Task<int> ExecuteWriteAsync(MicroContext context, Expression command, CancellationToken cancellationToken)
     {
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
