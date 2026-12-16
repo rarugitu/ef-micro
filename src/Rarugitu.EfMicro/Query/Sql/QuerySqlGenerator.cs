@@ -1141,6 +1141,13 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         return node;
     }
 
+    /// <summary>
+    /// Whether ExecuteUpdate/ExecuteDelete commands end with a <c>SELECT</c> of their own affected-row count, which is
+    /// read instead of the ADO.NET rows-affected value (on SQL Server that value includes rows changed by triggers and is
+    /// -1 under <c>SET NOCOUNT ON</c>).
+    /// </summary>
+    public virtual bool WriteCommandsSelectRowCount => false;
+
     /// <summary>Renders the other tables of a write command as a comma list with their join conditions moved to WHERE.</summary>
     protected void GenerateWriteSource(SelectExpression source, string keyword)
     {

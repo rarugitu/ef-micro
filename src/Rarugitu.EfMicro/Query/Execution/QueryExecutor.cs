@@ -270,7 +270,9 @@ internal static class QueryExecutor
         int affected;
         try
         {
-            affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            affected = plan.SelectsRowCount
+                ? Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture)
+                : await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {

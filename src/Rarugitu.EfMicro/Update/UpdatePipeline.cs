@@ -527,6 +527,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
+        if (rows < 0)
+        {
+            throw UnknownRowCount(entityType, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync", entity);
+        }
+
         if (rows == 0)
         {
             throw ConcurrencyFailure(entityType, plan, entity);
@@ -561,6 +566,17 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                       + string.Join(", or ", reasons) + ". Reload the entity and retry.";
         return new MicroConcurrencyException(message, entityType.ClrType, keyValues);
     }
+
+    /// <summary>
+    /// W-3: the driver reported no row count (e.g. -1 under SQL Server's <c>SET NOCOUNT ON</c>), so a missing row or a
+    /// concurrency conflict cannot be told from success. Never treated as success.
+    /// </summary>
+    private static MicroUpdateException UnknownRowCount(IEntityType entityType, string verb, object entity)
+        => new(
+            $"EF Micro: {verb} on '{entityType.DisplayName}' could not check its result: the database did not report the number of affected rows, "
+            + "so a missing row or a concurrency conflict cannot be ruled out. The write may or may not have been applied.",
+            entityType.ClrType,
+            KeyValues(entityType, entity));
 
     // ------------------------------------------------------------------ helpers
 

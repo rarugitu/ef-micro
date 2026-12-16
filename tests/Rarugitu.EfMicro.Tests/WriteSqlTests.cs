@@ -246,6 +246,7 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Orders] SET [CustomerId] = @p0, [Status] = @p1, [Total] = @p2, [CreatedAt] = @p3, [IsPriority] = @p4, [ShippingDays] = @p5
             WHERE [Id] = @p6;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Order>(_shop));
 
@@ -257,6 +258,7 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Products] SET [product_name] = @p0, [Price] = @p1, [IsActive] = @p2, [Category] = @p3
             WHERE [ProductId] = @p4;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Product>(_shop));
 
@@ -268,6 +270,7 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Gadgets] SET [Name] = @p0, [Size_Width] = @p1, [Size_Height] = @p2, [Size_Origin_X] = @p3, [Size_Origin_Y] = @p4, [Version] = @p5 + 1
             WHERE [Id] = @p6 AND [Version] = @p5;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Gadget>(_db));
 
@@ -304,6 +307,7 @@ public class SqlServerWriteSqlTests
             """
             DELETE FROM [Orders]
             WHERE [Id] = @p0;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Delete<Order>(_shop));
 
@@ -315,6 +319,7 @@ public class SqlServerWriteSqlTests
             """
             DELETE FROM [ProductTags]
             WHERE [ProductId] = @p0 AND [Tag] = @p1;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Delete<ProductTag>(_shop));
 
@@ -337,6 +342,7 @@ public class SqlServerWriteSqlTests
             """
             DELETE FROM [Gadgets]
             WHERE [Id] = @p0 AND [Version] = @p1;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Delete<Gadget>(_db));
 
@@ -348,12 +354,14 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Notes] SET [TenantId] = @p0, [IsArchived] = @p1, [IsDeleted] = @p2, [Text] = @p3
             WHERE [Id] = @p4 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<TenantNote>(_db));
         Assert.Equal(
             """
             DELETE FROM [Notes]
             WHERE [Id] = @p0 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Delete<TenantNote>(_db));
     }
@@ -366,12 +374,14 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Orders] SET [Status] = @p0, [Total] = @p1
             WHERE [Id] = @p2;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Order, object>(_shop, o => new { o.Total, o.Status }));
         Assert.Equal(
             """
             UPDATE [Orders] SET [Status] = @p0
             WHERE [Id] = @p1;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Order, OrderStatus>(_shop, o => o.Status));
     }
@@ -385,12 +395,14 @@ public class SqlServerWriteSqlTests
             """
             UPDATE [Gadgets] SET [Size_Width] = @p0, [Size_Height] = @p1, [Size_Origin_X] = @p2, [Size_Origin_Y] = @p3, [Version] = @p4 + 1
             WHERE [Id] = @p5 AND [Version] = @p4;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Gadget, Dimensions?>(_db, g => g.Size));
         Assert.Equal(
             """
             UPDATE [Gadgets] SET [Size_Origin_Y] = @p0, [Version] = @p1 + 1
             WHERE [Id] = @p2 AND [Version] = @p1;
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<Gadget, int>(_db, g => g.Size!.Origin.Y));
     }

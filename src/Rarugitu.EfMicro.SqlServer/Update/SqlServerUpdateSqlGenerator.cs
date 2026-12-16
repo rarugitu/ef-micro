@@ -7,9 +7,9 @@ namespace Rarugitu.EfMicro.SqlServer.Update;
 
 /// <summary>
 /// T-SQL writes. Generated values are read back with <c>OUTPUT INSERTED</c>. Tables with triggers (WRT-7) cannot use a
-/// plain OUTPUT clause, so the values go <c>OUTPUT … INTO</c> a table variable and are selected from it; and because
-/// the rows-affected count of a command includes rows changed by triggers, updates and deletes without read-back select
-/// <c>@@ROWCOUNT</c> right after the statement.
+/// plain OUTPUT clause, so the values go <c>OUTPUT … INTO</c> a table variable and are selected from it. Updates and
+/// deletes without read-back always select <c>@@ROWCOUNT</c> right after the statement: the ADO.NET rows-affected value
+/// includes rows changed by triggers and is -1 under <c>SET NOCOUNT ON</c>, so it could hide a concurrency conflict.
 /// </summary>
 [Experimental("EFMICRO001")]
 public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
@@ -19,8 +19,8 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
     public override bool SelectsRowCount(SqlCommandExpression command)
         => command switch
         {
-            UpdateCommand update => update.HasTriggers && update.Returning.Count == 0,
-            DeleteCommand delete => delete.HasTriggers,
+            UpdateCommand update => update.Returning.Count == 0,
+            DeleteCommand => true,
             _ => false,
         };
 
@@ -57,7 +57,7 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
         }
         else if (SelectsRowCount(command))
         {
-            context.Sql.Append('\n').Append("SELECT @@ROWCOUNT;");
+            AppendSelectRowCount(context);
         }
     }
 
@@ -69,9 +69,12 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
         base.AppendDelete(context, command);
         if (SelectsRowCount(command))
         {
-            context.Sql.Append('\n').Append("SELECT @@ROWCOUNT;");
+            AppendSelectRowCount(context);
         }
     }
+
+    /// <summary>The statement's own row count (not the trigger rows or a NOCOUNT -1 that ADO.NET would report).</summary>
+    private static void AppendSelectRowCount(RenderContext context) => context.Sql.Append('\n').Append("SELECT @@ROWCOUNT;");
 
     private static void AppendOutput(RenderContext context, IReadOnlyList<ColumnExpression> returning, string? intoTableVariable)
     {

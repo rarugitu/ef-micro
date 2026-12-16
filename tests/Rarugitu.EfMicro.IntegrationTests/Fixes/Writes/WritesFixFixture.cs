@@ -1,0 +1,353 @@
+using System.Data.Common;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
+using Testcontainers.MsSql;
+using Testcontainers.PostgreSql;
+
+namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Writes;
+
+/// <summary>
+/// A database with the tables of the "writes" fix area (WritesFixDomain.cs), shared by every test class of
+/// one provider. Tests mark their rows with unique names or batches.
+/// </summary>
+public abstract class WritesFixFixture : IAsyncLifetime
+{
+    public abstract ProviderKind Provider { get; }
+
+    public bool IsSqlServer => Provider == ProviderKind.SqlServer;
+
+    public abstract ValueTask InitializeAsync();
+
+    public abstract ValueTask DisposeAsync();
+
+    public abstract MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
+        where TContext : MicroContext;
+
+    public abstract MicroContextOptionsBuilder<TContext> UseConnection<TContext>(MicroContextOptionsBuilder<TContext> builder, DbConnection connection)
+        where TContext : MicroContext;
+
+    /// <summary>A new, closed ADO.NET connection to the test database.</summary>
+    public abstract DbConnection CreateConnection();
+
+    public WfxContext Context(Action<MicroContextOptionsBuilder<WfxContext>>? configure = null)
+    {
+        EnsureAvailable();
+        var builder = UseProvider(new MicroContextOptionsBuilder<WfxContext>());
+        configure?.Invoke(builder);
+        return new WfxContext(builder.Options);
+    }
+
+    public WfxFilteredContext Filtered(Action<MicroContextOptionsBuilder<WfxFilteredContext>>? configure = null)
+    {
+        EnsureAvailable();
+        var builder = UseProvider(new MicroContextOptionsBuilder<WfxFilteredContext>());
+        configure?.Invoke(builder);
+        return new WfxFilteredContext(builder.Options);
+    }
+
+    /// <summary>A context on a connection the caller owns (e.g. one with <c>SET NOCOUNT ON</c>).</summary>
+    public WfxContext Context(DbConnection connection, Action<MicroContextOptionsBuilder<WfxContext>>? configure = null)
+    {
+        EnsureAvailable();
+        var builder = UseConnection(new MicroContextOptionsBuilder<WfxContext>(), connection);
+        configure?.Invoke(builder);
+        return new WfxContext(builder.Options);
+    }
+
+    /// <summary>Quotes an identifier for raw SQL.</summary>
+    public string Q(string identifier) => IsSqlServer ? $"[{identifier}]" : $"\"{identifier}\"";
+
+    public string Bool(bool value) => IsSqlServer ? (value ? "1" : "0") : (value ? "TRUE" : "FALSE");
+
+    public async Task<object?> ScalarAsync(string sql, CancellationToken cancellationToken)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is DBNull ? null : value;
+    }
+
+    public async Task<long> CountAsync(string sql, CancellationToken cancellationToken)
+        => Convert.ToInt64(await ScalarAsync(sql, cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+
+    public async Task<int> ExecuteAsync(string sql, CancellationToken cancellationToken)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Inserts a row with raw SQL and returns its identity "Id" (arranging data without the library under test).</summary>
+    public async Task<int> InsertRawAsync(string table, IReadOnlyDictionary<string, string> literals, CancellationToken cancellationToken)
+    {
+        var columns = string.Join(", ", literals.Keys.Select(Q));
+        var values = string.Join(", ", literals.Values);
+        var sql = IsSqlServer
+            ? $"INSERT INTO {Q(table)} ({columns}) OUTPUT INSERTED.{Q("Id")} VALUES ({values})"
+            : $"INSERT INTO {Q(table)} ({columns}) VALUES ({values}) RETURNING {Q("Id")}";
+        return Convert.ToInt32(await ScalarAsync(sql, cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public static string Lit(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    protected virtual void EnsureAvailable()
+    {
+    }
+
+    protected static async Task RunScriptAsync(DbConnection connection, string script)
+    {
+        foreach (var batch in script.Replace("\r\n", "\n").Split("\nGO\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.IsNullOrWhiteSpace(batch))
+            {
+                continue;
+            }
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = batch;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    protected const string PostgreSqlSchema = """
+        CREATE TABLE "WfxCustomers" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "Name" text NOT NULL,
+            "IsBlocked" boolean NOT NULL,
+            "IsDeleted" boolean NOT NULL DEFAULT FALSE
+        );
+        CREATE TABLE "WfxOrders" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "CustomerId" integer NOT NULL REFERENCES "WfxCustomers" ("Id"),
+            "Note" text NULL,
+            "Total" integer NOT NULL CHECK ("Total" >= 0),
+            "Batch" text NOT NULL
+        );
+        CREATE TABLE "WfxVersioned" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "Name" text NOT NULL,
+            "Note" text NULL,
+            "Version" integer NOT NULL
+        );
+        CREATE TABLE "WfxBigVersioned" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "Name" text NOT NULL,
+            "Version" bigint NOT NULL
+        );
+        CREATE TABLE "WfxTriggered" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "Name" text NOT NULL,
+            "Version" integer NOT NULL
+        );
+        CREATE TABLE "WfxTriggerLog" (
+            "Id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            "Note" text NOT NULL
+        );
+        CREATE TABLE "WfxNoIdentity" (
+            "Id" integer PRIMARY KEY,
+            "Name" text NOT NULL
+        );
+        CREATE TABLE "WfxClientKeys" (
+            "Id" integer PRIMARY KEY,
+            "Name" text NOT NULL
+        );
+        CREATE TABLE "WfxKeylessRows" (
+            "Value" integer NOT NULL,
+            "Name" text NOT NULL
+        );
+
+        CREATE FUNCTION wfx_log() RETURNS trigger AS $$
+        BEGIN
+            INSERT INTO "WfxTriggerLog" ("Note") VALUES (TG_OP);
+            RETURN NULL;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER wfx_log AFTER UPDATE OR DELETE ON "WfxTriggered" FOR EACH STATEMENT EXECUTE FUNCTION wfx_log();
+
+        -- Rows named 'skip' are silently not inserted (a BEFORE trigger returning NULL).
+        CREATE FUNCTION wfx_skip() RETURNS trigger AS $$
+        BEGIN
+            IF NEW."Name" = 'skip' THEN
+                RETURN NULL;
+            END IF;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER wfx_skip BEFORE INSERT ON "WfxClientKeys" FOR EACH ROW EXECUTE FUNCTION wfx_skip();
+        """;
+
+    protected const string SqlServerSchema = """
+        CREATE TABLE [WfxCustomers] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL,
+            [IsBlocked] bit NOT NULL,
+            [IsDeleted] bit NOT NULL DEFAULT 0
+        );
+        CREATE TABLE [WfxOrders] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [CustomerId] int NOT NULL REFERENCES [WfxCustomers] ([Id]),
+            [Note] nvarchar(max) NULL,
+            [Total] int NOT NULL CHECK ([Total] >= 0),
+            [Batch] nvarchar(100) NOT NULL
+        );
+        CREATE TABLE [WfxVersioned] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL,
+            [Note] nvarchar(max) NULL,
+            [Version] int NOT NULL
+        );
+        CREATE TABLE [WfxBigVersioned] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL,
+            [Version] bigint NOT NULL
+        );
+        CREATE TABLE [WfxTriggered] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL,
+            [Version] int NOT NULL
+        );
+        CREATE TABLE [WfxTriggerLog] (
+            [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
+            [Note] nvarchar(20) NOT NULL
+        );
+        CREATE TABLE [WfxNoIdentity] (
+            [Id] int NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL
+        );
+        CREATE TABLE [WfxClientKeys] (
+            [Id] int NOT NULL PRIMARY KEY,
+            [Name] nvarchar(200) NOT NULL
+        );
+        CREATE TABLE [WfxKeylessRows] (
+            [Value] int NOT NULL,
+            [Name] nvarchar(200) NOT NULL
+        );
+        GO
+        -- No SET NOCOUNT ON inside: the trigger's row is added to the ADO.NET rows-affected count of the UPDATE/DELETE.
+        CREATE TRIGGER [wfx_log] ON [WfxTriggered] AFTER UPDATE, DELETE AS
+        BEGIN
+            INSERT INTO [WfxTriggerLog] ([Note]) VALUES (N'x');
+        END
+        GO
+        """;
+}
+
+/// <summary>PostgreSQL via Testcontainers (<c>postgres:15</c>, or <c>EFMICRO_PG_IMAGE</c>).</summary>
+public sealed class PostgreSqlWritesFixFixture : WritesFixFixture
+{
+    private readonly PostgreSqlContainer _container =
+        new PostgreSqlBuilder(Environment.GetEnvironmentVariable("EFMICRO_PG_IMAGE") ?? "postgres:15").Build();
+
+    private NpgsqlDataSource? _dataSource;
+
+    public override ProviderKind Provider => ProviderKind.PostgreSql;
+
+    private NpgsqlDataSource DataSource => _dataSource ?? throw new InvalidOperationException("The fixture is not initialized.");
+
+    public override async ValueTask InitializeAsync()
+    {
+        await _container.StartAsync();
+        _dataSource = NpgsqlDataSource.Create(_container.GetConnectionString());
+        await using var connection = await _dataSource.OpenConnectionAsync();
+        await RunScriptAsync(connection, PostgreSqlSchema);
+    }
+
+    public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
+        => builder.UseNpgsql(DataSource);
+
+    public override MicroContextOptionsBuilder<TContext> UseConnection<TContext>(MicroContextOptionsBuilder<TContext> builder, DbConnection connection)
+        => builder.UseNpgsql(connection);
+
+    public override DbConnection CreateConnection() => DataSource.CreateConnection();
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_dataSource is not null)
+        {
+            await _dataSource.DisposeAsync();
+        }
+
+        await _container.DisposeAsync();
+    }
+}
+
+/// <summary>SQL Server via Testcontainers, only when <c>EFMICRO_SQLSERVER=1</c>; otherwise its tests are skipped.</summary>
+public sealed class SqlServerWritesFixFixture : WritesFixFixture
+{
+    private MsSqlContainer? _container;
+    private string? _connectionString;
+
+    public override ProviderKind Provider => ProviderKind.SqlServer;
+
+    public override async ValueTask InitializeAsync()
+    {
+        if (!SqlServerFixture.IsEnabled)
+        {
+            return;
+        }
+
+        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
+        await _container.StartAsync();
+        await using (var master = new SqlConnection(_container.GetConnectionString()))
+        {
+            await master.OpenAsync();
+            await using var create = master.CreateCommand();
+            create.CommandText = "CREATE DATABASE [EfMicroWritesFix]";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = "EfMicroWritesFix" }.ConnectionString;
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await RunScriptAsync(connection, SqlServerSchema);
+    }
+
+    public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
+        => builder.UseSqlServer(_connectionString!);
+
+    public override MicroContextOptionsBuilder<TContext> UseConnection<TContext>(MicroContextOptionsBuilder<TContext> builder, DbConnection connection)
+        => builder.UseSqlServer(connection);
+
+    public override DbConnection CreateConnection()
+    {
+        EnsureAvailable();
+        return new SqlConnection(_connectionString);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_container is not null)
+        {
+            await _container.DisposeAsync();
+        }
+    }
+
+    protected override void EnsureAvailable() => Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
+}
+
+[CollectionDefinition(Name)]
+public sealed class PostgreSqlWritesFixCollection : ICollectionFixture<PostgreSqlWritesFixFixture>
+{
+    public const string Name = "Fixes.Writes.PostgreSql";
+}
+
+[CollectionDefinition(Name)]
+public sealed class SqlServerWritesFixCollection : ICollectionFixture<SqlServerWritesFixFixture>
+{
+    public const string Name = "Fixes.Writes.SqlServer";
+}
+
+/// <summary>Base class of the fix-area tests.</summary>
+public abstract class WritesFixTestBase(WritesFixFixture fixture)
+{
+    protected WritesFixFixture Fixture { get; } = fixture;
+
+    protected static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    protected static string Unique(string prefix) => prefix + "-" + Guid.NewGuid().ToString("N")[..12];
+}

@@ -303,6 +303,7 @@ internal sealed class WritePlan
         RuntimeParameters = runtimeParameters;
         var generator = provider.CreateQuerySqlGenerator();
         ParameterPrefix = generator.ParameterPrefix;
+        SelectsRowCount = generator.WriteCommandsSelectRowCount;
         if (!HasCollectionParameters(command) || !generator.RequiresCollectionValues)
         {
             _sql = generator.Generate(command);
@@ -314,6 +315,9 @@ internal sealed class WritePlan
     public string ParameterPrefix { get; }
 
     public RuntimeParameter[] RuntimeParameters { get; }
+
+    /// <summary>Whether the command selects its own affected-row count (SQL Server), read with ExecuteScalar.</summary>
+    public bool SelectsRowCount { get; }
 
     public GeneratedSql GetSql(IReadOnlyDictionary<string, object?> values)
         => _sql ?? _provider.CreateQuerySqlGenerator().Generate(Command, values);

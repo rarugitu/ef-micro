@@ -103,7 +103,13 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         Append(" '$') AS [v])");
     }
 
-    /// <summary><c>UPDATE [o] SET [o].[X] = … FROM [Orders] AS [o] INNER JOIN … WHERE …</c> (WRT-5).</summary>
+    /// <summary>
+    /// ExecuteUpdate/ExecuteDelete select <c>@@ROWCOUNT</c>: the ADO.NET count includes rows changed by triggers and is -1
+    /// under <c>SET NOCOUNT ON</c>.
+    /// </summary>
+    public override bool WriteCommandsSelectRowCount => true;
+
+    /// <summary><c>UPDATE [o] SET [o].[X] = … FROM [Orders] AS [o] INNER JOIN … WHERE …; SELECT @@ROWCOUNT;</c> (WRT-5).</summary>
     protected override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
     {
         Append("UPDATE ");
@@ -118,17 +124,25 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         });
         GenerateFromClause(node.Source);
         Append(";");
+        AppendSelectRowCount();
         return node;
     }
 
-    /// <summary><c>DELETE FROM [o] FROM [Orders] AS [o] INNER JOIN … WHERE …</c> (WRT-5).</summary>
+    /// <summary><c>DELETE FROM [o] FROM [Orders] AS [o] INNER JOIN … WHERE …; SELECT @@ROWCOUNT;</c> (WRT-5).</summary>
     protected override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
     {
         Append("DELETE FROM ");
         Append(DelimitIdentifier(node.Target.Alias!));
         GenerateFromClause(node.Source);
         Append(";");
+        AppendSelectRowCount();
         return node;
+    }
+
+    private void AppendSelectRowCount()
+    {
+        AppendLine();
+        Append("SELECT @@ROWCOUNT;");
     }
 
     private void GenerateFromClause(SelectExpression source)
