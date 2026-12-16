@@ -61,7 +61,7 @@ jobs:
       - name: Test
         env:
           EFMICRO_SQLSERVER: '1'
-        run: dotnet test -c Release --no-build --report-trx --results-directory "${{ github.workspace }}/test-results"
+        run: dotnet test -c Release --no-build --report-xunit-trx --results-directory "${{ github.workspace }}/test-results"
 
       - name: Publish NativeAOT sample (zero trim/AOT warnings)
         run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o "${{ runner.temp }}/aot"
@@ -74,7 +74,7 @@ jobs:
             "${{ runner.temp }}/aot/Rarugitu.EfMicro.AotSample"
 
       - name: Upload test results
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results
