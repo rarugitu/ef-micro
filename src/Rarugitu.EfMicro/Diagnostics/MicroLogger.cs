@@ -76,11 +76,11 @@ internal sealed class MicroLogger
     public bool SensitiveDataLogging { get; }
 
     /// <summary>REL-5: a single query includes two or more collection navigations.</summary>
-    public void MultipleCollectionIncludeWarning(string query)
+    public void MultipleCollectionIncludeWarning(Func<string> query)
     {
         if (_query.IsEnabled(LogLevel.Warning))
         {
-            MultipleCollectionIncludeWarningMessage(_query, query, null);
+            MultipleCollectionIncludeWarningMessage(_query, query(), null);
         }
     }
 

@@ -137,6 +137,12 @@ public abstract partial class LibraryQueryTests
         var split = await db.Authors.Include(a => a.Books).ThenInclude(b => b.Reviews).AsSplitQuery().OrderBy(a => a.Id).ToListAsync(Ct);
         _ = await db.Authors.Include(a => a.Books).ToListAsync(Ct);
 
+        // Collection projections are not Includes: REL-5 warns only for 2+ collection Includes in one statement.
+        var nested = await db.Authors.OrderBy(a => a.Id)
+            .Select(a => new { a.Id, Books = a.Books.OrderBy(b => b.Id).Select(b => new { b.Id, Stars = b.Reviews.Select(r => r.Stars).ToList() }).ToList() })
+            .ToListAsync(Ct);
+        Assert.Equal(2, nested[0].Books[0].Stars.Count);
+
         Assert.Equal(1, warnings);
         Assert.Contains("AsSplitQuery()", logs.Messages.First(m => m.EventId.Id == MicroEventId.MultipleCollectionIncludeWarning.Id).Message);
         Assert.Equal(1, logs.Messages.Count(m => m.EventId.Id == MicroEventId.MultipleCollectionIncludeWarning.Id));

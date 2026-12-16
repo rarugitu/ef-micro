@@ -84,6 +84,7 @@ internal sealed partial class QueryTranslator
 
     internal bool TryTranslateSql(Expression expression, out SqlExpression? sql)
     {
+        using var attempt = TranslationErrors.Attempt();
         try
         {
             sql = TranslateSql(expression);

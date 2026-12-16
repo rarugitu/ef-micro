@@ -270,7 +270,13 @@ internal sealed class QueryPlan
     /// <summary>REL-5: the single query includes two or more collection navigations.</summary>
     public bool WarnMultipleCollections { get; init; }
 
-    public string? WarningQueryText { get; init; }
+    /// <summary>The query printed in the REL-5 warning; printed only when the warning is logged.</summary>
+    public System.Linq.Expressions.Expression? WarningQuery { get; init; }
+
+    private string? _warningQueryText;
+
+    /// <summary>The text of <see cref="WarningQuery"/>, printed once on first use.</summary>
+    public string WarningQueryText() => _warningQueryText ??= ExpressionPrinter.Print(WarningQuery);
 
     /// <summary>The SQL of the first statement (the plan's main SQL).</summary>
     public SelectExpression Select => Statements[0].Select;

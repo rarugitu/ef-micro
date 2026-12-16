@@ -236,7 +236,7 @@ internal sealed partial class QueryTranslator
                 throw TranslationErrors.Untranslatable(lambda, "only collection navigations can be filtered in Include.");
             }
 
-            var key = string.Join("|", filters.Select(f => f.ToString()));
+            var key = string.Join("|", filters.Select(f => ExpressionPrinter.Print(f, int.MaxValue)));
             if (node.FilterKey is not null && node.FilterKey != key)
             {
                 throw TranslationErrors.Untranslatable(

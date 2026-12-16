@@ -174,7 +174,7 @@ internal sealed class ExecuteDeleteExpression(Expression query) : Expression
 
     public override int GetHashCode() => HashCode.Combine(1, ExpressionEqualityComparer.Instance.GetHashCode(Query));
 
-    public override string ToString() => $"{Query}.ExecuteDelete()";
+    public override string ToString() => $"{ExpressionPrinter.Print(Query, int.MaxValue)}.ExecuteDelete()";
 }
 
 /// <summary>The query and setters of an ExecuteUpdate (setter values become parameters during extraction).</summary>
@@ -239,5 +239,5 @@ internal sealed class ExecuteUpdateExpression(Expression query, IReadOnlyList<Up
         return hash.ToHashCode();
     }
 
-    public override string ToString() => $"{Query}.ExecuteUpdate({Setters.Count} setters)";
+    public override string ToString() => $"{ExpressionPrinter.Print(Query, int.MaxValue)}.ExecuteUpdate({Setters.Count} setters)";
 }

@@ -22,6 +22,7 @@ internal sealed class PlanCompiler
     private readonly bool _split;
     private readonly List<Statement> _statements = [];
     private readonly List<CollectionNode?> _nodes = [];
+    private int _includeCollections;
 
     public PlanCompiler(QueryTranslator translator)
     {
@@ -97,8 +98,8 @@ internal sealed class PlanCompiler
             ThrowOnEmptyScalar = root.ThrowOnEmptyScalar,
             ElementType = root.ElementType,
             RuntimeParameters = _context.RuntimeParameters.Values.ToArray(),
-            WarnMultipleCollections = !_split && nodes.Length >= 2,
-            WarningQueryText = nodes.Length >= 2 ? TranslationErrors.Print(root.Projection) : null,
+            WarnMultipleCollections = !_split && _includeCollections >= 2,
+            WarningQuery = !_split && _includeCollections >= 2 ? root.Projection : null,
         };
     }
 
@@ -247,6 +248,7 @@ internal sealed class PlanCompiler
                 $"EF Micro: the collection '{include.Navigation!.DeclaringEntityType.DisplayName}.{include.Navigation.Name}' cannot be included because the query results have no key.");
         }
 
+        _includeCollections++;
         var inner = _translator.CreateIncludeQuery(parent, include);
         var (childLevel, projection) = JoinCollection(level, inner);
         var index = _nodes.Count;
