@@ -1,3 +1,6 @@
+// Some tests deliberately include several collections in one query (REL-5 default single-query behavior).
+#pragma warning disable EFM1004
+
 using Microsoft.Extensions.Logging;
 using Rarugitu.EfMicro.IntegrationTests.Spec.Domain;
 using Rarugitu.EfMicro.IntegrationTests.Spec.Infrastructure;

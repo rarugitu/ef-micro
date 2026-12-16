@@ -1,3 +1,6 @@
+// These models are deliberately invalid: the tests assert that runtime validation rejects them.
+#pragma warning disable EFM1001, EFM1002, EFM1003
+
 using System.ComponentModel.DataAnnotations;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Spec.Domain;
