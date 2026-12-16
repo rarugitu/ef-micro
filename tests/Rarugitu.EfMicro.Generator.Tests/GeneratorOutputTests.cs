@@ -105,6 +105,25 @@ public sealed class GeneratorOutputTests
     }
 
     [Fact]
+    public void Operators_of_struct_member_types_are_preserved_for_expression_trees()
+    {
+        const string source = """
+            using Rarugitu.EfMicro;
+            public readonly record struct OrderId(int Value);
+            public struct Money { public decimal Amount { get; set; } public static Money operator +(Money a, Money b) => new() { Amount = a.Amount + b.Amount }; }
+            public sealed class Order { public OrderId Id { get; set; } public Money Total { get; set; } public System.Guid Reference { get; set; } }
+            public sealed class Db : MicroContext { public MicroSet<Order> Orders { get; set; } = null!; }
+            """;
+        var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
+        var entity = GeneratorHarness.Generated(result).Single(s => s.SourceText.ToString().Contains("GeneratedEntityInfo<global::Order>(", StringComparison.Ordinal)).SourceText.ToString();
+
+        Assert.Contains("DynamicDependency(\"op_Equality\", typeof(global::OrderId))", entity, StringComparison.Ordinal);
+        Assert.Contains("DynamicDependency(\"op_Inequality\", typeof(global::OrderId))", entity, StringComparison.Ordinal);
+        Assert.Contains("DynamicDependency(\"op_Addition\", typeof(global::Money))", entity, StringComparison.Ordinal);
+        Assert.DoesNotContain("typeof(global::System.Guid))", entity, StringComparison.Ordinal); // BCL operators are kept by the core
+    }
+
+    [Fact]
     public void Unrelated_edits_reuse_cached_output()
     {
         var compilation = GeneratorHarness.CreateCompilation(TestSources.Domain, TestSources.Contexts);

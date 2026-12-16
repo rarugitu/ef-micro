@@ -55,6 +55,14 @@ namespace Rarugitu.EfMicro.Generator
             var externs = new StringBuilder();
 
             sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
+            foreach (var preserved in entity.PreservedOperators)
+            {
+                // Operators that expression trees look up by reflection (see Rarugitu.EfMicro.Internal.ExpressionTreeSupport).
+                var separator = preserved.IndexOf('|');
+                sb.Append("        [global::System.Diagnostics.CodeAnalysis.DynamicDependency(").Append(Literal(preserved.Substring(separator + 1)))
+                    .Append(", typeof(").Append(preserved.Substring(0, separator)).Append("))]\n");
+            }
+
             sb.Append("        internal static void Register()\n");
             sb.Append("        {\n");
             sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterEntity(new ").Append(Internal).Append("GeneratedEntityInfo<").Append(type).Append(">(\n");

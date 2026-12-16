@@ -211,16 +211,19 @@ namespace Rarugitu.EfMicro.Generator
             if (!accessible)
             {
                 return new EntityModel(fullName, SymbolHelpers.TypeOfName(type), SymbolHelpers.ReflectionName(type), assemblyName, type.IsValueType, false, complete,
-                    EquatableArray<MemberModel>.Empty, EquatableArray<ConstructorModel>.Empty, false);
+                    EquatableArray<MemberModel>.Empty, EquatableArray<ConstructorModel>.Empty, false, EquatableArray<string>.Empty);
             }
 
             var members = ImmutableArray.CreateBuilder<MemberModel>();
+            var operators = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var property in SymbolHelpers.GetMappableProperties(type))
             {
                 if (CreateMember(type, property, compilation, canUseUnsafeAccessor, complete) is { } member)
                 {
                     members.Add(member);
                 }
+
+                CollectOperators(property.Type, compilation, operators);
             }
 
             var constructors = complete ? CreateConstructors(type, compilation, canUseUnsafeAccessor) : null;
@@ -234,7 +237,32 @@ namespace Rarugitu.EfMicro.Generator
                 complete,
                 members.ToEquatableArray(),
                 constructors ?? EquatableArray<ConstructorModel>.Empty,
-                constructors is not null);
+                constructors is not null,
+                operators.ToEquatableArray());
+        }
+
+        /// <summary>
+        /// User-defined operators of struct member types (e.g. strongly typed ids): expression trees built without a method
+        /// (<c>Expression.Equal</c> in FindAsync, decimal-like types) look them up by reflection, which NativeAOT supports only
+        /// for methods kept reflectable. Entries are "<c>typeof name|operator name</c>". BCL types are covered by the core.
+        /// </summary>
+        private static void CollectOperators(ITypeSymbol memberType, Compilation compilation, SortedSet<string> operators)
+        {
+            if (SymbolHelpers.Unwrap(memberType) is not INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None, IsGenericType: false } type
+                || SymbolHelpers.IsInSystemNamespace(type)
+                || SymbolHelpers.ContainsErrorType(type)
+                || !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+            {
+                return;
+            }
+
+            foreach (var member in type.GetMembers())
+            {
+                if (member is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } method)
+                {
+                    operators.Add(SymbolHelpers.TypeOfName(type) + "|" + method.MetadataName);
+                }
+            }
         }
 
         private static MemberModel? CreateMember(INamedTypeSymbol type, IPropertySymbol property, Compilation compilation, bool canUseUnsafeAccessor, bool complete)

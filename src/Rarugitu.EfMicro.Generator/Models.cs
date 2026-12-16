@@ -59,7 +59,8 @@ namespace Rarugitu.EfMicro.Generator
         bool IsComplete,
         EquatableArray<MemberModel> Members,
         EquatableArray<ConstructorModel> Constructors,
-        bool HasConstructors) : IEquatable<EntityModel>;
+        bool HasConstructors,
+        EquatableArray<string> PreservedOperators) : IEquatable<EntityModel>;
 
     internal enum NullabilityKind
     {
