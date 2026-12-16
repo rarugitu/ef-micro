@@ -257,7 +257,7 @@ public class SqlServerSqlTests
             OUTPUT INSERTED.[Id], INSERTED.[Version]
             INTO @inserted0
             VALUES (@p0);
-            SELECT [i].[Id], [i].[Version] FROM @inserted0 AS [i];
+            SELECT [t].[Id], [t].[Version] FROM @inserted0 AS [t];
             """,
             db.InsertSql<Audited>());
     }

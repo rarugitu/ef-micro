@@ -59,6 +59,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 {
                     await userConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
+                else
+                {
+                    EnlistInAmbientTransaction(userConnection);
+                }
 
                 return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared);
             }
@@ -102,6 +106,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 if (wasClosed)
                 {
                     userConnection.Open();
+                }
+                else
+                {
+                    EnlistInAmbientTransaction(userConnection);
                 }
 
                 return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared);
@@ -194,6 +202,12 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             throw new InvalidOperationException("EF Micro: the transaction passed to UseTransaction has already completed (its Connection is null).");
         }
 
+        if (transaction is not null && context.Options.Provider!.Connection is { } configured && !ReferenceEquals(configured, transaction.Connection))
+        {
+            throw new InvalidOperationException(
+                "EF Micro: the transaction passed to UseTransaction belongs to a different connection than the DbConnection this context was configured with. Begin the transaction on that connection.");
+        }
+
         _externalTransaction = transaction;
     }
 
@@ -218,6 +232,18 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     }
 
     internal void ExitGuard() => Volatile.Write(ref _busy, 0);
+
+    /// <summary>
+    /// TX-5: connections opened inside a <see cref="System.Transactions.TransactionScope"/> enlist automatically. A
+    /// user-supplied connection that was already open does not, so it is enlisted explicitly (a no-op when it already is).
+    /// </summary>
+    private static void EnlistInAmbientTransaction(DbConnection connection)
+    {
+        if (System.Transactions.Transaction.Current is { } ambient)
+        {
+            connection.EnlistTransaction(ambient);
+        }
+    }
 
     private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction ?? _externalTransaction;
 
@@ -269,10 +295,47 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
     public DbConnection Connection { get; }
 
-    public DbTransaction? Transaction { get; }
+    /// <summary>The transaction commands are enlisted in: the explicit or external one, or an implicit one (TX-1).</summary>
+    public DbTransaction? Transaction { get; private set; }
 
     /// <summary>Whether the operation runs inside a user or explicit transaction (else multi-statement writes need their own, TX-1).</summary>
     public bool InTransaction => Transaction is not null;
+
+    /// <summary>
+    /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
+    /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
+    /// so a failure undoes only this write and leaves the user's transaction usable. Inside an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> (TX-5) the scope already provides atomicity.
+    /// Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
+    /// </summary>
+    public async ValueTask<AtomicWrite> BeginAtomicWriteAsync(CancellationToken cancellationToken)
+    {
+        if (Transaction is { } transaction)
+        {
+            // DbTransaction.SupportsSavepoints is not reliable (SqlClient reports false but implements Save), so try.
+            try
+            {
+                await transaction.SaveAsync(AtomicWrite.SavepointName, cancellationToken).ConfigureAwait(false);
+            }
+            catch (NotSupportedException)
+            {
+                return new AtomicWrite(this, null, AtomicWriteKind.None);
+            }
+
+            return new AtomicWrite(this, transaction, AtomicWriteKind.Savepoint);
+        }
+
+        if (System.Transactions.Transaction.Current is not null)
+        {
+            return new AtomicWrite(this, null, AtomicWriteKind.None);
+        }
+
+        var implicitTransaction = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        Transaction = implicitTransaction;
+        return new AtomicWrite(this, implicitTransaction, AtomicWriteKind.Implicit);
+    }
+
+    internal void EndImplicitTransaction() => Transaction = null;
 
     public DbCommand CreateCommand(string commandText, int? commandTimeout)
     {
@@ -343,6 +406,101 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
                 break;
             default:
                 _manager.ExitGuard();
+                break;
+        }
+    }
+}
+
+internal enum AtomicWriteKind
+{
+    /// <summary>Nothing to do: an ambient transaction, or a user transaction without savepoint support.</summary>
+    None,
+
+    /// <summary>An implicit transaction owned by the write.</summary>
+    Implicit,
+
+    /// <summary>A savepoint in the user's transaction.</summary>
+    Savepoint,
+}
+
+/// <summary>The atomicity of one multi-statement write (see <see cref="ConnectionLease.BeginAtomicWriteAsync"/>).</summary>
+internal sealed class AtomicWrite : IAsyncDisposable
+{
+    public const string SavepointName = "__EFMicroSavepoint";
+
+    private readonly ConnectionLease _lease;
+    private readonly DbTransaction? _transaction;
+    private readonly AtomicWriteKind _kind;
+    private bool _completed;
+
+    internal AtomicWrite(ConnectionLease lease, DbTransaction? transaction, AtomicWriteKind kind)
+    {
+        _lease = lease;
+        _transaction = transaction;
+        _kind = kind;
+    }
+
+    /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
+    public async ValueTask CommitAsync(CancellationToken cancellationToken)
+    {
+        _completed = true;
+        switch (_kind)
+        {
+            case AtomicWriteKind.Implicit:
+                try
+                {
+                    await _transaction!.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _lease.EndImplicitTransaction();
+                    await _transaction!.DisposeAsync().ConfigureAwait(false);
+                }
+
+                break;
+            case AtomicWriteKind.Savepoint:
+                await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
+                break;
+        }
+    }
+
+    /// <summary>Rolls back when <see cref="CommitAsync"/> was not called. Rollback errors are swallowed so the original error surfaces.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_completed)
+        {
+            return;
+        }
+
+        _completed = true;
+        switch (_kind)
+        {
+            case AtomicWriteKind.Implicit:
+                try
+                {
+                    await _transaction!.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is DbException or InvalidOperationException)
+                {
+                    // The connection may be broken; disposing it rolls back on the server.
+                }
+                finally
+                {
+                    _lease.EndImplicitTransaction();
+                    await _transaction!.DisposeAsync().ConfigureAwait(false);
+                }
+
+                break;
+            case AtomicWriteKind.Savepoint:
+                try
+                {
+                    await _transaction!.RollbackAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is DbException or InvalidOperationException)
+                {
+                    // E.g. SQL Server doomed the whole transaction; the user's rollback handles it.
+                }
+
                 break;
         }
     }
