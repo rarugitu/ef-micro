@@ -15,5 +15,8 @@
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Rarugitu.EfMicro.Benchmarks/Rarugitu.EfMicro.Benchmarks.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart/Rarugitu.EfMicro.ColdStart.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart.EfCoreModel/Rarugitu.EfMicro.ColdStart.EfCoreModel.csproj" />
+    <Project Path="benchmarks/Rarugitu.EfMicro.ColdStart.EfMicroModel/Rarugitu.EfMicro.ColdStart.EfMicroModel.csproj" />
   </Folder>
 </Solution>
