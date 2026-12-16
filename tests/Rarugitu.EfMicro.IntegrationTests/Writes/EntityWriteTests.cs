@@ -238,7 +238,7 @@ public abstract class EntityWriteTests(IDatabaseFixture fixture)
         await db.Customers.UpdateAsync(customer, Ct);
 
         Assert.Equal(1, await fixture.CountAsync(
-            $"SELECT COUNT(*) FROM {Q("Customers")} WHERE {Q("Id")} = {customer.Id.Value} AND {Q("Email")} = 'new@example.com' AND {Q("Address_City")} = 'Kraków'",
+            $"SELECT COUNT(*) FROM {Q("Customers")} WHERE {Q("Id")} = {customer.Id.Value} AND {Q("Email")} = 'new@example.com' AND {Q("Address_City")} = {(IsSqlServer ? "N" : "")}'Kraków'",
             Ct));
     }
 
