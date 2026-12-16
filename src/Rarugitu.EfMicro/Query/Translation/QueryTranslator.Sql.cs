@@ -758,6 +758,9 @@ internal sealed partial class QueryTranslator
             case SqlBinaryExpression { OperatorType: SqlBinaryOperator.AndAlso } and:
                 return Sql.OrElse(Negate(and.Left), Negate(and.Right));
 
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } guardedOr when NegateGuardedComparison(guardedOr) is { } inverse:
+                return inverse;
+
             case SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } or:
                 return Sql.AndAlso(Negate(or.Left), Negate(or.Right));
 
@@ -835,6 +838,52 @@ internal sealed partial class QueryTranslator
             default:
                 return Sql.Not(sql);
         }
+    }
+
+    /// <summary>
+    /// <c>NOT (x &lt;&gt; y OR x IS NULL)</c> (the C# form of a comparison with nullable operands) is the plain inverse
+    /// comparison <c>x = y</c> when every nullable operand is guarded: the comparison is then only true for non-null values.
+    /// </summary>
+    private SqlBinaryExpression? NegateGuardedComparison(SqlBinaryExpression or)
+    {
+        var guarded = new List<SqlExpression>();
+        SqlExpression current = or;
+        while (current is SqlBinaryExpression { OperatorType: SqlBinaryOperator.OrElse } next && next.Right is SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull } isNull)
+        {
+            guarded.Add(isNull.Operand);
+            current = next.Left;
+        }
+
+        if (current is not SqlBinaryExpression { OperatorType: SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan
+                or SqlBinaryOperator.LessThanOrEqual or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual } comparison
+            || !guarded.All(g => SameOperand(g, comparison.Left) || SameOperand(g, comparison.Right))
+            || (SqlNullability.IsNullable(comparison.Left) && !guarded.Exists(g => SameOperand(g, comparison.Left)))
+            || (SqlNullability.IsNullable(comparison.Right) && !guarded.Exists(g => SameOperand(g, comparison.Right))))
+        {
+            return null;
+        }
+
+        var inverse = comparison.OperatorType switch
+        {
+            SqlBinaryOperator.Equal => SqlBinaryOperator.NotEqual,
+            SqlBinaryOperator.NotEqual => SqlBinaryOperator.Equal,
+            SqlBinaryOperator.LessThan => SqlBinaryOperator.GreaterThanOrEqual,
+            SqlBinaryOperator.LessThanOrEqual => SqlBinaryOperator.GreaterThan,
+            SqlBinaryOperator.GreaterThan => SqlBinaryOperator.LessThanOrEqual,
+            _ => SqlBinaryOperator.LessThan,
+        };
+        return new SqlBinaryExpression(inverse, comparison.Left, comparison.Right, typeof(bool), comparison.TypeMapping);
+    }
+
+    private static bool SameOperand(SqlExpression guarded, SqlExpression operand)
+    {
+        while (operand is SqlUnaryExpression { OperatorType: SqlUnaryOperator.Convert } convert)
+        {
+            operand = convert.Operand;
+        }
+
+        return ReferenceEquals(guarded, operand)
+               || (guarded is ColumnExpression a && operand is ColumnExpression b && a.Name == b.Name && a.TableAlias == b.TableAlias);
     }
 
     /// <summary>Removes constant TRUE/FALSE operands of AND/OR.</summary>

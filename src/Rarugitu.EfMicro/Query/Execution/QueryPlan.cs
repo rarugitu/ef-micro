@@ -141,7 +141,7 @@ internal sealed class StatementPlan
     }
 
     /// <summary>A JSON array of provider values for OPENJSON (SQL Server lists too large for one parameter per element).</summary>
-    private static string ToJson(List<object?> items, TypeMapping elementMapping)
+    internal static string ToJson(List<object?> items, TypeMapping elementMapping)
     {
         using var stream = new MemoryStream();
         using (var writer = new System.Text.Json.Utf8JsonWriter(stream))
