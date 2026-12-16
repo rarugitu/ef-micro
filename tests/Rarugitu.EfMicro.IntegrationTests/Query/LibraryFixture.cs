@@ -18,6 +18,9 @@ public interface ILibraryFixture
 
     /// <summary>Opens a raw ADO.NET connection.</summary>
     DbConnection CreateConnection();
+
+    /// <summary>Options for a context type of the test's own (its own query plan cache, QRY-10).</summary>
+    MicroContextOptions CreateOptions();
 }
 
 internal static class LibrarySchema
@@ -179,7 +182,7 @@ internal static class LibrarySchema
 }
 
 /// <summary>PostgreSQL (Testcontainers) with the library schema. Image: <c>postgres:15</c>, or <c>EFMICRO_PG_IMAGE</c>.</summary>
-public sealed class LibraryPostgreSqlFixture : ILibraryFixture, IAsyncLifetime
+public class LibraryPostgreSqlFixture : ILibraryFixture, IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(Environment.GetEnvironmentVariable("EFMICRO_PG_IMAGE") ?? "postgres:15").Build();
     private NpgsqlDataSource? _dataSource;
@@ -207,8 +210,11 @@ public sealed class LibraryPostgreSqlFixture : ILibraryFixture, IAsyncLifetime
 
     public DbConnection CreateConnection() => _dataSource!.CreateConnection();
 
-    public async ValueTask DisposeAsync()
+    public MicroContextOptions CreateOptions() => new MicroContextOptionsBuilder().UseNpgsql(_dataSource!).Options;
+
+    public virtual async ValueTask DisposeAsync()
     {
+        GC.SuppressFinalize(this);
         if (_dataSource is not null)
         {
             await _dataSource.DisposeAsync();
@@ -219,7 +225,7 @@ public sealed class LibraryPostgreSqlFixture : ILibraryFixture, IAsyncLifetime
 }
 
 /// <summary>SQL Server (Testcontainers) with the library schema, only when <c>EFMICRO_SQLSERVER=1</c>.</summary>
-public sealed class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
+public class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
 {
     private MsSqlContainer? _container;
 
@@ -257,8 +263,15 @@ public sealed class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
         return new SqlConnection(_container!.GetConnectionString());
     }
 
-    public async ValueTask DisposeAsync()
+    public MicroContextOptions CreateOptions()
     {
+        Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
+        return new MicroContextOptionsBuilder().UseSqlServer(_container!.GetConnectionString()).Options;
+    }
+
+    public virtual async ValueTask DisposeAsync()
+    {
+        GC.SuppressFinalize(this);
         if (_container is not null)
         {
             await _container.DisposeAsync();
@@ -276,4 +289,22 @@ public sealed class LibraryPostgreSqlCollection : ICollectionFixture<LibraryPost
 public sealed class LibrarySqlServerCollection : ICollectionFixture<LibrarySqlServerFixture>
 {
     public const string Name = "LibrarySqlServer";
+}
+
+/// <summary>A separate PostgreSQL database for the tests that write (ExecuteUpdate/ExecuteDelete), so reads stay stable.</summary>
+public sealed class LibraryWritePostgreSqlFixture : LibraryPostgreSqlFixture;
+
+/// <summary>A separate SQL Server database for the tests that write.</summary>
+public sealed class LibraryWriteSqlServerFixture : LibrarySqlServerFixture;
+
+[CollectionDefinition(Name)]
+public sealed class LibraryWritePostgreSqlCollection : ICollectionFixture<LibraryWritePostgreSqlFixture>
+{
+    public const string Name = "LibraryWritePostgreSql";
+}
+
+[CollectionDefinition(Name)]
+public sealed class LibraryWriteSqlServerCollection : ICollectionFixture<LibraryWriteSqlServerFixture>
+{
+    public const string Name = "LibraryWriteSqlServer";
 }
