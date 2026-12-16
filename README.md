@@ -4,7 +4,7 @@
 
 EF Micro is a lightweight .NET data-access library. You write LINQ against plain C# classes, and EF Micro translates it to SQL and maps rows to objects and back, the way EF Core does. It has **no change tracking and no migrations**: every call runs right away as a SQL statement you can predict.
 
-> **Status: preview.** Every V1 requirement in the [product requirements document](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md) is implemented, tested against PostgreSQL and SQL Server on .NET 10 and 11, and checked with NativeAOT. Until the first stable `10.0.0` release, the API may still change.
+> **Status: preview (`10.0.0-alpha`).** The V1 feature set is implemented and tested against PostgreSQL 15 and SQL Server 2022 on .NET 10 and 11, including NativeAOT builds. Not done yet: build-time query precompilation, provider-specific functions (PRV-4) and some analyzers (DIA-3). The cold-start target is not met yet (4× faster than EF Core; the target is 5×). Details: [implementation status](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#implementation-status). Until the first stable `10.0.0` release, the API may still change.
 
 ## Install
 
@@ -39,7 +39,7 @@ public sealed class ShopDb(MicroContextOptions<ShopDb> options) : MicroContext(o
 builder.Services.AddMicroContext<ShopDb>(o => o.UseSqlServer(connectionString));
 ```
 
-Querying looks like EF Core: LINQ, navigations and `Include`, all translated to a single SQL statement.
+Querying looks like EF Core: LINQ, navigations and `Include`, translated to one SQL statement (or one per included collection with `AsSplitQuery()`).
 
 ```csharp
 var recent = await db.Orders
@@ -62,16 +62,30 @@ await db.Orders
     .ExecuteUpdateAsync(s => s.SetProperty(o => o.IsDeleted, true), ct);
 ```
 
-## Planned for V1
+## Features
 
 - LINQ translated to parameterized SQL, with C# null semantics, and clear errors for anything that can't be translated (no silent client-side evaluation).
 - Mapping through conventions, standard DataAnnotations (`[Key]`, `[Table]`, `[Column]`, …) and an EF-style Fluent API.
 - Navigations, `Include`/`ThenInclude`, and identity resolution within each query.
 - Immediate `InsertAsync`/`UpdateAsync`/`DeleteAsync`, plus set-based `ExecuteUpdateAsync`/`ExecuteDeleteAsync`.
 - Global query filters (soft delete, multi-tenancy), optimistic concurrency, complex types and value converters.
-- Source-generated mapping and precompiled queries, so the library is NativeAOT- and trimming-safe with near-zero startup cost.
+- Source-generated mapping (no runtime reflection or `Reflection.Emit`): the library is trimming- and NativeAOT-safe, with low startup cost. Queries are translated at run time and cached by shape; build-time query precompilation is planned. See [NativeAOT notes](#nativeaot-notes).
 - Integration with DI, `ILogger` and OpenTelemetry.
-- SQL Server 2019+/Azure SQL and PostgreSQL 15+, on .NET 10 or later.
+- SQL Server 2019+ / Azure SQL and PostgreSQL 15+, on .NET 10 or later. CI tests SQL Server 2022 and PostgreSQL 15; SQL Server 2019 and Azure SQL are supported by design but not tested yet. Very large `Contains` lists use `OPENJSON`, which needs database compatibility level 130 or higher.
+
+## NativeAOT notes
+
+EF Micro itself has no trim or AOT warnings: its mapping code is source-generated. Your application can still get warnings or errors from these, which are .NET or upstream limitations, not EF Micro bugs:
+
+| What you write | What happens with `PublishAot` | What to do |
+|---|---|---|
+| Anonymous-type projections: `Select(p => new { p.Title, p.Likes })` | **IL2026** at the call site: the C# compiler builds the expression tree with `Expression.New(…, MemberInfo[])`, which is marked unsafe for trimming. The query works at run time. | Project into a constructor: `Select(p => new PostRow(p.Title, p.Likes))` with `record PostRow(string Title, int Likes)` is warning-free. Or suppress IL2026 on that method with `[UnconditionalSuppressMessage]`. |
+| Object-initializer projections: `Select(p => new Row { Title = p.Title })` | **IL2026** (`Expression.Bind`). The query works at run time. | Same as above: a constructor projection, or a suppression. |
+| Array literals in a query: `Where(p => new[] { "a", "b" }.Contains(p.Title))` | **IL3050** (`Expression.NewArrayInit`). The query works at run time. | Move the array into a variable outside the query: `var titles = new[] { "a", "b" }; … Where(p => titles.Contains(p.Title))` is warning-free. |
+| The SQL Server provider | **IL2104 / IL2026 / IL3053** from `Microsoft.Data.SqlClient` and `System.Configuration.ConfigurationManager`, which are not trim-clean. EF Micro's queries and writes work in the AOT binary (tested on SQL Server 2022). | If you build with warnings as errors, exempt these upstream warnings. The PostgreSQL provider (Npgsql) has none. |
+| `<InvariantGlobalization>true</InvariantGlobalization>` with SQL Server | `Microsoft.Data.SqlClient` throws `NotSupportedException` when opening a connection. | Keep `InvariantGlobalization` off in SQL Server apps (and install ICU in the container image). PostgreSQL apps can turn it on. |
+
+Under NativeAOT, a query is translated the first time each query shape runs and its materializer runs interpreted, so first executions are slower than with the JIT. Build-time precompilation would remove this; it is planned, not built.
 
 ## Not in scope
 
@@ -83,11 +97,11 @@ These are left out on purpose:
 
 See the [differences from EF Core](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#11-behavioral-differences-from-ef-core) before porting code.
 
-## Packages (planned)
+## Packages
 
 | Package | Purpose |
 |---|---|
-| `Rarugitu.EfMicro` | Core library, source generator and analyzers |
+| `Rarugitu.EfMicro` | Core library, source generator and analyzers (installed automatically with a provider) |
 | `Rarugitu.EfMicro.SqlServer` | SQL Server and Azure SQL provider |
 | `Rarugitu.EfMicro.PostgreSql` | PostgreSQL provider (Npgsql) |
 

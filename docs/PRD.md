@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft 0.2 |
+| Status | Draft 0.3: requirements, with the implementation status below |
 | Date | 2026-12-16 |
 | Owner | rarugitu |
 | License | MIT |
@@ -26,6 +26,21 @@ Most of EF Core's weight comes from two subsystems: the change tracker and migra
 
 What's left is the part developers actually want: LINQ translation, mapping, and set-based writes.
 
+### Implementation status
+
+As of 2026-12-16, version `10.0.0-alpha` is on nuget.org. This document describes requirements: where the implementation differs, it is marked in place and summarized here.
+
+**"1.0" in this document means the first stable release.** Versions follow the target .NET major ([RELEASING.md](RELEASING.md)), so that release is `10.0.0`.
+
+| Area | Status |
+|---|---|
+| §8 functional requirements | Every **Must** item is implemented and has tests on both providers. **PRV-4** (provider-specific functions such as `ILIKE`, Could) is not implemented: only `MicroFunctions.Like` exists. **DIA-3** (analyzers, Should) is partial: model errors and multiple collection Includes are reported, but not precompilation status or untranslatable expressions. |
+| §9 performance | Measured in [benchmarks.md](benchmarks.md). Query by key, 100-row list, Count and DTO projection meet the "≤ EF Core NoTracking" target. **Cold start misses its target:** 4.0× faster than EF Core, the target is 5×. The **precompiled-query target can't be measured**, because precompilation isn't built. Benchmarks run manually, **not in CI**. |
+| §9 NativeAOT | The library has zero trim/AOT warnings, and the NativeAOT sample passes on PostgreSQL. Applications can still get warnings from anonymous-type, object-initializer and array-literal query expressions, and from the SQL Server client; see the README's [NativeAOT notes](https://github.com/rarugitu/ef-micro#nativeaot-notes). |
+| §9 quality | Provider tests run against real databases in CI. **EF Core's Northwind query tests are not ported yet.** |
+| §10 architecture | Source-generated metadata, accessors and materializers: done. **Build-time query precompilation with interceptors is not implemented**: every query goes through the runtime translator and its plan cache ([ARCHITECTURE.md](ARCHITECTURE.md) §8 has the design note). |
+| Deliberate deviations | `MicroSet<T>` doesn't implement `IAsyncEnumerable<T>` (QRY-1). Database error text is copied into exception messages only with sensitive data logging. |
+
 ## 2. Problem
 
 A .NET developer who doesn't want SQL in their code has two options today, and both cost something:
@@ -47,7 +62,7 @@ Many teams already use EF Core as "LINQ-to-SQL with `AsNoTracking()` everywhere"
 | G1 | **EF familiarity.** An EF Core developer is productive in minutes: same concepts, method names, attributes and configuration style. |
 | G2 | **No SQL in .NET code (V1).** Queries, writes and configuration are all expressed in C#. |
 | G3 | **Speed and footprint.** Dapper-class query speed and allocations, near-zero startup cost, small package size. |
-| G4 | **Native AOT and trimming, first-class.** Every V1 feature can be published with NativeAOT with zero warnings. |
+| G4 | **Native AOT and trimming, first-class.** Every V1 feature works under NativeAOT, and EF Micro itself produces zero trim/AOT warnings. Warnings that come from the application's own query expressions or from an ADO.NET provider are documented with workarounds (README, NativeAOT notes). |
 | G5 | **Predictability.** No hidden state; each call maps to a known SQL statement; untranslatable LINQ fails loudly. |
 | G6 | **Fits into modern .NET.** DI, `ILogger`, configuration, OpenTelemetry, nullable reference types, async/cancellation throughout. |
 
@@ -81,7 +96,7 @@ Many teams already use EF Core as "LINQ-to-SQL with `AsNoTracking()` everywhere"
 | API familiar to EF users | — | No | No | **Yes** |
 | Writes | `SaveChanges` | SQL | Explicit | **Explicit, immediate** |
 | Native AOT | Experimental | Via Dapper.AOT | Partial | **First-class (source-generated)** |
-| Startup cost | Model build + query compile | ~None | Mapping build | **~None (generated)** |
+| Startup cost | Model build + query compile | ~None | Mapping build | **Low (generated model; each query shape translated once)** |
 
 ## 6. Product principles
 
@@ -243,7 +258,7 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | ID | Requirement | Priority |
 |---|---|---|
 | QRY-1 | `MicroSet<T>` implements `IQueryable<T>`; `await foreach` works through `AsAsyncEnumerable()`. (`MicroSet<T>` deliberately does not implement `IAsyncEnumerable<T>`: with .NET 10's built-in async LINQ that makes every `Where`/`Select` call ambiguous.) A LINQ query becomes one parameterized SQL statement. | Must |
-| QRY-2 | Operators: `Where`; `Select` (entity, scalar, anonymous type, DTO/record constructor, member init); `OrderBy/ThenBy` and their `Descending` forms; `Skip`, `Take`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `LongCount`, `Sum`, `Min`, `Max`, `Average`, `Distinct`; `Contains` (including local collections); `Join`; `GroupJoin` + `SelectMany` + `DefaultIfEmpty` and .NET 10 `LeftJoin`/`RightJoin`; `GroupBy` with an aggregate projection; `?:` and `??`. | Must |
+| QRY-2 | Operators: `Where`; `Select` (entity, scalar, anonymous type, DTO/record constructor, member init); `OrderBy/ThenBy` and their `Descending` forms; `Skip`, `Take`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `LongCount`, `Sum`, `Min`, `Max`, `Average`, `Distinct`; `Contains` (including local collections); `Join`; `GroupJoin` + `SelectMany` + `DefaultIfEmpty` and .NET 10 `LeftJoin`/`RightJoin`; `GroupBy` with an aggregate projection; `?:` and `??`. *Under NativeAOT, anonymous-type and member-init projections and array literals produce compiler-side trim/AOT warnings in the application (they run correctly); constructor projections and captured arrays don't. See the README's NativeAOT notes.* | Must |
 | QRY-3 | `Union`, `Concat`, `Intersect`, `Except`; collection projections inside `Select` (`Lines = o.Lines.Select(...).ToList()`). | Should |
 | QRY-4 | Member and method translation: string (`Contains`, `StartsWith`, `EndsWith`, `ToUpper/ToLower`, `Trim`, `Length`, `Substring`, `IndexOf`, `Replace`, `IsNullOrEmpty/IsNullOrWhiteSpace`), `Math` (`Abs`, `Round`, `Floor`, `Ceiling`, `Max`, `Min`), date/time members and `Add*`, `Enum.HasFlag`, `MicroFunctions.Like`. The full list is documented per provider. | Must |
 | QRY-5 | Async terminal operators with EF's names and a `CancellationToken`: `ToListAsync`, `ToArrayAsync`, `ToDictionaryAsync`, `First(OrDefault)Async`, `Single(OrDefault)Async`, `AnyAsync`, `AllAsync`, `CountAsync`, `LongCountAsync`, `SumAsync`, `MinAsync`, `MaxAsync`, `AverageAsync`. Results can stream through `await foreach`/`AsAsyncEnumerable`, and sync LINQ enumeration works too. | Must |
@@ -334,7 +349,7 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 | PRV-1 | `Rarugitu.EfMicro.SqlServer`: Microsoft.Data.SqlClient, SQL Server 2019+ and Azure SQL. | Must |
 | PRV-2 | `Rarugitu.EfMicro.PostgreSql`: Npgsql, PostgreSQL 15+. | Must |
 | PRV-3 | A provider SPI (dialect, type mapping, SQL generation, method translators), public but marked experimental in 1.0. | Should |
-| PRV-4 | Provider-specific functions (e.g. `DATEDIFF`, `ILIKE`). | Could |
+| PRV-4 | Provider-specific functions (e.g. `DATEDIFF`, `ILIKE`). *Not implemented yet.* | Could |
 
 ### 8.11 Diagnostics (DIA)
 
@@ -342,14 +357,14 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 |---|---|---|
 | DIA-1 | `ILogger` logging of the executed SQL, duration and row count. Parameter values are logged only with `EnableSensitiveDataLogging()`. | Must |
 | DIA-2 | `ActivitySource` spans and `Meter` metrics that follow the OpenTelemetry database semantic conventions. | Should |
-| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). | Should |
+| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004) and two informational checks (EFM1005, EFM1007) exist; precompilation status and untranslatable-expression checks don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
 | DIA-4 | A command interceptor hook. | Could |
 
 ## 9. Non-functional requirements
 
 ### Performance and footprint
 
-The targets below are initial values. The M0 spike validates them, and BenchmarkDotNet runs them against real databases in CI. A regression of more than 10% fails the build.
+The targets below are initial values. BenchmarkDotNet measures them against real databases; current results are in [benchmarks.md](benchmarks.md). *Planned, not done: running the benchmarks in CI and failing the build on a regression of more than 10%.*
 
 | Metric | Target |
 |---|---|
@@ -359,13 +374,14 @@ The targets below are initial values. The M0 spike validates them, and Benchmark
 | `InsertAsync` (1 row) / `InsertRangeAsync` (1,000 rows) | ≤ Dapper + 10% / ≤ EF Core 10 `AddRange` + `SaveChanges` |
 | Context instance creation | No model work; allocation-light |
 | Package size (core + one provider) | < 1 MB of IL |
-| Dependencies | Only the ADO.NET provider and `Microsoft.Extensions.*.Abstractions` (DI, Logging) |
+| Dependencies | Only the ADO.NET provider and `Microsoft.Extensions.*.Abstractions` (DI, Logging). The SQL Server provider also references `Microsoft.Bcl.Cryptography` directly, to pin a patched version of a SqlClient dependency. |
 
 ### Native AOT and trimming
 
-- The library has zero trim/AOT warnings. A reference API publishes with NativeAOT and zero warnings, and runs every V1 feature.
+- The library has zero trim/AOT warnings. A reference app publishes with NativeAOT and runs every V1 feature (done for PostgreSQL: `samples/Rarugitu.EfMicro.AotSample`, which suppresses the compiler-side warnings of its own query expressions with justifications).
+- Warnings an application can still get are documented with workarounds: anonymous-type and member-init projections (IL2026), array literals in queries (IL3050), the SQL Server client (`Microsoft.Data.SqlClient` is not trim-clean), and `InvariantGlobalization`, which the SQL Server client doesn't support.
 - No `Reflection.Emit`, no runtime assembly scanning, no proxies.
-- Queries that can't be precompiled still work under AOT, with a documented performance cost, and the analyzer flags them.
+- Queries that can't be precompiled still work under AOT, with a documented performance cost, and the analyzer flags them. *Today no query is precompiled: every query is translated at run time on its first execution, and its shaper runs interpreted under AOT. That cost is documented in the README; the analyzer part is not done.*
 
 ### Compatibility
 
@@ -380,7 +396,7 @@ The targets below are initial values. The M0 spike validates them, and Benchmark
 ### Quality
 
 - The translation test suite runs on both providers against real databases (Testcontainers).
-- The in-scope cases from EF Core's Northwind query tests (MIT-licensed, with attribution) are ported. At least 90% of them must pass on both providers for 1.0.
+- The in-scope cases from EF Core's Northwind query tests (MIT-licensed, with attribution) are ported. At least 90% of them must pass on both providers for 1.0. *Not done yet.*
 
 ## 10. Architecture principles
 
@@ -390,13 +406,13 @@ This section gives direction only; a separate technical design will cover the de
 - **At compile time, the generator:**
   - emits per-entity metadata, property accessors, materializers and parameter writers, so the runtime uses no reflection;
   - discovers `IEntityTypeConfiguration<T>` implementations;
-  - **precompiles queries** whose shape is visible at the call site, using C# interceptors. Each one becomes a query plan: a translated syntax tree, parameter extractors and a materializer.
+  - **precompiles queries** (*not implemented yet*) whose shape is visible at the call site, using C# interceptors. Each one becomes a query plan: a translated syntax tree, parameter extractors and a materializer.
 - **Plans don't depend on the dialect.** A plan is rendered to SQL text once per (plan, provider, model) on first execution. That way Fluent API configuration, naming conventions and a provider chosen at runtime still apply to precompiled queries.
 - **At runtime:**
   - the model is built once per context type, from the generated metadata plus `OnModelCreating`;
   - a runtime LINQ translator handles dynamically composed queries (conditional `Where` chains across methods), with a plan cache keyed by expression shape;
   - under JIT, projections compile to delegates. Under AOT, entity materialization uses the generated code, and arbitrary projections fall back to an interpreted path.
-- The runtime translator is the reference implementation, and the precompiled path must produce identical SQL. The test suite checks this.
+- The runtime translator is the reference implementation, and the precompiled path must produce identical SQL. The test suite will check this once precompilation exists.
 
 ## 11. Behavioral differences from EF Core
 
@@ -433,7 +449,9 @@ These differences go into the migration guide.
 | **M5: Filters, value objects, converters** | FLT and VAL items. | FLT and VAL Must items pass. |
 | **M6: AOT hardening and 1.0** | Full precompilation coverage, analyzers, NativeAOT reference app, published benchmarks, documentation and EF migration guide. | §9 targets met; zero AOT warnings. |
 
-**After 1.0 (candidates, no commitments):** upsert and bulk insert (`SqlBulkCopy`/`COPY`); SQLite and MySQL providers; scaffolding tool; raw SQL and stored procedures (**V2**); skip-navigation many-to-many; JSON columns; TPH inheritance; typed database exceptions (unique/FK violations); retry strategies; command interceptors.
+**Status (2026-12-16):** M1–M5 are done. M0 wasn't run as a separate spike: the runtime translator was built first, and interceptor precompilation is still open. M6 is partly done: the analyzers (in part), the NativeAOT sample and published benchmarks exist; precompilation, the Northwind port, CI benchmarks and a separate EF migration guide (beyond §11) don't.
+
+**After 1.0 (candidates, no commitments):** upsert and bulk insert (`SqlBulkCopy`/`COPY`); SQLite and MySQL providers; scaffolding tool; raw SQL and stored procedures (**V2**); skip-navigation many-to-many; JSON columns; TPH inheritance; typed database exceptions (unique/FK violations); retry strategies; connection and materialization interceptors (a command interceptor exists, DIA-4).
 
 ## 13. Success metrics
 
@@ -475,7 +493,7 @@ None. Q1–Q6 were resolved on 2026-12-16 (see Appendix B).
 
 **Action items**
 
-- Apply to NuGet for reservation of the `Rarugitu.` package ID prefix before the first public release.
+- Apply to NuGet for reservation of the `Rarugitu.` package ID prefix. The packages are already public as prereleases; the reservation's status isn't recorded here.
 
 ---
 
@@ -518,8 +536,8 @@ Key: ✅ V1 · 🟡 V1 Should/Could · ⏭ later · ❌ dropped by design · ↻
 | Query | Lazy loading (proxies), explicit loading | ❌ | |
 | Query | Tracking / NoTracking / identity resolution | ↻ | Always no-tracking; per-query identity resolution |
 | Query | Client evaluation in the final projection | ✅ | |
-| Query | Compiled queries (`EF.CompileAsyncQuery`) | ↻ | Automatic precompilation |
-| Query | Precompiled queries for NativeAOT (experimental in EF) | ✅ | Core feature |
+| Query | Compiled queries (`EF.CompileAsyncQuery`) | ↻ | A plan cache keyed by expression shape; automatic build-time precompilation is planned, not built |
+| Query | Precompiled queries for NativeAOT (experimental in EF) | ⏭ | Planned core feature, not built yet. Queries already work under NativeAOT through the runtime translator |
 | Query | Global query filters (named, EF 10) | ✅ | |
 | Query | `TagWith`, `ToQueryString` | ✅ | |
 | Query | `EF.Functions.Like` | ✅ | `MicroFunctions.Like` |
@@ -544,7 +562,7 @@ Key: ✅ V1 · 🟡 V1 Should/Could · ⏭ later · ❌ dropped by design · ↻
 | Schema | Migrations, bundles, `EnsureCreated`, scaffolding | ❌ (scaffolding ⏭) | |
 | Diag | Logging, sensitive-data logging | ✅ | |
 | Diag | DiagnosticSource, metrics | 🟡 | OpenTelemetry conventions |
-| Diag | Interceptors (command, connection, materialization) | ⏭ | |
+| Diag | Interceptors (command, connection, materialization) | 🟡 | Command interceptor (DIA-4); connection and materialization interceptors later |
 | Providers | SQL Server, PostgreSQL | ✅ | |
 | Providers | SQLite, MySQL | ⏭ | |
 | Providers | Cosmos, InMemory | ❌ | |
