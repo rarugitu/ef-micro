@@ -4,7 +4,15 @@
 
 EF Micro is a lightweight .NET data-access library. You write LINQ against plain C# classes, and EF Micro translates it to SQL and maps rows to objects and back, the way EF Core does. It has **no change tracking and no migrations**: every call runs right away as a SQL statement you can predict.
 
-> **Status: V1 implemented, not yet released.** The code for every V1 requirement in the [product requirements document](docs/PRD.md) is on the `feature/v1-implementation` branch, tested against PostgreSQL and SQL Server on .NET 10 and 11, and checked with NativeAOT. Nothing is on NuGet yet, and the API may still change before 1.0.
+> **Status: preview.** Every V1 requirement in the [product requirements document](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md) is implemented, tested against PostgreSQL and SQL Server on .NET 10 and 11, and checked with NativeAOT. Until the first stable `10.0.0` release, the API may still change.
+
+## Install
+
+```bash
+dotnet add package Rarugitu.EfMicro.PostgreSql   # or Rarugitu.EfMicro.SqlServer
+```
+
+Each provider package brings the matching `Rarugitu.EfMicro` core package, which includes the source generator. The major version follows .NET: `10.x` targets .NET 10, `11.x` will target .NET 11. Every change on `main` is published as a prerelease such as `10.0.1-alpha.0.3` (`dotnet add package … --prerelease`). See [releasing](https://github.com/rarugitu/ef-micro/blob/main/docs/RELEASING.md).
 
 ## Why
 
@@ -16,7 +24,7 @@ EF Micro is a lightweight .NET data-access library. You write LINQ against plain
 
 EF Micro is aimed at developers who already use EF Core with `AsNoTracking()` everywhere, at Dapper users who are tired of SQL strings, and at teams whose database schema is managed outside the application.
 
-## A taste of the planned API
+## A taste of the API
 
 ```csharp
 using Rarugitu.EfMicro;
@@ -73,7 +81,7 @@ These are left out on purpose:
 - Migrations, `EnsureCreated`, scaffolding. The schema is managed elsewhere, e.g. with SQL projects, DbUp or Flyway.
 - Raw SQL and stored procedures, which are planned for V2. Until then, EF Micro can share a connection and transaction with Dapper or ADO.NET.
 
-See the [differences from EF Core](docs/PRD.md#11-behavioral-differences-from-ef-core) before porting code.
+See the [differences from EF Core](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#11-behavioral-differences-from-ef-core) before porting code.
 
 ## Packages (planned)
 
@@ -85,10 +93,11 @@ See the [differences from EF Core](docs/PRD.md#11-behavioral-differences-from-ef
 
 ## Documentation
 
-- [Product requirements (V1)](docs/PRD.md): scope, requirements, architecture principles, release plan, and an EF Core feature-by-feature comparison.
-- [Architecture](docs/ARCHITECTURE.md): how the implementation is organized.
-- [Benchmarks](docs/benchmarks.md): current numbers against Dapper, EF Core 10 and linq2db, with the PRD targets.
-- [Analyzer diagnostics](docs/diagnostics.md): the EFM10xx build-time warnings.
+- [Product requirements (V1)](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md): scope, requirements, architecture principles, release plan, and an EF Core feature-by-feature comparison.
+- [Architecture](https://github.com/rarugitu/ef-micro/blob/main/docs/ARCHITECTURE.md): how the implementation is organized.
+- [Benchmarks](https://github.com/rarugitu/ef-micro/blob/main/docs/benchmarks.md): current numbers against Dapper, EF Core 10 and linq2db, with the PRD targets.
+- [Analyzer diagnostics](https://github.com/rarugitu/ef-micro/blob/main/docs/diagnostics.md): the EFM10xx build-time warnings.
+- [Releasing](https://github.com/rarugitu/ef-micro/blob/main/docs/RELEASING.md): versioning and how packages reach nuget.org.
 
 ## Building and testing
 

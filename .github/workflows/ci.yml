@@ -1,9 +1,12 @@
 name: ci
 
-# The `main` ruleset requires a status check named exactly `ci`, so the whole pipeline is a single job called `ci`.
+# The `main` ruleset requires a status check named exactly `ci`, so build, test and packing are one job called `ci`.
+# The `publish` job pushes the packages to nuget.org after `ci` passes, only for `main` and `v*` tags on main
+# (docs/RELEASING.md).
 on:
   push:
     branches: ['**']
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -13,7 +16,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run that may publish: a later main commit must not abort an earlier one's push to nuget.org.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -27,6 +31,7 @@ jobs:
     timeout-minutes: 60
     steps:
       # The repository uses SHA-256 object IDs, which actions/checkout cannot fetch, so check out with plain git.
+      # Full history and tags: MinVer computes the package version from the nearest v* tag and the commit height.
       - name: Check out (SHA-256 repository)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,9 +39,10 @@ jobs:
           git init --object-format=sha256 -q .
           git remote add origin "https://github.com/${{ github.repository }}.git"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c http.https://github.com/.extraheader="$auth" fetch --depth=1 --no-tags origin "${{ github.sha }}"
+          git -c http.https://github.com/.extraheader="$auth" fetch --tags origin "${{ github.sha }}"
           git checkout -q --detach FETCH_HEAD
           git log -1 --format='%H %s'
+          git describe --tags --match 'v*' --always
 
       - name: Set up .NET 10 and 11
         uses: actions/setup-dotnet@v4
@@ -96,6 +102,30 @@ jobs:
           EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
             "${{ runner.temp }}/aot/Rarugitu.EfMicro.AotSample"
 
+      - name: Pack NuGet packages
+        run: dotnet pack EfMicro.slnx -c Release --no-build -o "${{ github.workspace }}/artifacts/packages"
+
+      # Installs the packed packages into a fresh app (only the PostgreSQL provider referenced), checks that the core
+      # package's source generator ran, publishes it with NativeAOT and runs it against PostgreSQL.
+      - name: Package smoke test
+        run: |
+          pkgs="${{ github.workspace }}/artifacts/packages"
+          version=$(basename "$(ls "$pkgs"/Rarugitu.EfMicro.PostgreSql.*.nupkg)" .nupkg | sed 's/^Rarugitu\.EfMicro\.PostgreSql\.//')
+          echo "Package version: $version"
+          echo "### Package version: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+          dotnet publish tests/PackageSmokeTest -c Release -r linux-x64 -o "${{ runner.temp }}/smoke" \
+            -p:EfMicroVersion="$version" -p:RestoreAdditionalProjectSources="$pkgs"
+          ls tests/PackageSmokeTest/obj/Release/net10.0/linux-x64/generated/Rarugitu.EfMicro.Generator/*/EfMicro.Context.SmokeDb_*.g.cs
+          EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
+            "${{ runner.temp }}/smoke/PackageSmokeTest"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages
+          retention-days: 30
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -103,3 +133,66 @@ jobs:
           name: test-results
           path: test-results
           retention-days: 7
+
+  publish:
+    name: publish
+    needs: ci
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Protection rules (e.g. required reviewers) can be added to this environment in the repository settings.
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write # nuget.org Trusted Publishing: exchanges the workflow's OIDC token for a short-lived API key
+    steps:
+      - name: Check the tag is on main
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/${{ github.repository }}/compare/main...${{ github.sha }}" --jq .status)
+          echo "Tagged commit vs main: $status"
+          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
+            echo "::error::${GITHUB_REF_NAME} points to a commit that is not on main; only main is released."
+            exit 1
+          fi
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      - name: Check the package version
+        run: |
+          version=$(basename "$(ls packages/Rarugitu.EfMicro.PostgreSql.*.nupkg)" .nupkg | sed 's/^Rarugitu\.EfMicro\.PostgreSql\.//')
+          echo "Publishing $version"
+          if [[ "$GITHUB_REF" == refs/tags/* && "v$version" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} produced version ${version}. Tags must be v<major>.<minor>.<patch>[-prerelease], e.g. v10.0.0."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/heads/main && "$version" != *-* ]]; then
+            echo "::error::A main commit without a tag must produce a prerelease version, got ${version}."
+            exit 1
+          fi
+          echo "### Published \`$version\` to nuget.org" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Log in to nuget.org (Trusted Publishing)
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # The .snupkg symbol packages next to each .nupkg are pushed to the symbol server automatically.
+      - name: Push packages
+        run: >
+          dotnet nuget push "packages/*.nupkg"
+          --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}"
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate

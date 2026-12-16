@@ -1,0 +1,2 @@
+<!-- Stops the repository-wide Directory.Build.targets from applying: this app consumes the packed NuGet packages like an outside user. -->
+<Project />

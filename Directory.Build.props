@@ -7,7 +7,12 @@
     <Authors>rarugitu</Authors>
     <Copyright>Copyright (c) rarugitu</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/rarugitu/ef-micro</PackageProjectUrl>
     <RepositoryUrl>https://github.com/rarugitu/ef-micro</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>orm;linq;sql;database;sqlserver;postgresql;nativeaot;aot;entity-framework;micro-orm</PackageTags>
+    <!-- Only the three library projects are packed; tests, samples, benchmarks and the generator (shipped inside the core package) are not. -->
+    <IsPackable>false</IsPackable>
     <Description>EF Micro (Entity Framework Micro): LINQ data access without change tracking or migrations, Native AOT-first. Not affiliated with Microsoft or the Entity Framework team.</Description>
     <!-- The provider SPI is public but experimental (PRV-3); the repository itself uses it freely. -->
     <NoWarn>$(NoWarn);EFMICRO001</NoWarn>
@@ -20,4 +25,27 @@
     <!-- Missing XML docs are not errors during V1 development. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
+
+  <!-- Packaging (docs/RELEASING.md). Each package opts in with <IsPackable>true</IsPackable>. -->
+  <PropertyGroup Condition="'$(IsSrcProject)' == 'true'">
+    <!-- Version from the nearest vX.Y.Z tag: a tagged commit gets X.Y.Z; later commits get X.Y.(Z+1)-alpha.0.<height>.
+         The major follows the target .NET major (Directory.Build.targets). -->
+    <MinVerTagPrefix>v</MinVerTagPrefix>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EnablePackageValidation>true</EnablePackageValidation>
+  </PropertyGroup>
+
+  <!-- Packaged code only: CI builds map source paths to /_/, which would break tests that locate files via [CallerFilePath]. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(IsSrcProject)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsSrcProject)' == 'true'">
+    <PackageReference Include="MinVer" PrivateAssets="all" />
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
 </Project>
