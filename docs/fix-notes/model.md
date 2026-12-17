@@ -135,3 +135,14 @@ belong in PRD §11.
     existing property.
 - **Docs:** REL-1 / README relationships: self-referencing relationships (`Manager`/`Reports`) are discovered by
   convention; `[InverseProperty]` may be put on either side. Same as EF Core.
+
+## M-11 Constructor parameter `int` bound to an `int?` property
+
+- **Fix:** constructor binding (`ModelFinalizer.Compatible`, used for reflected and generated constructors) no longer
+  binds a non-nullable value-type parameter (`int`, a non-nullable struct complex type) to a nullable member (`int?`,
+  `Size?`), as in EF Core. Another usable constructor (e.g. parameterless) is chosen as before; when none is usable the
+  "No usable constructor" model error now also lists such parameters ("'score' (Int32) for 'Rating.Score' (Int32?)
+  ... Make the parameter nullable."). Previously generated code threw a bare `NullReferenceException` for a NULL row
+  and reflection silently passed 0.
+- **Docs:** MAP-5 constructor binding: "a parameter must be able to receive every value of its property: a nullable
+  property needs a nullable parameter". Same as EF Core.

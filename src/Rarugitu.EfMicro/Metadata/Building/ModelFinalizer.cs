@@ -1149,21 +1149,26 @@ internal sealed class ModelFinalizer
 
     private void ReportNoConstructor(TypeBase type, HashSet<string> unsettable)
     {
+        var nullable = _nullableToNonNullable.Where(m => m.Type == type).Select(m => m.Text).Distinct().ToList();
         _errors.Add(
             $"No usable constructor was found for '{type.DisplayName}'. Add a parameterless constructor, or a constructor whose parameter names match mapped properties"
-            + (unsettable.Count > 0 ? $"; these properties have no setter or backing field and must be bound to constructor parameters: {string.Join(", ", unsettable)}." : "."));
+            + (unsettable.Count > 0 ? $"; these properties have no setter or backing field and must be bound to constructor parameters: {string.Join(", ", unsettable)}." : ".")
+            + (nullable.Count > 0 ? $" These constructor parameters cannot be bound because the property is nullable but the parameter is not, so a NULL value could not be passed (M-11): {string.Join("; ", nullable)}. Make the parameter nullable." : string.Empty));
     }
 
-    private static ParameterBinding? BindParameter(TypeBase type, string name, Type? parameterType)
+    /// <summary>Constructor parameters rejected only because they cannot receive the NULL of a nullable property (M-11).</summary>
+    private readonly List<(TypeBase Type, string Text)> _nullableToNonNullable = [];
+
+    private ParameterBinding? BindParameter(TypeBase type, string name, Type? parameterType)
     {
         var property = type.PropertyList.Find(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (property is not null && (parameterType is null || Compatible(parameterType, property.ClrType)))
+        if (property is not null && (parameterType is null || Compatible(type, name, parameterType, property.ClrType, property.Name)))
         {
             return new ParameterBinding(name, parameterType ?? property.ClrType, property, null);
         }
 
         var complex = type.ComplexPropertyList.Find(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (complex is not null && (parameterType is null || Compatible(parameterType, complex.ClrType)))
+        if (complex is not null && (parameterType is null || Compatible(type, name, parameterType, complex.ClrType, complex.Name)))
         {
             return new ParameterBinding(name, parameterType ?? complex.ClrType, null, complex);
         }
@@ -1171,8 +1176,25 @@ internal sealed class ModelFinalizer
         return null;
     }
 
-    private static bool Compatible(Type parameterType, Type memberType)
-        => parameterType.IsAssignableFrom(memberType) || Unwrap(parameterType) == Unwrap(memberType);
+    /// <summary>
+    /// Whether a constructor parameter can receive the member's values. M-11: a non-nullable value type parameter
+    /// (<c>int</c>) cannot receive the NULL of a nullable member (<c>int?</c>), as in EF Core; such a constructor is not
+    /// usable and the reason is reported if no other constructor is.
+    /// </summary>
+    private bool Compatible(TypeBase type, string parameterName, Type parameterType, Type memberType, string memberName)
+    {
+        if (parameterType.IsValueType && Nullable.GetUnderlyingType(parameterType) is null && Nullable.GetUnderlyingType(memberType) is { } underlying)
+        {
+            if (underlying == parameterType)
+            {
+                _nullableToNonNullable.Add((type, $"'{parameterName}' ({TypeName(parameterType)}) for '{type.DisplayName}.{memberName}' ({TypeName(memberType)})"));
+            }
+
+            return false;
+        }
+
+        return parameterType.IsAssignableFrom(memberType) || Unwrap(parameterType) == Unwrap(memberType);
+    }
 
     // ---------------------------------------------------------------- filters
 
