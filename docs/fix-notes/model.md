@@ -86,3 +86,10 @@ belong in PRD §11.
 - **Docs:** MAP-5 / README entity shapes: "properties without a setter or backing field (computed properties such as
   `FullName => First + " " + Last`) are not mapped, unless a constructor parameter has the same name; configure one
   with `Property(...)` only together with such a constructor parameter". Same as EF Core, nothing for PRD §11.
+
+## M-6 Namespaces starting with "System" lose navigations
+
+- **Fix:** `ModelFinalizer.IsEntityCandidate` treats a type as BCL only when its namespace is `System` or starts with
+  `System.` (the generator's `SymbolHelpers.IsInSystemNamespace` rule), so `namespace SystemsDomain` types are
+  navigation targets again.
+- **Docs:** none needed beyond the changelog (behavior now matches the docs).

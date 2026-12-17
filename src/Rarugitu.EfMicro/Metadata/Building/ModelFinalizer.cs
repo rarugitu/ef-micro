@@ -224,9 +224,13 @@ internal sealed class ModelFinalizer
            && !type.IsAbstract
            && !type.IsGenericType
            && !type.IsArray
-           && !(type.Namespace?.StartsWith("System", StringComparison.Ordinal) ?? false)
+           && !IsInSystemNamespace(type)
            && !IsComplexType(type)
            && !IsScalarType(type);
+
+    /// <summary>BCL types: the <c>System</c> namespace and its children only (M-6: not <c>SystemsDomain</c>), as the generator.</summary>
+    private static bool IsInSystemNamespace(Type type)
+        => type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal));
 
     private static Type NavigationTargetType(Type type)
         => TypeDiscovery.TryGetCollectionElementType(type, out var element) ? element : Unwrap(type);
