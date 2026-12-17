@@ -103,7 +103,7 @@ public sealed class GeneratorOutputTests
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
         var hints = GeneratorHarness.Generated(result).Select(s => s.HintName).ToList();
         Assert.DoesNotContain(hints, h => h.StartsWith("EfMicro.Context.", StringComparison.Ordinal));
-        Assert.Contains(GeneratorHarness.Generated(result), s => s.SourceText.ToString().Contains("\"HiddenDb+Secret\"", StringComparison.Ordinal));
+        Assert.Contains(GeneratorHarness.Generated(result), s => s.SourceText.ToString().Contains("\"HiddenDb.Secret\"", StringComparison.Ordinal)); // '+' gives IL2036 (G-3)
     }
 
     [Fact]

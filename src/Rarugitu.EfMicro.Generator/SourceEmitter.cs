@@ -60,7 +60,7 @@ namespace Rarugitu.EfMicro.Generator
                     .Append("global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicConstructors")
                     .Append(" | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties")
                     .Append(" | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicFields | global::System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicFields, ")
-                    .Append(Literal(entity.ReflectionName)).Append(", ").Append(Literal(entity.AssemblyName)).Append(")]\n");
+                    .Append(Literal(entity.DynamicDependencyName)).Append(", ").Append(Literal(entity.AssemblyName)).Append(")]\n");
                 sb.Append("        internal static void Preserve()\n        {\n        }\n");
                 sb.Append("    }\n}\n");
                 return sb.ToString();

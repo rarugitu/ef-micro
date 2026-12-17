@@ -75,7 +75,7 @@ namespace Rarugitu.EfMicro.Generator
     internal sealed record EntityModel(
         string FullyQualifiedName,
         string TypeOfName,
-        string ReflectionName,
+        string DynamicDependencyName,
         string AssemblyName,
         bool IsStruct,
         bool IsAccessible,

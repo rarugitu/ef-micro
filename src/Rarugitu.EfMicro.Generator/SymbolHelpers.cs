@@ -21,13 +21,22 @@ namespace Rarugitu.EfMicro.Generator
         /// <summary>A fully qualified name usable in <c>typeof(...)</c> (no nullable reference annotations).</summary>
         public static string TypeOfName(ITypeSymbol type) => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
-        /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>DynamicDependency</c>.</summary>
-        public static string ReflectionName(INamedTypeSymbol type)
+        /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>Type.GetType</c>.</summary>
+        public static string ReflectionName(INamedTypeSymbol type) => MetadataPath(type, '+');
+
+        /// <summary>
+        /// The name <c>[DynamicDependency(memberTypes, typeName, assemblyName)]</c> resolves, e.g. <c>Shop.Outer.Inner</c>:
+        /// the trimmer and ILC read nested types separated by '.', not '+' (IL2036, G-3). File-local types keep their
+        /// metadata name (<c>&lt;File&gt;F…__Name</c>), which both resolve.
+        /// </summary>
+        public static string DynamicDependencyName(INamedTypeSymbol type) => MetadataPath(type, '.');
+
+        private static string MetadataPath(INamedTypeSymbol type, char nestedSeparator)
         {
             var builder = new StringBuilder(type.MetadataName);
             for (var containing = type.ContainingType; containing is not null; containing = containing.ContainingType)
             {
-                builder.Insert(0, containing.MetadataName + "+");
+                builder.Insert(0, containing.MetadataName + nestedSeparator);
             }
 
             if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)

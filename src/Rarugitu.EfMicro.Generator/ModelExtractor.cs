@@ -468,7 +468,7 @@ namespace Rarugitu.EfMicro.Generator
             {
                 // A private nested, file-local or [Obsolete(error: true)] type: no accessors, only a preservation stub that
                 // names it by its runtime name (G-1).
-                return new EntityModel(fullName, SymbolHelpers.TypeOfName(type), SymbolHelpers.ReflectionName(type), assemblyName, type.IsValueType, false, complete,
+                return new EntityModel(fullName, SymbolHelpers.TypeOfName(type), SymbolHelpers.DynamicDependencyName(type), assemblyName, type.IsValueType, false, complete,
                     EquatableArray<MemberModel>.Empty, EquatableArray<ConstructorModel>.Empty, false, EquatableArray<string>.Empty, EquatableArray<string>.Empty);
             }
 
@@ -496,7 +496,7 @@ namespace Rarugitu.EfMicro.Generator
             return new EntityModel(
                 fullName,
                 SymbolHelpers.TypeOfName(type),
-                SymbolHelpers.ReflectionName(type),
+                SymbolHelpers.DynamicDependencyName(type),
                 assemblyName,
                 type.IsValueType,
                 true,

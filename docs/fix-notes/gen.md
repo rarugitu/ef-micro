@@ -98,3 +98,13 @@ delegates, methods in referenced assemblies, more than 3 helper calls deep). Doc
   `file`-local or `[Obsolete(error: true)]` types, generic or abstract types"; mention EFM1009; `[NotMapped]` members have
   no generated accessor; obsolete-as-error members use `[UnsafeAccessor]`; experimental/obsolete diagnostic IDs are
   suppressed per generated file; long names are shortened.
+
+## G-3: `[DynamicDependency]` for types generated code cannot name
+
+**Behavior now.** The preservation stub names the type as `Namespace.Outer.Inner` (nested types separated by '.'). A
+NativeAOT publish (`-r linux-arm64`, .NET 10 ILC) of a throwaway app confirmed: `"NsA.Plus+Inner"` gives
+`IL2036 Unresolved type` and the type's members are trimmed; `"NsA.Dot.Inner"` resolves and keeps its properties and
+constructors; a `file`-local type's metadata name (`NsA.<File>F<hash>__Name`) resolves too. The `typeof` overload is not
+usable there: the stub exists only for types generated code cannot name.
+
+**Docs to change.** `docs/ARCHITECTURE.md` §8 "Generator rules" mentions the stub; no wording change needed beyond G-1.
