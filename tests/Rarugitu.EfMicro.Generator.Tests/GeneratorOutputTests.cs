@@ -77,7 +77,9 @@ public sealed class GeneratorOutputTests
             public class Item { public int Id { get; set; } }
             """;
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
-        Assert.Empty(GeneratorHarness.Generated(result));
+
+        // The generic context's reachable types still get generated code (S-2); neither context is registered.
+        Assert.Equal(["EfMicro.Entity.Item"], GeneratorHarness.Generated(result).Select(s => s.HintName[..s.HintName.LastIndexOf('_')]));
     }
 
     [Fact]

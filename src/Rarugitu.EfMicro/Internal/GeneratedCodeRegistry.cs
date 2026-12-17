@@ -22,6 +22,7 @@ public static class GeneratedCodeRegistry
 {
     private static readonly ConcurrentDictionary<Type, GeneratedEntityInfo> Entities = new();
     private static readonly ConcurrentDictionary<Type, GeneratedContextInfo> Contexts = new();
+    private static readonly ConcurrentDictionary<Type, Action<ModelBuilder>> ContextConfigurations = new();
 
     /// <summary>
     /// Registers generated information for <typeparamref name="T"/>. Information generated in the assembly that declares
@@ -41,6 +42,19 @@ public static class GeneratedCodeRegistry
         Contexts[typeof(TContext)] = info;
     }
 
+    /// <summary>
+    /// Registers the <c>IEntityTypeConfiguration&lt;T&gt;</c> classes the generator applies to a context it cannot describe
+    /// with <see cref="RegisterContext{TContext}"/>: a generic context (registered by its generic type definition, for every
+    /// construction), a context generated code cannot name, or a context with a set of such an entity type. The context's
+    /// sets are then discovered and initialized by reflection; only the configurations come from generated code (MAP-3).
+    /// </summary>
+    public static void RegisterContextConfigurations(Type contextType, Action<ModelBuilder> applyConfigurations)
+    {
+        ArgumentNullException.ThrowIfNull(contextType);
+        ArgumentNullException.ThrowIfNull(applyConfigurations);
+        ContextConfigurations[contextType] = applyConfigurations;
+    }
+
     public static bool TryGetEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>([NotNullWhen(true)] out GeneratedEntityInfo<T>? info)
     {
         info = Entities.TryGetValue(typeof(T), out var found) ? found as GeneratedEntityInfo<T> : null;
@@ -57,6 +71,20 @@ public static class GeneratedCodeRegistry
     internal static GeneratedEntityInfo? FindEntity(Type type) => Entities.GetValueOrDefault(type);
 
     internal static GeneratedContextInfo? FindContext(Type type) => Contexts.GetValueOrDefault(type);
+
+    /// <summary>Applies the configuration classes generated code registered for <paramref name="contextType"/>, if any.</summary>
+    internal static void ApplyConfigurations(Type contextType, ModelBuilder modelBuilder)
+    {
+        if (FindContext(contextType) is { } generated)
+        {
+            generated.ApplyConfigurations(modelBuilder);
+        }
+        else if (ContextConfigurations.TryGetValue(contextType, out var apply)
+                 || (contextType.IsConstructedGenericType && ContextConfigurations.TryGetValue(contextType.GetGenericTypeDefinition(), out apply)))
+        {
+            apply(modelBuilder);
+        }
+    }
 }
 
 /// <summary>Generated metadata for one entity or complex type.</summary>

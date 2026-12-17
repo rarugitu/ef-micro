@@ -5,14 +5,35 @@ namespace Rarugitu.EfMicro.Generator
     // Incremental pipeline models: plain data with value equality, no symbols or syntax (cache-friendly).
 
     /// <summary>A context class deriving from <c>MicroContext</c> and the types reachable from it.</summary>
+    /// <param name="FullyQualifiedName">The context's name in generated code.</param>
+    /// <param name="ClassName">An identifier derived from the name, for the generated class and file.</param>
+    /// <param name="DisplayName">The name for messages.</param>
+    /// <param name="CanRegister">
+    /// Whether generated code can describe the context fully (<c>RegisterContext</c>). Otherwise only its configuration
+    /// classes are registered, under <paramref name="ContextTypeExpression"/>, and the runtime reflects over its sets.
+    /// </param>
+    /// <param name="ContextTypeExpression">
+    /// A C# expression for the context's <c>System.Type</c> (a generic type definition for generic contexts), or
+    /// <see langword="null"/> when generated code cannot name the context; it is then looked up by <paramref name="ReflectionName"/>.
+    /// </param>
+    /// <param name="ReflectionName">The runtime type name (<c>Outer+Inner</c>), for <c>Type.GetType</c>.</param>
+    /// <param name="Sets">The <c>MicroSet&lt;T&gt;</c> properties (empty unless <paramref name="CanRegister"/>).</param>
+    /// <param name="ReachableTypes">The full names of <paramref name="Entities"/>.</param>
+    /// <param name="ManuallyConfiguredEntities">
+    /// Entity types the context (or a base context, or a helper method they call) applies an <c>IEntityTypeConfiguration</c>
+    /// to by hand, in any form: the generator applies no configuration class to them in this context (S-2).
+    /// </param>
+    /// <param name="Entities">The entity and complex types the context reaches.</param>
     internal sealed record ContextModel(
         string FullyQualifiedName,
         string ClassName,
         string DisplayName,
         bool CanRegister,
+        string? ContextTypeExpression,
+        string ReflectionName,
         EquatableArray<SetModel> Sets,
         EquatableArray<string> ReachableTypes,
-        EquatableArray<string> ManuallyAppliedConfigurations,
+        EquatableArray<string> ManuallyConfiguredEntities,
         EquatableArray<EntityModel> Entities);
 
     internal enum SetInitKind
@@ -108,4 +129,7 @@ namespace Rarugitu.EfMicro.Generator
         EquatableArray<string> EntityTypes,
         bool CanApply,
         bool UseUnsafeConstructor) : IEquatable<ConfigurationModel>;
+
+    /// <summary>A configuration class the generator applies to a context, and the entity types it applies it for.</summary>
+    internal sealed record AppliedConfiguration(ConfigurationModel Configuration, EquatableArray<string> EntityTypes) : IEquatable<AppliedConfiguration>;
 }

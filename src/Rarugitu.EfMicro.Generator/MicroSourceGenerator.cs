@@ -55,12 +55,13 @@ namespace Rarugitu.EfMicro.Generator
                     .OrderBy(m => m.FullyQualifiedName, StringComparer.Ordinal)
                     .ToEquatableArray());
 
-            // One output per registrable context, with the configurations that apply to it.
+            // One output per context, with the configurations that apply to it. A context generated code cannot describe
+            // (generic, not nameable, or with a set of a type that is not) gets only its configurations registered.
             var contextOutputs = contexts
                 .Combine(configurations)
                 .SelectMany(static (pair, _) => pair.Left
-                    .Where(c => c.CanRegister)
                     .Select(c => new ContextOutput(c, SelectConfigurations(c, pair.Right)))
+                    .Where(o => o.Context.CanRegister || o.Configurations.Count > 0)
                     .ToImmutableArray())
                 .Combine(enabled);
 
@@ -87,13 +88,31 @@ namespace Rarugitu.EfMicro.Generator
             });
         }
 
-        private static EquatableArray<ConfigurationModel> SelectConfigurations(ContextModel context, EquatableArray<ConfigurationModel> configurations)
+        /// <summary>
+        /// The configuration classes applied to a context automatically (MAP-3, S-2): for each entity type the context reaches
+        /// and does not configure by hand with a configuration class, every applicable class for that type, in ordinal order
+        /// of the classes' full names (so the last one wins where they conflict; <c>OnModelCreating</c> runs after all of them).
+        /// </summary>
+        private static EquatableArray<AppliedConfiguration> SelectConfigurations(ContextModel context, EquatableArray<ConfigurationModel> configurations)
         {
             var reachable = new HashSet<string>(context.ReachableTypes, StringComparer.Ordinal);
-            var manual = new HashSet<string>(context.ManuallyAppliedConfigurations, StringComparer.Ordinal);
-            return configurations
-                .Where(c => c.CanApply && !manual.Contains(c.FullyQualifiedName) && c.EntityTypes.Any(reachable.Contains))
-                .ToEquatableArray();
+            var manual = new HashSet<string>(context.ManuallyConfiguredEntities, StringComparer.Ordinal);
+            var result = new List<AppliedConfiguration>();
+            foreach (var configuration in configurations)
+            {
+                if (!configuration.CanApply)
+                {
+                    continue;
+                }
+
+                var entityTypes = configuration.EntityTypes.Where(t => reachable.Contains(t) && !manual.Contains(t)).ToEquatableArray();
+                if (entityTypes.Count > 0)
+                {
+                    result.Add(new AppliedConfiguration(configuration, entityTypes));
+                }
+            }
+
+            return result.ToEquatableArray();
         }
 
         private static ImmutableArray<EntityModel> MergeEntities(EquatableArray<ContextModel> contexts)
@@ -110,6 +129,6 @@ namespace Rarugitu.EfMicro.Generator
             return result.Values.ToImmutableArray();
         }
 
-        private sealed record ContextOutput(ContextModel Context, EquatableArray<ConfigurationModel> Configurations);
+        private sealed record ContextOutput(ContextModel Context, EquatableArray<AppliedConfiguration> Configurations);
     }
 }

@@ -38,6 +38,98 @@ namespace Rarugitu.EfMicro.Generator
             return builder.ToString();
         }
 
+        /// <summary>
+        /// The name of the generic type definition for <c>typeof</c>, e.g. <c>global::Shop.Db&lt;&gt;</c> or
+        /// <c>global::Shop.Outer&lt;&gt;.Db</c>.
+        /// </summary>
+        public static string UnboundTypeOfName(INamedTypeSymbol type)
+        {
+            var builder = new StringBuilder();
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                var part = Escape(current.Name) + (current.Arity > 0 ? "<" + new string(',', current.Arity - 1) + ">" : string.Empty);
+                builder.Insert(0, builder.Length == 0 ? part : part + ".");
+            }
+
+            var ns = type.ContainingNamespace is { IsGlobalNamespace: false } containing ? containing.ToDisplayString() + "." : string.Empty;
+            return "global::" + ns + builder;
+        }
+
+        /// <summary>
+        /// Whether generated code (another file of the same assembly) can name <paramref name="type"/>: it is accessible to the
+        /// assembly, no part of it is a <c>file</c>-local type (G-1), and no part is <c>[Obsolete(error: true)]</c>.
+        /// </summary>
+        public static bool CanBeNamed(ITypeSymbol type, Compilation compilation)
+            => compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) && !ContainsUnnameablePart(type);
+
+        private static bool ContainsUnnameablePart(ITypeSymbol type)
+        {
+            switch (type)
+            {
+                case IArrayTypeSymbol array:
+                    return ContainsUnnameablePart(array.ElementType);
+                case IPointerTypeSymbol pointer:
+                    return ContainsUnnameablePart(pointer.PointedAtType);
+                case INamedTypeSymbol named:
+                    if (named.IsFileLocal || IsObsoleteError(named))
+                    {
+                        return true;
+                    }
+
+                    foreach (var argument in named.TypeArguments)
+                    {
+                        if (ContainsUnnameablePart(argument))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return named.ContainingType is { } containing && ContainsUnnameablePart(containing);
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Whether <paramref name="type"/> or a containing type is a <c>file</c>-local type.</summary>
+        public static bool IsFileLocal(INamedTypeSymbol type)
+        {
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                if (current.IsFileLocal)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether using <paramref name="symbol"/> is a compile error: <c>[Obsolete(..., error: true)]</c>.</summary>
+        public static bool IsObsoleteError(ISymbol symbol)
+            => GetAttribute(symbol, "System", "ObsoleteAttribute") is { ConstructorArguments.Length: 2 } obsolete && obsolete.ConstructorArguments[1].Value is true;
+
+        /// <summary>The entity types of the <c>IEntityTypeConfiguration&lt;T&gt;</c> interfaces <paramref name="type"/> is or implements.</summary>
+        public static IEnumerable<ITypeSymbol> ConfigurationEntityTypes(ITypeSymbol? type)
+        {
+            if (type is null)
+            {
+                yield break;
+            }
+
+            if (type is INamedTypeSymbol named && ConfigurationEntityType(named) is { } own)
+            {
+                yield return own;
+            }
+
+            foreach (var @interface in type.AllInterfaces)
+            {
+                if (ConfigurationEntityType(@interface) is { } entity)
+                {
+                    yield return entity;
+                }
+            }
+        }
+
         public static bool IsCoreType(ITypeSymbol? type, string name)
             => type is not null && type.Name == name && type.ContainingNamespace?.ToDisplayString() == CoreNamespace;
 

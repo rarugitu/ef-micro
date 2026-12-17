@@ -15,10 +15,11 @@ namespace Rarugitu.EfMicro.Generator
 
         public static ContextModel? TryExtractContext(GeneratorSyntaxContext syntaxContext, CancellationToken cancellationToken)
         {
+            // Generic contexts are extracted too: their reachable types get generated code and their configuration
+            // classes are registered for the generic type definition (S-2), but the context itself is not registered.
             if (syntaxContext.SemanticModel.GetDeclaredSymbol(syntaxContext.Node, cancellationToken) is not INamedTypeSymbol { TypeKind: TypeKind.Class } symbol
                 || !SymbolHelpers.DerivesFromMicroContext(symbol)
                 || symbol.IsAbstract
-                || symbol.IsGenericType
                 || symbol.IsStatic)
             {
                 return null;
@@ -40,8 +41,9 @@ namespace Rarugitu.EfMicro.Generator
         public static ContextModel ExtractContext(INamedTypeSymbol context, Compilation compilation, CancellationToken cancellationToken)
         {
             var canUseUnsafeAccessor = compilation.GetTypeByMetadataName(UnsafeAccessorAttribute) is not null;
-            var accessible = compilation.IsSymbolAccessibleWithin(context, compilation.Assembly);
-            var canRegister = accessible;
+            var nameable = SymbolHelpers.CanBeNamed(context, compilation);
+            var generic = IsGeneric(context);
+            var canRegister = nameable && !generic;
 
             var sets = ImmutableArray.CreateBuilder<SetModel>();
             var roots = new List<ITypeSymbol>();
@@ -70,8 +72,8 @@ namespace Rarugitu.EfMicro.Generator
                 }
             }
 
-            var manuallyApplied = new SortedSet<string>(StringComparer.Ordinal);
-            CollectFluentReferences(context, compilation, roots, manuallyApplied, cancellationToken);
+            var manuallyConfigured = new SortedSet<string>(StringComparer.Ordinal);
+            CollectFluentReferences(context, compilation, roots, manuallyConfigured, cancellationToken);
 
             var reachable = CollectReachableTypes(roots, cancellationToken);
             var entities = reachable
@@ -80,20 +82,65 @@ namespace Rarugitu.EfMicro.Generator
                 .ToEquatableArray();
 
             var fullName = SymbolHelpers.FullName(context);
+            string? typeExpression = null;
+            if (nameable)
+            {
+                typeExpression = "typeof(" + (generic ? SymbolHelpers.UnboundTypeOfName(context) : SymbolHelpers.TypeOfName(context)) + ")";
+            }
+
             return new ContextModel(
                 fullName,
                 SymbolHelpers.SafeIdentifier(fullName),
                 context.ToDisplayString(),
                 canRegister,
-                sets.ToEquatableArray(),
+                typeExpression,
+                SymbolHelpers.ReflectionName(context),
+                canRegister ? sets.ToEquatableArray() : EquatableArray<SetModel>.Empty,
                 entities.Select(e => e.FullyQualifiedName).ToEquatableArray(),
-                manuallyApplied.ToEquatableArray(),
+                manuallyConfigured.ToEquatableArray(),
                 entities);
+        }
+
+        /// <summary>
+        /// The type parameters of a generic context (or of its containing types) used as the entity type of a
+        /// <c>MicroSet&lt;T&gt;</c> property: their entity types are known only at run time.
+        /// </summary>
+        public static List<ITypeParameterSymbol> TypeParameterSetTypes(INamedTypeSymbol context)
+        {
+            var result = new List<ITypeParameterSymbol>();
+            for (var type = context; type is not null && !SymbolHelpers.IsMicroContext(type); type = type.BaseType)
+            {
+                foreach (var member in type.GetMembers())
+                {
+                    if (member is IPropertySymbol { IsStatic: false, IsIndexer: false } property
+                        && SymbolHelpers.MicroSetEntityType(property.Type) is ITypeParameterSymbol parameter
+                        && !result.Contains(parameter, SymbolEqualityComparer.Default))
+                    {
+                        result.Add(parameter);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>Whether the type or a containing type has type parameters.</summary>
+        private static bool IsGeneric(INamedTypeSymbol type)
+        {
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                if (current.Arity > 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static SetModel? CreateSet(IPropertySymbol property, ITypeSymbol entityType, Compilation compilation, bool canUseUnsafeAccessor)
         {
-            if (!compilation.IsSymbolAccessibleWithin(property.Type, compilation.Assembly))
+            if (!SymbolHelpers.CanBeNamed(property.Type, compilation))
             {
                 return null; // e.g. MicroSet<PrivateNestedEntity>: the context falls back to reflection
             }
@@ -130,12 +177,38 @@ namespace Rarugitu.EfMicro.Generator
             return new SetModel(property.Name, entityName, setTypeName, SetInitKind.Setter, declaringName, null, getterKind, property.GetMethod!.MetadataName, setterKind, setter.MetadataName);
         }
 
-        /// <summary>Finds <c>Entity&lt;T&gt;()</c>-style roots and <c>ApplyConfiguration(new X())</c> calls in the context's source.</summary>
-        private static void CollectFluentReferences(INamedTypeSymbol context, Compilation compilation, List<ITypeSymbol> roots, SortedSet<string> manuallyApplied, CancellationToken cancellationToken)
+        /// <summary>How many calls deep <see cref="CollectFluentReferences"/> follows helper methods that take a model builder.</summary>
+        private const int MaxHelperDepth = 3;
+
+        /// <summary>
+        /// Finds <c>Entity&lt;T&gt;()</c>-style roots and the entity types a context configures by hand with an
+        /// <c>IEntityTypeConfiguration&lt;T&gt;</c> (S-2). It reads the source of the context and its base contexts, and of
+        /// the helper methods (or extension methods) they call with a <c>ModelBuilder</c> or <c>EntityTypeBuilder&lt;T&gt;</c>,
+        /// up to <see cref="MaxHelperDepth"/> calls deep. A configuration counts as applied by hand in any form:
+        /// <c>ApplyConfiguration(x)</c> with any argument (the entity type comes from the argument's static type), or a direct
+        /// <c>Configure(builder)</c> call. Forms it cannot see (a delegate, a method in another assembly) are covered at run
+        /// time: <c>ModelBuilder.ApplyConfiguration</c> applies a configuration class to an entity type only once (G-4).
+        /// </summary>
+        private static void CollectFluentReferences(INamedTypeSymbol context, Compilation compilation, List<ITypeSymbol> roots, SortedSet<string> manuallyConfigured, CancellationToken cancellationToken)
         {
-            foreach (var reference in context.DeclaringSyntaxReferences)
+            var pending = new Queue<(SyntaxNode Node, INamedTypeSymbol? Owner, int Depth)>();
+            for (var type = context; type is not null && !SymbolHelpers.IsMicroContext(type); type = type.BaseType)
             {
-                var node = reference.GetSyntax(cancellationToken);
+                foreach (var reference in type.DeclaringSyntaxReferences)
+                {
+                    pending.Enqueue((reference.GetSyntax(cancellationToken), type, 0));
+                }
+            }
+
+            var visited = new HashSet<SyntaxNode>();
+            while (pending.Count > 0)
+            {
+                var (node, owner, depth) = pending.Dequeue();
+                if (!visited.Add(node) || !compilation.ContainsSyntaxTree(node.SyntaxTree))
+                {
+                    continue;
+                }
+
                 SemanticModel? model = null;
                 foreach (var descendant in node.DescendantNodes())
                 {
@@ -144,28 +217,168 @@ namespace Rarugitu.EfMicro.Generator
                     {
                         case GenericNameSyntax { Identifier.ValueText: "Entity" or "ComplexProperty" or "HasOne" or "HasMany", TypeArgumentList.Arguments.Count: 1 } generic:
                             model ??= compilation.GetSemanticModel(node.SyntaxTree);
-                            if (model.GetTypeInfo(generic.TypeArgumentList.Arguments[0], cancellationToken).Type is { } type && !SymbolHelpers.ContainsErrorType(type))
+                            if (model.GetTypeInfo(generic.TypeArgumentList.Arguments[0], cancellationToken).Type is { } type
+                                && Substitute(type, owner) is var root
+                                && !SymbolHelpers.ContainsErrorType(root))
                             {
-                                roots.Add(type);
+                                roots.Add(root);
                             }
 
                             break;
 
-                        case InvocationExpressionSyntax
-                        {
-                            Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ApplyConfiguration" } or GenericNameSyntax { Identifier.ValueText: "ApplyConfiguration" } or IdentifierNameSyntax { Identifier.ValueText: "ApplyConfiguration" },
-                            ArgumentList.Arguments.Count: 1,
-                        } invocation when invocation.ArgumentList.Arguments[0].Expression is BaseObjectCreationExpressionSyntax creation:
-                            model ??= compilation.GetSemanticModel(node.SyntaxTree);
-                            if (model.GetTypeInfo(creation, cancellationToken).Type is INamedTypeSymbol created && !SymbolHelpers.ContainsErrorType(created))
+                        case InvocationExpressionSyntax invocation:
+                            var name = InvokedName(invocation);
+                            var isApply = name == "ApplyConfiguration";
+                            var isConfigure = name == "Configure" && invocation.ArgumentList.Arguments.Count == 1;
+                            var mayBeHelper = !isApply && !isConfigure && depth < MaxHelperDepth && IsInModelBuildingMethod(invocation);
+                            if (!isApply && !isConfigure && !mayBeHelper)
                             {
-                                manuallyApplied.Add(SymbolHelpers.FullName(created));
+                                break;
+                            }
+
+                            model ??= compilation.GetSemanticModel(node.SyntaxTree);
+                            var symbolInfo = model.GetSymbolInfo(invocation, cancellationToken);
+                            var method = (symbolInfo.Symbol ?? symbolInfo.CandidateSymbols.FirstOrDefault()) as IMethodSymbol;
+                            if (isApply)
+                            {
+                                foreach (var entity in AppliedEntityTypes(invocation, method, model, cancellationToken))
+                                {
+                                    AddManual(manuallyConfigured, Substitute(entity, owner));
+                                }
+                            }
+                            else if (isConfigure)
+                            {
+                                if (ConfiguredEntityType(method) is { } entity)
+                                {
+                                    AddManual(manuallyConfigured, Substitute(entity, owner));
+                                }
+                            }
+                            else if (method is not null && TakesModelBuilder(method))
+                            {
+                                foreach (var reference in (method.ReducedFrom ?? method).OriginalDefinition.DeclaringSyntaxReferences)
+                                {
+                                    pending.Enqueue((reference.GetSyntax(cancellationToken), null, depth + 1));
+                                }
                             }
 
                             break;
                     }
                 }
             }
+        }
+
+        private static string? InvokedName(InvocationExpressionSyntax invocation)
+            => invocation.Expression switch
+            {
+                MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+                MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+                SimpleNameSyntax simple => simple.Identifier.ValueText,
+                _ => null,
+            };
+
+        /// <summary>Whether the invocation is inside a method or local function with a <c>ModelBuilder</c> or <c>EntityTypeBuilder</c> parameter.</summary>
+        private static bool IsInModelBuildingMethod(SyntaxNode node)
+        {
+            foreach (var ancestor in node.Ancestors())
+            {
+                var parameters = ancestor switch
+                {
+                    BaseMethodDeclarationSyntax method => method.ParameterList?.Parameters,
+                    LocalFunctionStatementSyntax local => local.ParameterList.Parameters,
+                    _ => null,
+                };
+                if (parameters is { } list && list.Any(p => p.Type is { } type && RightmostName(type) is "ModelBuilder" or "EntityTypeBuilder"))
+                {
+                    return true;
+                }
+
+                if (ancestor is TypeDeclarationSyntax)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        private static string? RightmostName(TypeSyntax type)
+            => type switch
+            {
+                QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+                SimpleNameSyntax simple => simple.Identifier.ValueText,
+                _ => null,
+            };
+
+        /// <summary>Whether a method (a helper or an extension method) takes the model builder or an entity type builder.</summary>
+        private static bool TakesModelBuilder(IMethodSymbol method)
+            => (method.ReducedFrom ?? method).Parameters.Any(p => SymbolHelpers.IsCoreType(p.Type, "ModelBuilder") || SymbolHelpers.IsCoreType(p.Type, "EntityTypeBuilder"));
+
+        /// <summary>
+        /// The entity types an <c>ApplyConfiguration(...)</c> call configures: the type argument of EF Micro's
+        /// <c>ModelBuilder.ApplyConfiguration&lt;T&gt;</c>, otherwise (a user-defined method of that name) every
+        /// <c>IEntityTypeConfiguration&lt;T&gt;</c> of the arguments' and type arguments' static types.
+        /// </summary>
+        private static IEnumerable<ITypeSymbol> AppliedEntityTypes(InvocationExpressionSyntax invocation, IMethodSymbol? method, SemanticModel model, CancellationToken cancellationToken)
+        {
+            if (method is { TypeArguments.Length: 1 } && SymbolHelpers.IsCoreType(method.ContainingType, "ModelBuilder"))
+            {
+                return new[] { method.TypeArguments[0] };
+            }
+
+            var result = new List<ITypeSymbol>();
+            foreach (var argument in invocation.ArgumentList.Arguments)
+            {
+                result.AddRange(SymbolHelpers.ConfigurationEntityTypes(model.GetTypeInfo(argument.Expression, cancellationToken).Type));
+            }
+
+            foreach (var typeArgument in method?.TypeArguments ?? ImmutableArray<ITypeSymbol>.Empty)
+            {
+                result.AddRange(SymbolHelpers.ConfigurationEntityTypes(typeArgument));
+            }
+
+            return result;
+        }
+
+        /// <summary>The entity type of a direct <c>IEntityTypeConfiguration&lt;T&gt;.Configure(EntityTypeBuilder&lt;T&gt;)</c> call.</summary>
+        private static ITypeSymbol? ConfiguredEntityType(IMethodSymbol? method)
+        {
+            if (method is not { Parameters.Length: 1 }
+                || method.Parameters[0].Type is not INamedTypeSymbol { TypeArguments.Length: 1 } builder
+                || !SymbolHelpers.IsCoreType(builder, "EntityTypeBuilder"))
+            {
+                return null;
+            }
+
+            var entity = builder.TypeArguments[0];
+            return SymbolHelpers.ConfigurationEntityTypes(method.ContainingType).Any(t => SymbolEqualityComparer.Default.Equals(t, entity)) ? entity : null;
+        }
+
+        private static void AddManual(SortedSet<string> manuallyConfigured, ITypeSymbol entity)
+        {
+            if (!SymbolHelpers.ContainsErrorType(entity))
+            {
+                manuallyConfigured.Add(SymbolHelpers.FullName(entity.WithNullableAnnotation(NullableAnnotation.None)));
+            }
+        }
+
+        /// <summary>Replaces a type parameter of a generic base context with the type argument the context passes to it.</summary>
+        private static ITypeSymbol Substitute(ITypeSymbol type, INamedTypeSymbol? owner)
+        {
+            if (type is not ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } parameter)
+            {
+                return type;
+            }
+
+            for (var current = owner; current is not null; current = current.ContainingType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, current.OriginalDefinition) && parameter.Ordinal < current.TypeArguments.Length)
+                {
+                    return current.TypeArguments[parameter.Ordinal];
+                }
+            }
+
+            return type;
         }
 
         /// <summary>The entity and complex types reachable from the roots through member types, collections and nullable wrappers.</summary>

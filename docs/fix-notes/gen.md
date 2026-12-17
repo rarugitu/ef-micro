@@ -1,0 +1,68 @@
+# Fix notes: gen area (generator, analyzers, packaging, CI)
+
+Notes for the docs agent. Each section: the doc change needed, the behavior decision, and differences from EF Core
+that belong in PRD §11.
+
+## S-2 + G-4: which configuration classes the generator applies
+
+**Behavior now.**
+
+- The generator still applies `IEntityTypeConfiguration<T>` classes automatically (MAP-3, option (a)), per context and
+  per entity type: for each entity type `T` the context reaches, every applicable configuration class for `T` declared in
+  the context's assembly, **unless the context configures `T` by hand with a configuration class**. Then no class is
+  applied automatically for `T` in that context (other contexts are not affected).
+- "By hand" means any form the generator can follow in the source of the context, its base contexts, and helper or
+  extension methods in the same project that they call with the `ModelBuilder` or an `EntityTypeBuilder<T>` (up to 3 calls
+  deep): `modelBuilder.ApplyConfiguration(x)` with any argument (literal `new X()`, variable, field, factory method,
+  `IEntityTypeConfiguration<T>`-typed value; `T` comes from the argument's static type or the explicit type argument), or
+  a direct `x.Configure(modelBuilder.Entity<T>())` call. A type parameter of a generic base context is resolved to the
+  derived context's type argument.
+- Run-time safety net: `ModelBuilder.ApplyConfiguration` applies a configuration class to an entity type once. Applying an
+  instance of the same class to the same entity type again does nothing, so `Configure` never runs twice even when the
+  context applies the class in a form the generator cannot see (a delegate, a method in another assembly, deeper than
+  3 calls). In that case the class was applied automatically first, so it still applies to that context.
+- When several classes configure one entity type in one context, they are applied in ordinal order of their fully
+  qualified names (`global::Ns.AConfig` before `global::Ns.BConfig`); where they conflict the last one wins.
+  `OnModelCreating` runs after all of them, so its Fluent calls win.
+- Contexts the generator cannot register fully now get their configuration classes applied too (Repro B): generic
+  contexts (registered by generic type definition, for every construction), contexts generated code cannot name (private
+  nested, `file`-local), and contexts with a `MicroSet<T>` of a type it cannot name (private nested entity). Their sets
+  are still discovered and initialized by reflection. Generic contexts are now extracted: the types they reach get
+  generated entity code, which they did not before.
+- New warning **EFM1011** (compilation end): a generic context with a `MicroSet<T>` whose `T` is a type parameter. The
+  generator can't know which entity types `T` binds at run time, so the message names the context, the type
+  parameter(s), and the applicable configuration classes (in the context's assembly, entity type satisfying the
+  parameter's constraints, not otherwise reached or applied by hand) that are therefore not applied automatically.
+- **EFM1007** is now reported only when the class is also not applied by hand anywhere in the assembly: no
+  `new X(...)`, no `ApplyConfiguration(x)` with an argument of type `X`, no `x.Configure(...)` on an `X`. It is now a
+  compilation-end diagnostic (full builds and solution-wide analysis, like EFM1001). Message: "The configuration class
+  '{0}' cannot be applied automatically ({1}), and this assembly does not apply it. Apply it in OnModelCreating with
+  modelBuilder.ApplyConfiguration(...)."
+
+**Docs to change.**
+
+- `docs/diagnostics.md` EFM1007: replace "When a context applies a configuration itself with `ApplyConfiguration(new
+  X())`, the generator doesn't apply that class a second time." with the per-entity rule above (any form, base contexts,
+  helpers; the context gets no automatic class for that entity type). Add that EFM1007 disappears once the assembly
+  creates or applies the class, and that it is a compilation-end diagnostic (add it to the list in the intro paragraph
+  with EFM1001-EFM1003, EFM1006, EFM1008). Document the order (ordinal by full name, last wins) and the run-time "once
+  per class and entity type" rule.
+- `docs/diagnostics.md`: new section and table row for **EFM1011** (Warning) "Configuration classes are not applied to
+  entity types bound to a context's type parameter".
+- `README.md` (configuration section) and `docs/PRD.md` MAP-3: state the rule (auto-apply per context and entity type,
+  skipped for entity types the context configures by hand; order; `OnModelCreating` wins; works for generic and
+  non-nameable contexts; EFM1011 for type-parameter sets).
+- `docs/ARCHITECTURE.md` §8: `applyConfigurations` description ("Classes the context applies itself
+  (`ApplyConfiguration(new X())`) are skipped" → entity types the context configures by hand in any form get no automatic
+  class); new `GeneratedCodeRegistry.RegisterContextConfigurations(Type contextType, Action<ModelBuilder>)` for contexts
+  that cannot be registered (generic definition, `Type.GetType(name)` for non-nameable ones); "It generates nothing
+  unless ... some non-abstract, non-generic class derives from MicroContext" → generic contexts count too (their types
+  are generated, the context is not registered).
+- `docs/PRD.md` §11 (differences from EF Core): EF Core has no automatic application (only
+  `ApplyConfigurationsFromAssembly`, which applies every class to every model); `ApplyConfiguration` with the same
+  configuration class and entity type twice runs `Configure` twice in EF Core and once in EF Micro.
+
+**Remaining limitation.** A context that applies a class by hand only through a form the generator cannot follow also
+gets the other automatically applied classes for that entity type (the S-2 leak remains possible for those forms:
+delegates, methods in referenced assemblies, more than 3 helper calls deep). Documented rule: apply configurations in
+`OnModelCreating` or in helpers in the same project.

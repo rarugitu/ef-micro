@@ -75,12 +75,24 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         public static readonly DiagnosticDescriptor ConfigurationNotApplied = new(
             "EFM1007",
             "Entity type configuration cannot be applied automatically",
-            "The configuration class '{0}' cannot be applied automatically ({1}). Apply it in OnModelCreating with modelBuilder.ApplyConfiguration(...).",
+            "The configuration class '{0}' cannot be applied automatically ({1}), and this assembly does not apply it. Apply it in OnModelCreating with modelBuilder.ApplyConfiguration(...).",
             Category,
             DiagnosticSeverity.Info,
             isEnabledByDefault: true,
-            description: "The source generator applies IEntityTypeConfiguration<T> classes it can instantiate: non-abstract, non-generic, accessible to the assembly, with a parameterless constructor (MAP-3).",
-            helpLinkUri: HelpBase + "efm1007");
+            description: "The source generator applies IEntityTypeConfiguration<T> classes it can instantiate: non-abstract, non-generic, accessible to the assembly, with a parameterless constructor (MAP-3). Classes the assembly creates or applies itself are not reported.",
+            helpLinkUri: HelpBase + "efm1007",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
+        public static readonly DiagnosticDescriptor GenericContextConfigurationsNotApplied = new(
+            "EFM1011",
+            "Configuration classes are not applied to entity types bound to a context's type parameter",
+            "The generic context '{0}' maps entity types through its type parameter(s) {1}, so the source generator cannot apply configuration classes to them automatically: {2}. Apply the ones it needs in OnModelCreating with modelBuilder.ApplyConfiguration(...).",
+            Category,
+            DiagnosticSeverity.Warning,
+            isEnabledByDefault: true,
+            description: "The source generator applies IEntityTypeConfiguration<T> classes to the entity types a context reaches (MAP-3). For a generic context it knows only the types the context names itself, not the ones its type arguments bind at run time.",
+            helpLinkUri: HelpBase + "efm1011",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
 
         public static readonly DiagnosticDescriptor ManyToManyNotSupported = new(
             "EFM1008",

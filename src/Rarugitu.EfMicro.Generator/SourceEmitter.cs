@@ -231,7 +231,7 @@ namespace Rarugitu.EfMicro.Generator
             return $"new {Internal}GeneratedConstructor({names}, {types}, new global::System.Func<object?[], object>({factory}), {(constructor.IsPublic ? "true" : "false")}, {(constructor.IsImplicitStructDefault ? "true" : "false")})";
         }
 
-        public static string EmitContext(ContextModel context, IReadOnlyList<ConfigurationModel> configurations)
+        public static string EmitContext(ContextModel context, IReadOnlyList<AppliedConfiguration> configurations)
         {
             var sb = new StringBuilder(Header);
             var type = context.FullyQualifiedName;
@@ -242,6 +242,29 @@ namespace Rarugitu.EfMicro.Generator
             sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
             sb.Append("        internal static void Register()\n");
             sb.Append("        {\n");
+            if (!context.CanRegister)
+            {
+                // Generic, not nameable here, or a set of a type that is not: register only the configuration classes; the
+                // runtime discovers and initializes the sets by reflection (S-2).
+                if (context.ContextTypeExpression is { } typeExpression)
+                {
+                    sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterContextConfigurations(").Append(typeExpression).Append(", ApplyConfigurations);\n");
+                }
+                else
+                {
+                    sb.Append("            if (global::System.Type.GetType(").Append(Literal(context.ReflectionName)).Append(") is { } contextType)\n");
+                    sb.Append("            {\n");
+                    sb.Append("                ").Append(Internal).Append("GeneratedCodeRegistry.RegisterContextConfigurations(contextType, ApplyConfigurations);\n");
+                    sb.Append("            }\n");
+                }
+
+                sb.Append("        }\n");
+                EmitApplyConfigurations(sb, configurations, externs);
+                sb.Append(externs);
+                sb.Append("    }\n}\n");
+                return sb.ToString();
+            }
+
             sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterContext(new ").Append(Internal).Append("GeneratedContextInfo<").Append(type).Append(">(\n");
             sb.Append("                new ").Append(Internal).Append("GeneratedSetInfo[]\n");
             sb.Append("                {\n");
@@ -313,43 +336,46 @@ namespace Rarugitu.EfMicro.Generator
                 sb.Append("        }\n");
             }
 
-            if (configurations.Count > 0)
-            {
-                sb.Append("\n        private static void ApplyConfigurations(global::Rarugitu.EfMicro.ModelBuilder modelBuilder)\n");
-                sb.Append("        {\n");
-                var reachable = new HashSet<string>(context.ReachableTypes);
-                var index = 0;
-                foreach (var configuration in configurations)
-                {
-                    string create;
-                    if (configuration.UseUnsafeConstructor)
-                    {
-                        var accessor = "Configuration_" + index;
-                        AppendExtern(externs, "Constructor", null, $"{configuration.FullyQualifiedName} {accessor}()");
-                        create = accessor + "()";
-                    }
-                    else
-                    {
-                        create = "new " + configuration.FullyQualifiedName + "()";
-                    }
-
-                    var variable = "configuration" + index++;
-                    sb.Append("            var ").Append(variable).Append(" = ").Append(create).Append(";\n");
-                    foreach (var entityType in configuration.EntityTypes)
-                    {
-                        if (reachable.Contains(entityType))
-                        {
-                            sb.Append("            modelBuilder.ApplyConfiguration<").Append(entityType).Append(">(").Append(variable).Append(");\n");
-                        }
-                    }
-                }
-
-                sb.Append("        }\n");
-            }
-
+            EmitApplyConfigurations(sb, configurations, externs);
             sb.Append(externs);
             sb.Append("    }\n}\n");
             return sb.ToString();
+        }
+
+        private static void EmitApplyConfigurations(StringBuilder sb, IReadOnlyList<AppliedConfiguration> configurations, StringBuilder externs)
+        {
+            if (configurations.Count == 0)
+            {
+                return;
+            }
+
+            sb.Append("\n        private static void ApplyConfigurations(global::Rarugitu.EfMicro.ModelBuilder modelBuilder)\n");
+            sb.Append("        {\n");
+            var index = 0;
+            foreach (var applied in configurations)
+            {
+                var configuration = applied.Configuration;
+                string create;
+                if (configuration.UseUnsafeConstructor)
+                {
+                    var accessor = "Configuration_" + index;
+                    AppendExtern(externs, "Constructor", null, $"{configuration.FullyQualifiedName} {accessor}()");
+                    create = accessor + "()";
+                }
+                else
+                {
+                    create = "new " + configuration.FullyQualifiedName + "()";
+                }
+
+                var variable = "configuration" + index++;
+                sb.Append("            var ").Append(variable).Append(" = ").Append(create).Append(";\n");
+                foreach (var entityType in applied.EntityTypes)
+                {
+                    sb.Append("            modelBuilder.ApplyConfiguration<").Append(entityType).Append(">(").Append(variable).Append(");\n");
+                }
+            }
+
+            sb.Append("        }\n");
         }
 
         private static void AppendExtern(StringBuilder externs, string kind, string? name, string signature)

@@ -73,7 +73,7 @@ internal sealed class ContextServices
         context.ConfigureConventionsInternal(new ModelConfigurationBuilder(model));
 
         var modelBuilder = new ModelBuilder(model);
-        GeneratedCodeRegistry.FindContext(contextType)?.ApplyConfigurations(modelBuilder);
+        GeneratedCodeRegistry.ApplyConfigurations(contextType, modelBuilder);
         context.OnModelCreatingInternal(modelBuilder);
 
         ModelFinalizer.FinalizeModel(model, provider);
