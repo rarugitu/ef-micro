@@ -115,11 +115,66 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
                         $"'{entityType.DisplayName}.{property.Name}' is a row version of type '{property.ClrType.Name}', but SQL Server row versions (rowversion) must be 'byte[]' (CON-1).");
                 }
 
-                if (property.Precision > 38 && property.TypeMapping.ProviderClrType == typeof(decimal))
+                var stored = StoredType(property);
+                if (property.Precision > 38 && stored == typeof(decimal))
                 {
                     errors.Add($"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; SQL Server decimal columns allow at most 38.");
                 }
+
+                if (property.Precision > 7
+                    && (stored == typeof(DateTime) || stored == typeof(DateTimeOffset) || stored == typeof(TimeOnly) || stored == typeof(TimeSpan)))
+                {
+                    errors.Add(
+                        $"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; SQL Server datetime2, datetimeoffset and time columns "
+                        + "allow a fractional-seconds precision of at most 7.");
+                }
+
+                if (property.ColumnType is { } columnType && InvalidLength(columnType) is { } problem)
+                {
+                    errors.Add($"The store type '{columnType}' of '{entityType.DisplayName}.{property.Name}' is not a valid SQL Server type: {problem}");
+                }
             }
         }
+    }
+
+    /// <summary>The type of the values sent to the database: the converter's provider type, or the property's type.</summary>
+    private static Type StoredType(IProperty property)
+    {
+        var type = property.ValueConverter?.ProviderClrType ?? property.ClrType;
+        return Nullable.GetUnderlyingType(type) ?? type;
+    }
+
+    /// <summary>
+    /// Why the length of a configured character or binary store type is out of range (M-12): <c>nvarchar(n)</c> and
+    /// <c>nchar(n)</c> take 1 to 4000, <c>varchar(n)</c>, <c>char(n)</c>, <c>varbinary(n)</c> and <c>binary(n)</c> 1 to 8000;
+    /// longer values need <c>(max)</c>, which the fixed-length types don't have. A length configured with
+    /// <c>HasMaxLength</c> above the limit is not an error: it maps to <c>nvarchar(max)</c>/<c>varbinary(max)</c>, as in EF Core.
+    /// </summary>
+    private static string? InvalidLength(string columnType)
+    {
+        var name = StoreTypeName.Parse(columnType);
+        var (limit, fixedLength, unit) = name.BaseName switch
+        {
+            "nvarchar" or "national character varying" or "national char varying" => (4000, false, "characters"),
+            "nchar" or "national character" or "national char" => (4000, true, "characters"),
+            "varchar" or "character varying" or "char varying" => (8000, false, "characters"),
+            "char" or "character" => (8000, true, "characters"),
+            "varbinary" or "binary varying" => (8000, false, "bytes"),
+            "binary" => (8000, true, "bytes"),
+            _ => (0, false, ""),
+        };
+        if (limit == 0)
+        {
+            return null;
+        }
+
+        if (name.IsMax)
+        {
+            return fixedLength ? $"the fixed-length type '{name.BaseName}' has no (max); use the varying type for longer values." : null;
+        }
+
+        return name.Size is { } size && (size < 1 || size > limit)
+            ? $"'{name.BaseName}' takes a length from 1 to {limit} {unit}" + (fixedLength ? "." : "; use (max) for longer values.")
+            : null;
     }
 }

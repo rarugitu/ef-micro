@@ -468,23 +468,38 @@ internal static class ShaperRuntime
     public static object? Complex(DbDataReader reader, EntityMaterializer materializer) => materializer.Materialize(reader);
 
     /// <summary>Reads a value converted to the model type (null for NULL).</summary>
-    public static object? Read(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType)
-    {
-        var value = mapping.ReadValue(reader, ordinal);
-        return value is null ? null : Coerce(value, targetType);
-    }
+    public static object? Read(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
+        => ReadConverted(reader, ordinal, mapping, targetType, description);
 
     /// <summary>Reads a value for a non-nullable result, with a clear error for NULL.</summary>
     public static object ReadNotNull(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
-    {
-        var value = mapping.ReadValue(reader, ordinal);
-        if (value is null)
-        {
-            throw NullResult(description, targetType);
-        }
+        => ReadConverted(reader, ordinal, mapping, targetType, description) ?? throw NullResult(description, targetType);
 
-        return Coerce(value, targetType);
+    /// <summary>
+    /// Reads a value through the mapping (and its converter) and converts it to the result type. Conversion failures (a
+    /// text that is not an enum name or a stored boolean, an overflow, a value of an unexpected type) name the column or
+    /// the projected member, as entity reads do (M-12); the value itself is left to the inner exception.
+    /// </summary>
+    private static object? ReadConverted(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
+    {
+        try
+        {
+            var value = mapping.ReadValue(reader, ordinal);
+            return value is null ? null : Coerce(value, targetType);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or InvalidCastException or ArgumentException)
+        {
+            throw ReadFailed(description, mapping, targetType, e);
+        }
     }
+
+    /// <summary>The error for a value of a scalar result that could not be read or converted (see <see cref="ReadConverted"/>).</summary>
+    private static InvalidOperationException ReadFailed(string description, TypeMapping mapping, Type targetType, Exception exception)
+        => new(
+            $"EF Micro: the value of {description} could not be read as '{Metadata.Building.ModelFinalizer.TypeName(targetType)}' from the store type '{mapping.StoreType}'"
+            + (mapping.Converter is not null ? " through its value converter" : string.Empty)
+            + $" ({exception.GetType().Name}). See the inner exception.",
+            exception);
 
     /// <summary>Converts between numeric representations the database may return (e.g. bigint for int aggregates).</summary>
     private static object Coerce(object value, Type targetType)
