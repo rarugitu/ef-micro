@@ -46,6 +46,14 @@ public abstract class DatabaseProvider
     /// <summary>The command timeout in seconds, or <see langword="null"/> for the ADO.NET default.</summary>
     public virtual int? CommandTimeout => null;
 
+    /// <summary>
+    /// A new value for a client-generated <see cref="Guid"/> key that is still empty when the entity is inserted (MAP-10).
+    /// The default is a version 7 Guid (<see cref="Guid.CreateVersion7()"/>), whose bytes sort in generation order when
+    /// compared one by one, as PostgreSQL compares <c>uuid</c>. A provider whose database compares Guids differently
+    /// returns values that sort in generation order there (SQL Server). Called once per generated key, on any thread.
+    /// </summary>
+    public virtual Guid GenerateGuidKey() => Guid.CreateVersion7();
+
     /// <summary>The maximum number of statements batched in one command (WRT-2).</summary>
     public virtual int MaxBatchSize => 42;
 

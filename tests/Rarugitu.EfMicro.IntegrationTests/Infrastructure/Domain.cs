@@ -130,7 +130,7 @@ public class CustomerOrderSummary
     public decimal TotalSpent { get; set; }
 }
 
-/// <summary>Guid key generated on the client as a version 7 Guid (MAP-10).</summary>
+/// <summary>Guid key generated on the client: version 7 on PostgreSQL, SQL Server-ordered on SQL Server (MAP-10).</summary>
 public class Payment
 {
     public Guid Id { get; set; }

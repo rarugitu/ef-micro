@@ -156,6 +156,11 @@ public abstract class WritesFixFixture : IAsyncLifetime
             "Id" integer PRIMARY KEY,
             "Name" text NOT NULL
         );
+        CREATE TABLE "WfxGuidKeys" (
+            "Id" uuid PRIMARY KEY,
+            "Batch" text NOT NULL,
+            "Seq" integer NOT NULL
+        );
         CREATE TABLE "WfxKeylessRows" (
             "Value" integer NOT NULL,
             "Name" text NOT NULL
@@ -236,6 +241,11 @@ public abstract class WritesFixFixture : IAsyncLifetime
         CREATE TABLE [WfxClientKeys] (
             [Id] int NOT NULL PRIMARY KEY,
             [Name] nvarchar(200) NOT NULL
+        );
+        CREATE TABLE [WfxGuidKeys] (
+            [Id] uniqueidentifier NOT NULL PRIMARY KEY CLUSTERED,
+            [Batch] nvarchar(200) NOT NULL,
+            [Seq] int NOT NULL
         );
         CREATE TABLE [WfxKeylessRows] (
             [Value] int NOT NULL,

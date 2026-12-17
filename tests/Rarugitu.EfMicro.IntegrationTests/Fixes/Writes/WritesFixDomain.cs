@@ -90,6 +90,16 @@ public class WfxClientKey
     public string Name { get; set; } = "";
 }
 
+/// <summary>A client-generated Guid key (MAP-10): SQL Server-ordered on SQL Server, version 7 on PostgreSQL.</summary>
+public class WfxGuidKey
+{
+    public Guid Id { get; set; }
+
+    public string Batch { get; set; } = "";
+
+    public int Seq { get; set; }
+}
+
 /// <summary>Updating a row to the name 'slow' takes 5 seconds (a trigger), for cancellation tests.</summary>
 public class WfxSlow
 {
@@ -121,6 +131,8 @@ public sealed class WfxContext(MicroContextOptions options) : MicroContext(optio
     public MicroSet<WfxNoIdentity> WfxNoIdentity { get; set; } = null!;
 
     public MicroSet<WfxClientKey> WfxClientKeys { get; set; } = null!;
+
+    public MicroSet<WfxGuidKey> WfxGuidKeys { get; set; } = null!;
 
     public MicroSet<WfxKeylessRow> WfxKeylessRows { get; set; } = null!;
 

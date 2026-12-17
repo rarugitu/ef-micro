@@ -41,6 +41,13 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
 
     public override int MaxBatchSize => _options.BatchSize;
 
+    /// <summary>
+    /// A Guid that sorts in generation order the way SQL Server compares <c>uniqueidentifier</c>
+    /// (<see cref="SqlServerSequentialGuid"/>), so new keys go to the end of a clustered index; a version 7 Guid with
+    /// <see cref="SqlServerOptionsBuilder.UseVersion7GuidKeys"/>.
+    /// </summary>
+    public override Guid GenerateGuidKey() => _options.Version7GuidKeys ? Guid.CreateVersion7() : SqlServerSequentialGuid.Next();
+
     public override TypeMappingSource TypeMappings => SqlServerTypeMappingSource.Instance;
 
     public override UpdateSqlGenerator UpdateSqlGenerator { get; } = new SqlServerUpdateSqlGenerator();

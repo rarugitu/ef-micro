@@ -216,7 +216,7 @@ public abstract class EntityWriteTests(IDatabaseFixture fixture)
         await db.Payments.InsertRangeAsync(payments, Ct);
         await db.ProductTags.InsertRangeAsync(tags, Ct);
 
-        Assert.All(payments, p => Assert.Equal(7, p.Id.Version));
+        Assert.All(payments, p => GeneratedGuids.AssertGenerated(IsSqlServer, p.Id));
         Assert.Equal(60, payments.Select(p => p.Id).Distinct().Count());
         var ids = string.Join(", ", payments.Select(p => $"'{p.Id}'"));
         Assert.Equal(60, await fixture.CountAsync($"SELECT COUNT(*) FROM {Q("Payments")} WHERE {Q("Id")} IN ({ids})", Ct));
