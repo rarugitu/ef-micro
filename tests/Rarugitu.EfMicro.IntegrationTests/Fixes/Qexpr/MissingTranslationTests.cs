@@ -45,13 +45,17 @@ public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestB
                 M = n.Name.Replace('e', n.Grade),
             })
             .ToListAsync(Ct);
+
+        // Character comparisons follow the column's collation: SQL Server's default one ignores case, so there 'e' is
+        // found at the start of "Eve" (the other members give the same results for this data either way).
+        var indexOfComparison = Fixture.IsSqlServer ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var expected = ExpectedNums.OrderBy(n => n.Id)
             .Select(n => new
             {
                 A = n.Name.Contains('e'),
                 B = n.Name.StartsWith('A'),
                 C = n.Name.EndsWith(e),
-                D = n.Name.IndexOf('e'),
+                D = n.Name.IndexOf('e', indexOfComparison),
                 E = n.Name.Replace('e', 'E'),
                 F = n.Name.Trim('A'),
                 G = n.Name[0],
