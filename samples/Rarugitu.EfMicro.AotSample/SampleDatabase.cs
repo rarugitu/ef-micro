@@ -36,6 +36,30 @@ internal static class SampleDatabase
     /// <summary>A connection string for the sections that only build models and SQL: it is never opened.</summary>
     public static string OfflineConnectionString => IsSqlServer ? "Server=localhost;Database=efmicro_sample" : "Host=localhost;Database=efmicro_sample";
 
+    /// <summary>
+    /// Whether a client-generated Guid key has the provider's form (MAP-10): version 7 on PostgreSQL; on SQL Server a
+    /// SQL Server-ordered Guid (random version 4 bytes with an increasing counter in the bytes SQL Server compares first).
+    /// </summary>
+    public static bool IsGeneratedGuidKey(Guid key) => key != Guid.Empty && key.Version == (IsSqlServer ? 4 : 7);
+
+    /// <summary>
+    /// Whether SQL Server Guid keys generated one after another sort in that order under SQL Server's comparison
+    /// (<see cref="System.Data.SqlTypes.SqlGuid"/>). Version 7 Guids are ordered only by millisecond, so PostgreSQL's
+    /// keys of one batch are not checked.
+    /// </summary>
+    public static bool InSqlServerOrder(IReadOnlyList<Guid> keys)
+    {
+        for (var i = 1; i < keys.Count; i++)
+        {
+            if (new System.Data.SqlTypes.SqlGuid(keys[i - 1]).CompareTo(new System.Data.SqlTypes.SqlGuid(keys[i])) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>The OpenTelemetry <c>db.system.name</c> EF Micro reports for the provider.</summary>
     public static string DbSystemName => IsSqlServer ? "microsoft.sql_server" : "postgresql";
 

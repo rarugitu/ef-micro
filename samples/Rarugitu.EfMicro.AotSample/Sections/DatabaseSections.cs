@@ -197,7 +197,7 @@ internal sealed class InsertSection : ISampleSection
 
         var tag = new Tag(Guid.Empty, "aot");
         await db.Tags.InsertAsync(tag);
-        runner.Check(tag.Id != Guid.Empty && tag.Id.Version == 7, "client-generated version 7 Guid set through an init accessor");
+        runner.Check(SampleDatabase.IsGeneratedGuidKey(tag.Id), "client-generated Guid key set through an init accessor");
 
         var note = new Note("hello from NativeAOT");
         await db.Notes.InsertAsync(note);

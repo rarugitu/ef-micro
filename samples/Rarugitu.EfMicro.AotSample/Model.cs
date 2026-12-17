@@ -97,7 +97,7 @@ public sealed class OrderLine
     public decimal UnitPrice { get; set; }
 }
 
-/// <summary>A positional record entity with a client-generated version 7 Guid key (MAP-5, MAP-10).</summary>
+/// <summary>A positional record entity with a client-generated Guid key (MAP-5, MAP-10).</summary>
 public sealed record Tag(Guid Id, string Label);
 
 /// <summary>Get-only properties set through their backing fields; a private constructor for materialization.</summary>

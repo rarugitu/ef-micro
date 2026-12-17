@@ -87,10 +87,15 @@ internal sealed class InsertRangeSection : ISampleSection
         await db.OrderLines.InsertRangeAsync(lines);
         runner.Check(lines.Select(l => l.Id).Distinct().Count() == 4 && lines.All(l => l.Id > 0), "line identities");
 
-        // More rows than one batch holds, with client-generated version 7 Guid keys (MAP-10).
+        // More rows than one batch holds, with client-generated Guid keys (MAP-10): version 7 on PostgreSQL,
+        // SQL Server-ordered on SQL Server, where they sort in insertion order.
         var bulk = Enumerable.Range(1, 1200).Select(i => new Tag(Guid.Empty, $"bulk-{i:D4}")).ToList();
         await db.Tags.InsertRangeAsync(bulk);
-        runner.Check(bulk.All(t => t.Id.Version == 7) && bulk.Select(t => t.Id).Distinct().Count() == 1200, "client-generated Guid keys for every row");
+        runner.Check(bulk.All(t => SampleDatabase.IsGeneratedGuidKey(t.Id)) && bulk.Select(t => t.Id).Distinct().Count() == 1200, "client-generated Guid keys for every row");
+        if (SampleDatabase.IsSqlServer)
+        {
+            runner.Check(SampleDatabase.InSqlServerOrder(bulk.Select(t => t.Id).ToList()), "Guid keys sort in insertion order in SQL Server");
+        }
         runner.Equal(1200, await db.Tags.CountAsync(t => t.Label.StartsWith("bulk-")), "every batch was written");
 
         // Atomic as a whole (TX-1): a duplicate key in the last row undoes the rows before it.
