@@ -39,7 +39,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
 
         if (type == typeof(Convert) && arguments.Count == 1 && ConvertTarget(name) is { } target)
         {
-            return f.Convert(arguments[0], target);
+            // Convert.ToInt32(decimal/double) rounds half to even; a CAST truncates or rounds half away from zero.
+            var value = arguments[0];
+            var valueType = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
+            if ((target == typeof(int) || target == typeof(long) || target == typeof(short) || target == typeof(byte))
+                && (valueType == typeof(decimal) || valueType == typeof(double) || valueType == typeof(float)))
+            {
+                value = f.RoundHalfToEven(value);
+            }
+
+            return f.Convert(value, target);
         }
 
         if (name == nameof(ToString) && arguments.Count == 0 && instance is not null && instance.Type != typeof(string) && !instance.Type.IsEnum)

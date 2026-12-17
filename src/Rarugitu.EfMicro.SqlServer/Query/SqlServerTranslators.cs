@@ -40,7 +40,16 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
         if (type == typeof(Convert) && arguments.Count == 1 && ConvertTarget(name) is { } target)
         {
-            return f.Convert(arguments[0], target);
+            // Convert.ToInt32(decimal/double) rounds half to even; a CAST truncates or rounds half away from zero.
+            var value = arguments[0];
+            var valueType = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
+            if ((target == typeof(int) || target == typeof(long) || target == typeof(short) || target == typeof(byte))
+                && (valueType == typeof(decimal) || valueType == typeof(double) || valueType == typeof(float)))
+            {
+                value = f.RoundHalfToEven(value);
+            }
+
+            return f.Convert(value, target);
         }
 
         if (name == nameof(ToString) && arguments.Count == 0 && instance is not null && instance.Type != typeof(string) && !instance.Type.IsEnum)
@@ -183,8 +192,17 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
                     return f.Constant(0, typeof(int));
                 }
 
-                var charIndex = f.Function("CHARINDEX", [f.ApplyTypeMapping(arguments[0], mapping)!, instance], typeof(int));
-                return f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
+                var value = f.ApplyTypeMapping(arguments[0], mapping)!;
+                var charIndex = f.Function("CHARINDEX", [value, instance], typeof(int));
+                var index = f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
+                if (arguments[0] is SqlConstantExpression)
+                {
+                    return index;
+                }
+
+                // IndexOf("") is 0, but CHARINDEX('', x) is 0 (not found). DATALENGTH, because '' = ' ' in T-SQL.
+                var empty = f.Equal(f.Function("DATALENGTH", [value], typeof(int)), f.Constant(0, typeof(int)));
+                return f.Case([new CaseWhenClause(empty, f.Constant(0, typeof(int)))], index);
             }
 
             default:

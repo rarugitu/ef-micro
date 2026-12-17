@@ -115,3 +115,34 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   ARCHITECTURE §7 provider SPI: the new `SupportsSubqueriesInAggregates` flag and the `SqlExpressionFactory` hooks
   `DateArithmetic`, `DateDifferenceSeconds`, `IntervalSeconds`, `CharCode` (M-1).
 - **EF Core differences (PRD §11):** EF Core pushes GROUP BY subquery keys down on SQL Server; EF Micro rejects them.
+
+## Q-12 Results that differed from C#
+
+- **Fixed:**
+  - `x + enum`, `enum.ToString()`: an enum stored as its name (`HasConversion<string>()`) is the column; an enum stored
+    as a number becomes `CASE x WHEN 0 THEN 'Bronze' … ELSE CAST(x AS text) END` (undefined values give the number,
+    as in C#). `[Flags]` enums and enums with other value converters are translation errors in SQL (the final
+    projection still evaluates them on the client).
+  - `x + bool`, `bool.ToString()`: `CASE WHEN b THEN 'True' ELSE 'False' END` (`bool?`: NULL → '' in concatenation and
+    `ToString()`, as in C#). `x + 'c'` (a char literal) works (was "the constant has no type mapping", Q-14 item);
+    `char.ToString()` of a char column translates.
+  - `(char)n` → `chr(n)` (PostgreSQL) / `NCHAR(n)` (SQL Server), also usable in comparisons with char columns.
+  - `g.Select(x => x.Nullable).Distinct().Count()` in a group: `COUNT(DISTINCT x) + MAX(CASE WHEN x IS NULL THEN 1 ELSE 0 END)`
+    (null counts as a value, as in LINQ; with a filter the indicator only counts filtered rows).
+  - `(int)decimal`, `(long)decimal`, `(int)double`… truncate on PostgreSQL (`CAST(trunc(x) AS integer)`); SQL Server's
+    CAST already truncates.
+  - `Convert.ToInt32/64/16/Byte(decimal|double|float)` rounds half to even on both providers, as .NET does
+    (`CASE WHEN ABS(x - TRUNC(x)) = 0.5 THEN 2 * ROUND(x / 2) ELSE ROUND(x) END`); it used to truncate on SQL Server
+    and round half away from zero for decimals on PostgreSQL.
+  - SQL Server `IndexOf(nonConstant)`: `CASE WHEN DATALENGTH(@p) = 0 THEN 0 ELSE CHARINDEX(@p, x) - 1 END`
+    (DATALENGTH because `'' = ' '` in T-SQL).
+- **Documented, not changed (PRD §11; EF Core behaves the same):**
+  - `Trim()`/`TrimStart()`/`TrimEnd()` remove spaces only (`btrim`/`ltrim`/`rtrim`, `LTRIM(RTRIM())`), C# removes all
+    Unicode white space.
+  - SQL Server `string.Length` is `LEN`, which ignores trailing spaces.
+  - Joins on anonymous composite keys compare members with `=`, so a NULL member never matches (LINQ to Objects
+    matches null with null).
+  - (Not in the task list, noticed while testing) `Math.Round(x)` rounds half away from zero in both databases; .NET
+    rounds half to even by default.
+- **Docs:** providers.md (D-19) function table: enum/bool to text, `(char)n`, Convert.ToInt32 rounding; PRD §11 rows for
+  the documented differences above.

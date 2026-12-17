@@ -64,6 +64,23 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
         return MakeBinary(SqlBinaryOperator.Divide, Convert(microseconds, typeof(double), doubleMapping), Constant(1_000_000d, typeof(double), doubleMapping), typeof(double));
     }
 
+    public override SqlExpression CharFromCode(SqlExpression code, Type type, TypeMapping charMapping)
+        => Function("NCHAR", [code], type, charMapping);
+
+    public override bool CastTruncatesFractions => true;
+
+    public override SqlExpression Truncate(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("ROUND", [operand, Constant(0, typeof(int)), Constant(1, typeof(int))], operand.Type, operand.TypeMapping);
+    }
+
+    public override SqlExpression RoundToWhole(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("ROUND", [operand, Constant(0, typeof(int))], operand.Type, operand.TypeMapping);
+    }
+
     public override SqlExpression CharCode(SqlExpression operand, Type type)
         => Function("UNICODE", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
 

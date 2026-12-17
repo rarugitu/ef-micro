@@ -15,8 +15,11 @@ internal static class RuntimeConverters
     public static ValueConverter Casting(Type modelType, Type providerType) => new CastingConverter(modelType, providerType);
 
     /// <summary>Enum ↔ name.</summary>
-    public static ValueConverter EnumToString(Type enumType)
-        => new DelegateConverter(
+    public static ValueConverter EnumToString(Type enumType) => new EnumToStringConverter(enumType);
+
+    /// <summary>The <see cref="EnumToString"/> converter: the store holds the enum's name, as <c>ToString()</c> writes it.</summary>
+    internal sealed class EnumToStringConverter(Type enumType)
+        : DelegateConverter(
             enumType,
             typeof(string),
             v => v!.ToString(),

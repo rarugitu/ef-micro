@@ -312,6 +312,46 @@ public class SqlExpressionFactory
     public virtual SqlExpression CharCode(SqlExpression operand, Type type)
         => Function("ascii", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
 
+    /// <summary>The character with the given code: <c>(char)n</c>. The default is <c>chr(x)</c>.</summary>
+    public virtual SqlExpression CharFromCode(SqlExpression code, Type type, TypeMapping charMapping)
+        => Function("chr", [code], type, charMapping);
+
+    /// <summary>Whether <c>CAST(x AS integer)</c> truncates a fraction as C# does (true on SQL Server; PostgreSQL rounds).</summary>
+    public virtual bool CastTruncatesFractions => false;
+
+    /// <summary>Removes the fraction: <c>trunc(x)</c>.</summary>
+    public virtual SqlExpression Truncate(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("trunc", [operand], operand.Type, operand.TypeMapping);
+    }
+
+    /// <summary>Rounds half away from zero to a whole number: <c>round(x)</c>.</summary>
+    public virtual SqlExpression RoundToWhole(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("round", [operand], operand.Type, operand.TypeMapping);
+    }
+
+    /// <summary>
+    /// Rounds to a whole number with ties to even, as <c>Convert.ToInt32(decimal)</c> does:
+    /// <c>CASE WHEN ABS(x - TRUNC(x)) = 0.5 THEN 2 * ROUND(x / 2) ELSE ROUND(x) END</c>.
+    /// </summary>
+    public SqlExpression RoundHalfToEven(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        var type = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        SqlExpression Number(double value) => Constant(System.Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        var fraction = Function(
+            "ABS",
+            [MakeBinary(SqlBinaryOperator.Subtract, operand, Truncate(operand), operand.Type)],
+            operand.Type,
+            operand.TypeMapping);
+        var tie = Equal(fraction, Number(0.5));
+        var evenHalf = MakeBinary(SqlBinaryOperator.Multiply, Number(2), RoundToWhole(MakeBinary(SqlBinaryOperator.Divide, operand, Number(2), operand.Type)), operand.Type);
+        return Case([new CaseWhenClause(tie, evenHalf)], RoundToWhole(operand));
+    }
+
     /// <summary>Converts a value to text for string concatenation (<c>"#" + o.Id</c>).</summary>
     public virtual SqlExpression ToText(SqlExpression operand)
         => Convert(operand, typeof(string), TypeMappingSource.GetMapping(typeof(string)));

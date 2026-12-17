@@ -467,7 +467,7 @@ internal sealed partial class QueryTranslator
 
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
         {
-            return Concat(leftSql, rightSql);
+            return Concat(leftSql, rightSql, binary);
         }
 
         if (binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked or ExpressionType.Subtract or ExpressionType.SubtractChecked
@@ -587,31 +587,110 @@ internal sealed partial class QueryTranslator
     }
 
     /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>
-    private SqlExpression Concat(SqlExpression left, SqlExpression right)
+    private SqlExpression Concat(SqlExpression left, SqlExpression right, Expression origin)
     {
-        left = TextOperand(left);
-        right = TextOperand(right);
+        left = TextOperand(left, origin);
+        right = TextOperand(right, origin);
         var mapping = left.TypeMapping ?? right.TypeMapping;
         return Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string)) is var concat && concat.TypeMapping is null
             ? new SqlBinaryExpression(concat.OperatorType, concat.Left, concat.Right, typeof(string), mapping)
             : Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string));
     }
 
-    private SqlExpression TextOperand(SqlExpression operand)
+    private SqlExpression TextOperand(SqlExpression operand, Expression origin)
     {
-        if (operand.Type != typeof(string))
-        {
-            operand = Sql.ToText(operand);
-        }
-
         if (operand is SqlConstantExpression { Value: null })
         {
             return new SqlConstantExpression(string.Empty, typeof(string), null);
         }
 
+        if (operand.Type != typeof(string))
+        {
+            operand = ToDisplayText(operand, origin);
+        }
+
         return SqlNullability.IsNullable(operand)
             ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping)], typeof(string), operand.TypeMapping, isNullable: false)
             : operand;
+    }
+
+    /// <summary>
+    /// A value as C# writes it in string concatenation and <c>ToString()</c> (Q-12): an enum by name, a bool as
+    /// <c>True</c>/<c>False</c>, a char as itself; other values are cast to text. A null <c>bool?</c> or enum gives NULL.
+    /// </summary>
+    private SqlExpression ToDisplayText(SqlExpression operand, Expression origin)
+    {
+        if (operand is SqlConstantExpression { Value: { } value })
+        {
+            // A literal boxed to object (n.Name + '!'): format it by its own type.
+            var valueType = value.GetType();
+            if (valueType.IsEnum || valueType == typeof(bool) || valueType == typeof(char))
+            {
+                return new SqlConstantExpression(value.ToString(), typeof(string), null);
+            }
+
+            operand = operand.Type == valueType ? operand : new SqlConstantExpression(value, valueType, operand.TypeMapping);
+        }
+
+        var type = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        if (type.IsEnum)
+        {
+            return EnumName(operand, type, origin);
+        }
+
+        if (type == typeof(bool))
+        {
+            var condition = AsCondition(operand);
+            var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
+            var @true = new SqlConstantExpression("True", typeof(string), stringMapping);
+            var @false = new SqlConstantExpression("False", typeof(string), stringMapping);
+            return operand.Type == typeof(bool?)
+                ? Sql.Case([new CaseWhenClause(condition, @true), new CaseWhenClause(Sql.Not(condition), @false)], null)
+                : Sql.Case([new CaseWhenClause(condition, @true)], @false);
+        }
+
+        return Sql.ToText(operand);
+    }
+
+    /// <summary>
+    /// The name of an enum value: an enum stored as its name is the column itself; one stored as its number is a CASE
+    /// over the defined names (an undefined value gives its number, as in C#). [Flags] enums and other converters are
+    /// translation errors.
+    /// </summary>
+    private SqlExpression EnumName(SqlExpression operand, Type enumType, Expression origin)
+    {
+        var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
+        switch (operand.TypeMapping?.Converter)
+        {
+            case Metadata.Conventions.RuntimeConverters.EnumToStringConverter:
+                return Sql.Convert(operand, typeof(string), stringMapping);
+            case Metadata.Conventions.RuntimeConverters.EnumToUnderlyingConverter when !enumType.IsDefined(typeof(FlagsAttribute), inherit: false):
+            {
+                var clauses = new List<CaseWhenClause>();
+                var seen = new HashSet<object>();
+                foreach (var value in Enum.GetValuesAsUnderlyingType(enumType))
+                {
+                    if (seen.Add(value) && Enum.GetName(enumType, value) is { } name)
+                    {
+                        clauses.Add(new CaseWhenClause(
+                            new SqlConstantExpression(Enum.ToObject(enumType, value), enumType, operand.TypeMapping),
+                            new SqlConstantExpression(name, typeof(string), stringMapping)));
+                    }
+                }
+
+                return clauses.Count == 0
+                    ? Sql.ToText(operand)
+                    : new CaseExpression(operand, clauses, Sql.ToText(operand), typeof(string), stringMapping);
+            }
+
+            default:
+                throw TranslationErrors.Untranslatable(
+                    origin,
+                    enumType.IsDefined(typeof(FlagsAttribute), inherit: false)
+                        ? $"the [Flags] enum '{enumType.Name}' cannot be converted to its name in SQL."
+                        : $"the enum '{enumType.Name}' has a value converter, so its name cannot be computed in SQL.",
+                    "Compare enum values instead of their names, or convert to text after loading (in the final Select).");
+        }
     }
 
     /// <summary>
@@ -721,6 +800,21 @@ internal sealed partial class QueryTranslator
             return operand;
         }
 
+        // (char)n: the character with that code (Q-12), not the number's text.
+        if (to == typeof(char) && IsIntegral(from)
+            && (operand.TypeMapping?.Converter is null
+                || operand.TypeMapping.Converter is Metadata.Conventions.RuntimeConverters.CastingConverter { ProviderClrType: var stored } && IsIntegral(stored)))
+        {
+            return Sql.CharFromCode(operand, convert.Type, MappingFor(convert, typeof(char)));
+        }
+
+        // (int)decimal and (int)double truncate in C# (Q-12); PostgreSQL's CAST rounds.
+        if (IsIntegral(to) && (from == typeof(decimal) || from == typeof(double) || from == typeof(float)) && operand.TypeMapping?.Converter is null
+            && !Sql.CastTruncatesFractions)
+        {
+            operand = Sql.Truncate(operand);
+        }
+
         if (operand.TypeMapping?.Converter is { } converter)
         {
             // M-1: a built-in casting converter stores the same value in another type: a byte in a smallint is cast
@@ -744,6 +838,10 @@ internal sealed partial class QueryTranslator
 
         return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
     }
+
+    private static bool IsIntegral(Type type)
+        => type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort)
+           || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong);
 
     private Storage.TypeMapping MappingFor(Expression origin, Type type)
         => _context.SqlFactory.TypeMappingSource.FindMapping(type)
@@ -1359,6 +1457,18 @@ internal sealed partial class QueryTranslator
             return Sql.Function("COALESCE", [value, Sql.ApplyTypeMapping(fallback, value.TypeMapping)!], call.Type, value.TypeMapping, isNullable: false);
         }
 
+        // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
+        if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is not null
+            && UnwrapObjectConversion(call.Object) is var target
+            && (Nullable.GetUnderlyingType(target.Type) ?? target.Type) is var targetType
+            && (targetType.IsEnum || targetType == typeof(bool) || targetType == typeof(char)))
+        {
+            var text = ToDisplayText(TranslateSql(target), call);
+            return Nullable.GetUnderlyingType(target.Type) is null
+                ? text
+                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping)], typeof(string), text.TypeMapping, isNullable: false);
+        }
+
         var instance = call.Object is null ? null : TranslateSql(call.Object);
         var arguments = new SqlExpression[call.Arguments.Count];
         for (var i = 0; i < arguments.Length; i++)
@@ -1382,6 +1492,11 @@ internal sealed partial class QueryTranslator
             $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.",
             "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
     }
+
+    private static Expression UnwrapObjectConversion(Expression expression)
+        => expression is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert && (convert.Type == typeof(object) || convert.Type == typeof(Enum))
+            ? convert.Operand
+            : expression;
 
     /// <summary>
     /// The literal of <c>default(T)</c> for <c>x.GetValueOrDefault()</c> (Q-6), written through the mapping of
@@ -1812,6 +1927,14 @@ internal sealed partial class QueryTranslator
                 {
                     var value = ElementValue(element, call);
                     count = Sql.Count(name == nameof(Enumerable.LongCount), predicate is null ? value : CaseWhen(predicate, value), distinct: true);
+                    if (SqlNullability.IsNullable(value))
+                    {
+                        // COUNT(DISTINCT x) skips NULL, but LINQ's Distinct().Count() counts it as one more value (Q-12).
+                        var isNull = predicate is null ? (SqlExpression)Sql.IsNull(value) : Sql.AndAlso(predicate, Sql.IsNull(value));
+                        var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+                        var nullSeen = Sql.Function("MAX", [Sql.Case([new CaseWhenClause(isNull, one)], Sql.ApplyDefaultTypeMapping(Sql.Constant(0)))], typeof(int), one.TypeMapping, isNullable: false);
+                        count = Sql.MakeBinary(SqlBinaryOperator.Add, count, nullSeen, count.Type);
+                    }
                 }
                 else
                 {
