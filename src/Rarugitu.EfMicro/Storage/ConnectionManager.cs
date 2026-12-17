@@ -36,7 +36,14 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 {
     private MicroTransaction? _transaction;
     private DbTransaction? _externalTransaction;
+    private const int Idle = 0;
+    private const int Busy = 1;
+
+    /// <summary>Busy, and the transaction was disposed meanwhile: the operation's lease ends it on release (W-4).</summary>
+    private const int BusyEndRequested = 2;
+
     private HashSet<System.Transactions.Transaction>? _busyAmbientTransactions;
+    private MicroTransaction? _pendingEnd;
     private int _busy;
 
     public MicroTransaction? CurrentTransaction => _transaction;
@@ -80,7 +87,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
             catch
             {
-                ExitGuard();
+                await ExitGuardAsync().ConfigureAwait(false);
                 throw;
             }
         }
@@ -180,6 +187,22 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 "EF Micro: the context already has an active transaction. Commit or dispose it before beginning another one (nested transactions are not supported).");
         }
 
+        // Not while an operation holds the guard: it may run on the user connection, or in a transaction that was
+        // disposed under it and ends only when it does (W-4).
+        EnterGuard(inTransaction: true);
+        try
+        {
+            _transaction = await StartTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
+            return _transaction;
+        }
+        finally
+        {
+            await ExitGuardAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task<MicroTransaction> StartTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
+    {
         var provider = context.Options.Provider!;
         DbConnection connection;
         bool ownsConnection;
@@ -221,8 +244,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         }
 
         context.Options.Logger.TransactionStarted(isolationLevel);
-        _transaction = new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger);
-        return _transaction;
+        return new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger);
     }
 
     public void UseTransaction(DbTransaction? transaction)
@@ -267,7 +289,77 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         }
     }
 
-    internal void ExitGuard() => Volatile.Write(ref _busy, 0);
+    /// <summary>Releases the guard, ending a transaction that was disposed while the guard was held (W-4).</summary>
+    internal void ExitGuard()
+    {
+        if (Interlocked.CompareExchange(ref _busy, Idle, Busy) != BusyEndRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            Interlocked.Exchange(ref _pendingEnd, null)?.EndDeferred();
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, Idle);
+        }
+    }
+
+    /// <inheritdoc cref="ExitGuard"/>
+    internal ValueTask ExitGuardAsync()
+        => Interlocked.CompareExchange(ref _busy, Idle, Busy) == BusyEndRequested ? EndPendingAsync() : default;
+
+    /// <summary>Takes the guard for a transaction operation (commit, rollback, savepoints): it must not overlap others (TX-3).</summary>
+    internal void EnterTransactionGuard() => EnterGuard(inTransaction: true);
+
+    /// <summary>
+    /// W-4: takes the guard to end <paramref name="transaction"/>. Returns <see langword="false"/> when an operation holds
+    /// it (its command may be running on the connection right now, on another thread): the transaction then ends when
+    /// that operation releases the guard, and the caller must not touch the connection.
+    /// </summary>
+    internal bool TryEnterGuardForEnd(MicroTransaction transaction)
+    {
+        while (true)
+        {
+            switch (Interlocked.CompareExchange(ref _busy, Busy, Idle))
+            {
+                case Idle:
+                    return true;
+                case Busy:
+                    Volatile.Write(ref _pendingEnd, transaction);
+                    if (Interlocked.CompareExchange(ref _busy, BusyEndRequested, Busy) == Busy)
+                    {
+                        return false;
+                    }
+
+                    // The operation ended in between: try again.
+                    Volatile.Write(ref _pendingEnd, null);
+                    break;
+                default:
+                    // An end is already pending. It is this transaction's own only: BeginTransactionAsync cannot start
+                    // another one while the guard is held, and a transaction asks once (MicroTransaction.BeginDispose).
+                    System.Diagnostics.Debug.Assert(ReferenceEquals(Volatile.Read(ref _pendingEnd), transaction), "Only one transaction can wait to end.");
+                    return false;
+            }
+        }
+    }
+
+    private async ValueTask EndPendingAsync()
+    {
+        try
+        {
+            if (Interlocked.Exchange(ref _pendingEnd, null) is { } transaction)
+            {
+                await transaction.EndDeferredAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, Idle);
+        }
+    }
 
     /// <summary>Releases the guard of the ambient transaction an operation ran in (W-6); a no-op for <see langword="null"/>.</summary>
     internal void ExitAmbientGuard(System.Transactions.Transaction? ambient)
@@ -309,7 +401,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     private void EnterGuard(bool inTransaction)
     {
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref _busy, Busy, Idle) != Idle)
         {
             throw new InvalidOperationException(
                 inTransaction
@@ -551,12 +643,12 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
                 }
                 finally
                 {
-                    _manager.ExitGuard();
+                    await _manager.ExitGuardAsync().ConfigureAwait(false);
                 }
 
                 break;
             default:
-                _manager.ExitGuard();
+                await _manager.ExitGuardAsync().ConfigureAwait(false);
                 break;
         }
     }

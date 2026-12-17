@@ -94,7 +94,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         return this;
     }
 
-    /// <summary>Disposes the context and rolls back a transaction it started that was not committed.</summary>
+    /// <summary>
+    /// Disposes the context and rolls back a transaction it started that was not committed. When an operation still runs
+    /// in that transaction (or a query in it is still being enumerated), this throws <see cref="InvalidOperationException"/>
+    /// instead of using the busy connection; the transaction is rolled back when that operation ends (TX-3).
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -103,8 +107,8 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         }
 
         _disposed = true;
-        _connections?.CurrentTransaction?.Dispose();
         GC.SuppressFinalize(this);
+        _connections?.CurrentTransaction?.Dispose();
     }
 
     /// <inheritdoc cref="Dispose"/>
@@ -116,12 +120,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         }
 
         _disposed = true;
+        GC.SuppressFinalize(this);
         if (_connections?.CurrentTransaction is { } transaction)
         {
             await transaction.DisposeAsync().ConfigureAwait(false);
         }
-
-        GC.SuppressFinalize(this);
     }
 
     internal void CheckDisposed()

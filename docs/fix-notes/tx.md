@@ -103,3 +103,34 @@ for PRD §11.
 - PRD TX-3: "While a transaction is active (explicit, external or ambient), concurrent operations on the same context
   instance throw a clear error." PRD §11 row "Context is not thread-safe | Concurrent operations are safe outside a
   transaction": add "(an explicit, external or ambient `TransactionScope` transaction)".
+
+## W-4: disposing a context or transaction while an operation runs in the transaction
+
+**Decision:** throw, and end the transaction when the operation ends. "Wait for the in-flight operation, then roll
+back" cannot be made robust: an enumerator that is never disposed holds the operation open forever, and disposing from
+inside one's own `await foreach` would wait for itself. So:
+
+- `MicroContext.Dispose`/`DisposeAsync` and `MicroTransaction.Dispose`/`DisposeAsync`, while an operation holds the
+  context's TX-3 guard (a command running in the transaction, possibly on another thread, or a query in it still being
+  enumerated), never touch the busy connection and never wait: they throw `InvalidOperationException` ("the transaction
+  was disposed ... while an operation was still running in it ... It is rolled back, and its connection released, when
+  that operation ends or the query's enumerator is disposed ... (TX-3)"). The transaction is detached at once
+  (`CurrentTransaction` is null, a disposed context rejects new operations), and the operation's lease rolls it back and
+  releases the connection when it ends. So no hang, and no session left `idle in transaction` once the operation ends.
+- An enumerator that is never disposed keeps its transaction open until it is (the dispose call has thrown to say so).
+- `CommitAsync`, `RollbackAsync`, `CreateSavepointAsync`, `RollbackToSavepointAsync`, `ReleaseSavepointAsync` and
+  `BeginTransactionAsync` take the same guard, so overlapping an operation throws the TX-3 error instead of using the
+  connection concurrently.
+- `RollbackAsync` now ends the transaction even when the rollback itself fails (broken connection), like `CommitAsync`.
+
+**Docs to change**
+
+- `docs/ARCHITECTURE.md` §5 Connections: add "Disposing a context or transaction while an operation runs in the
+  transaction throws `InvalidOperationException`; the transaction is rolled back when the operation ends. Commit,
+  rollback and savepoint calls are operations for TX-3."
+- PRD TX-2: "Disposing without a commit rolls back" → add "(disposing while an operation still runs in the transaction
+  throws, and the rollback happens when that operation ends)". TX-3: "commit, rollback and savepoints count as
+  operations".
+- PRD §11: EF Core does not guard this (it disposes the connection under the running command); EF Micro throws from
+  `Dispose` here. Worth a row: "Disposing a context while an operation runs in its transaction | Throws
+  `InvalidOperationException`; the transaction is rolled back when the operation ends".
