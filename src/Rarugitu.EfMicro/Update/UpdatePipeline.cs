@@ -60,6 +60,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+        lease.Complete();
         WriteBack(plan.Returning, entity, generated, 0);
     }
 
@@ -125,6 +126,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             }
 
             await atomic.CommitAsync(cancellationToken).ConfigureAwait(false);
+            lease.Complete();
         }
 
         if (returningCount > 0)
@@ -632,6 +634,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+        lease.Complete();
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
         if (rows < 0)
         {

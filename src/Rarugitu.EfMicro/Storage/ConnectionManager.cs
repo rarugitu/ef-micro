@@ -48,20 +48,21 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     public MicroTransaction? CurrentTransaction => _transaction;
 
-    public DbTransaction? ExternalTransaction => _transaction is { IsExternal: true } external ? external.DbTransaction : null;
+    public DbTransaction? ExternalTransaction => _transaction is { IsExternal: true } external ? external.Inner : null;
 
     internal Providers.DatabaseProvider Provider => context.Options.Provider!;
 
     public async ValueTask<ConnectionLease> LeaseAsync(CancellationToken cancellationToken)
     {
         context.CheckDisposed();
-        if (ActiveTransaction() is { } transaction)
+        if (_transaction is { } active)
         {
             // Resolve the connection before taking the guard: a completed external transaction has no connection, and
             // throwing after EnterGuard would leave the guard held and block every later operation on this context.
+            var transaction = active.Inner;
             var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None, owner: active);
         }
 
         var provider = context.Options.Provider!;
@@ -120,13 +121,14 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     public ConnectionLease Lease()
     {
         context.CheckDisposed();
-        if (ActiveTransaction() is { } transaction)
+        if (_transaction is { } active)
         {
             // Resolve the connection before taking the guard: a completed external transaction has no connection, and
             // throwing after EnterGuard would leave the guard held and block every later operation on this context.
+            var transaction = active.Inner;
             var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None, owner: active);
         }
 
         var provider = context.Options.Provider!;
@@ -244,7 +246,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         }
 
         context.Options.Logger.TransactionStarted(isolationLevel);
-        return new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger);
+
+        // Other code can run commands on a user-supplied connection, and interceptors get every command (and so its
+        // connection): EF Micro cannot see whether those failed, so committing such a transaction checks it (W-2).
+        var exposed = !ownsConnection || context.Options.Interceptors.Count > 0;
+        return new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger, mayBeAborted: exposed);
     }
 
     public void UseTransaction(DbTransaction? transaction)
@@ -261,7 +267,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             return;
         }
 
-        if (_transaction is { } current && ReferenceEquals(current.DbTransaction, transaction))
+        if (_transaction is { } current && ReferenceEquals(current.Inner, transaction))
         {
             return;
         }
@@ -402,8 +408,6 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         return AmbientEnlistment.Explicit;
     }
 
-    private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction;
-
     private static DbConnection GetConnection(DbTransaction transaction)
         => transaction.Connection
            ?? throw new InvalidOperationException("EF Micro: the active transaction has already completed. Dispose it or call UseTransaction(null).");
@@ -479,7 +483,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     private readonly LeaseKind _kind;
     private readonly AmbientEnlistment _enlistment;
     private readonly System.Transactions.Transaction? _guardedAmbientTransaction;
+    private readonly MicroTransaction? _owner;
     private bool _released;
+    private bool _clean;
 
     internal ConnectionLease(
         ConnectionManager manager,
@@ -487,7 +493,8 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         DbTransaction? transaction,
         LeaseKind kind,
         AmbientEnlistment enlistment,
-        System.Transactions.Transaction? guardedAmbientTransaction = null)
+        System.Transactions.Transaction? guardedAmbientTransaction = null,
+        MicroTransaction? owner = null)
     {
         _manager = manager;
         Connection = connection;
@@ -495,6 +502,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         _kind = kind;
         _enlistment = enlistment;
         _guardedAmbientTransaction = guardedAmbientTransaction;
+        _owner = owner;
     }
 
     public DbConnection Connection { get; }
@@ -566,6 +574,15 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
     internal void EndImplicitTransaction() => Transaction = null;
 
+    /// <summary>
+    /// Marks the operation as finished cleanly: every command it ran succeeded, or a savepoint undid the failure, so
+    /// none can have aborted the transaction. Call it after the last command (for a query: after its reader is closed).
+    /// A lease in a <see cref="MicroTransaction"/> released without it marks the transaction as possibly aborted, and
+    /// committing it then checks first (on PostgreSQL a failed command silently turns <c>COMMIT</c> into a rollback, W-2).
+    /// Only a transaction with no such mark commits in a single round trip.
+    /// </summary>
+    public void Complete() => _clean = true;
+
     private bool IsEnlistedInAmbientTransaction()
         => _enlistment switch
         {
@@ -610,6 +627,11 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        if (!_clean)
+        {
+            _owner?.MarkMayBeAborted();
+        }
+
         switch (_kind)
         {
             case LeaseKind.Owned:
@@ -648,6 +670,11 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        if (!_clean)
+        {
+            _owner?.MarkMayBeAborted();
+        }
+
         switch (_kind)
         {
             case LeaseKind.Owned:
@@ -805,6 +832,9 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 {
                     await _transaction!.RollbackAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
                     await _transaction.ReleaseAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
+
+                    // The savepoint undid the failure: the transaction is usable again.
+                    _lease!.Complete();
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
                 {
@@ -820,6 +850,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                         provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName),
                         provider.CommandTimeout);
                     await command.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    _lease.Complete();
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
                 {
