@@ -10,7 +10,8 @@ namespace Rarugitu.EfMicro.Generator
     /// Finds the value types that queries may project into collections (<c>c.Orders.Select(o =&gt; o.Status).ToList()</c>).
     /// NativeAOT cannot create <c>List&lt;T&gt;</c> for a value type <c>T</c> at run time unless its code was compiled ahead
     /// of time, so the generator registers each such type with a statically typed call
-    /// (<c>GeneratedCodeRegistry.RegisterCollectionElement&lt;T&gt;()</c>).
+    /// (<c>GeneratedCodeRegistry.RegisterCollectionElement&lt;T&gt;()</c>). Common value types (primitives, <c>decimal</c>,
+    /// <c>Guid</c>, the date and time types and their nullable forms) are compiled into the runtime and not registered.
     /// </summary>
     /// <remarks>
     /// Looks inside every lambda converted to an expression tree and every query expression over <c>IQueryable&lt;T&gt;</c>,
@@ -71,10 +72,36 @@ namespace Rarugitu.EfMicro.Generator
                 return;
             }
 
-            if (element.IsValueType && IsNameable(element, compilation))
+            if (element.IsValueType && !IsCompiledIn(element) && IsNameable(element, compilation))
             {
                 found.Add(SymbolHelpers.TypeOfName(element));
             }
+        }
+
+        /// <summary>
+        /// The common value types (and their nullable forms) whose collection code the runtime compiles in; keep in sync with
+        /// <c>CollectionFactory.CompiledIn</c>.
+        /// </summary>
+        private static bool IsCompiledIn(ITypeSymbol type)
+        {
+            type = SymbolHelpers.Unwrap(type);
+            switch (type.SpecialType)
+            {
+                case SpecialType.System_Boolean:
+                case SpecialType.System_Byte:
+                case SpecialType.System_Int16:
+                case SpecialType.System_Int32:
+                case SpecialType.System_Int64:
+                case SpecialType.System_Single:
+                case SpecialType.System_Double:
+                case SpecialType.System_Decimal:
+                case SpecialType.System_DateTime:
+                case SpecialType.System_Char:
+                    return true;
+            }
+
+            return type is INamedTypeSymbol { ContainingType: null, Name: "Guid" or "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" } named
+                   && named.ContainingNamespace?.ToDisplayString() == "System";
         }
 
         /// <summary>The type argument of <paramref name="type"/> or of an interface it implements (e.g. <c>IEnumerable&lt;T&gt;</c>).</summary>

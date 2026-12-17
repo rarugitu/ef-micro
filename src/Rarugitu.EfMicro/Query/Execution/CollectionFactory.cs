@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -79,7 +80,15 @@ internal static class CollectionFactory
             };
     }
 
-    private static readonly ConcurrentDictionary<Type, Elements> Cache = new();
+    /// <summary>
+    /// Common value types, compiled in with direct generic instantiations (and their <see cref="Nullable{T}"/> forms), so
+    /// NativeAOT has their collection code even for query expressions the generator never sees (built at run time). The
+    /// generator registers every other value type (enums, user structs). Keep in sync with the generator's
+    /// <c>CollectionElementExtractor.IsCompiledIn</c>.
+    /// </summary>
+    private static readonly FrozenDictionary<Type, Elements> CompiledIn = CreateCompiledIn();
+
+    private static readonly ConcurrentDictionary<Type, Elements> Cache = new(CompiledIn);
 
     /// <summary>
     /// An accessor for a projected collection of <paramref name="collectionType"/> (a list type, a set type, or an
@@ -130,6 +139,37 @@ internal static class CollectionFactory
         return definition == typeof(ObservableCollection<>) ? Kind.ObservableCollection : null;
     }
 
+    /// <summary>Whether collections of <paramref name="elementType"/> are compiled in (see <see cref="CompiledIn"/>).</summary>
+    public static bool IsCompiledIn(Type elementType) => CompiledIn.ContainsKey(elementType);
+
+    private static FrozenDictionary<Type, Elements> CreateCompiledIn()
+    {
+        var types = new Dictionary<Type, Elements>();
+        Add<bool>(types);
+        Add<byte>(types);
+        Add<short>(types);
+        Add<int>(types);
+        Add<long>(types);
+        Add<float>(types);
+        Add<double>(types);
+        Add<decimal>(types);
+        Add<Guid>(types);
+        Add<DateTime>(types);
+        Add<DateTimeOffset>(types);
+        Add<DateOnly>(types);
+        Add<TimeOnly>(types);
+        Add<TimeSpan>(types);
+        Add<char>(types);
+        return types.ToFrozenDictionary();
+
+        static void Add<T>(Dictionary<Type, Elements> types)
+            where T : struct
+        {
+            types[typeof(T)] = new Elements<T>();
+            types[typeof(T?)] = new Elements<T?>();
+        }
+    }
+
     /// <summary>Registers the operations for a value type the generator found in query expressions (G-2).</summary>
     public static void Register<T>()
     {
@@ -153,7 +193,8 @@ internal static class CollectionFactory
             return MakeReference(elementType);
         }
 
-        // Value types the generator saw in query expressions are registered at startup (RegisterCollectionElement<T>).
+        // Common value types are compiled in (CompiledIn, already in the cache); the generator registers the other value
+        // types it saw in query expressions at startup (RegisterCollectionElement<T>).
         if (RuntimeFeature.IsDynamicCodeSupported)
         {
             return MakeValue(elementType);

@@ -44,8 +44,10 @@ public static class GeneratedCodeRegistry
 
     /// <summary>
     /// Registers <typeparamref name="T"/> as the element type of collections that queries may project (QRY-3). The generator
-    /// emits one call per value type it finds in query expressions: NativeAOT compiles generic code for value types only
-    /// when it sees them statically, so <c>List&lt;T&gt;</c> could not be created at run time otherwise.
+    /// emits one call per value type it finds in query expressions, other than the common value types that are compiled in
+    /// (primitives, <c>decimal</c>, <c>Guid</c>, the date and time types and their nullable forms): NativeAOT compiles
+    /// generic code for value types only when it sees them statically, so <c>List&lt;T&gt;</c> could not be created at run
+    /// time otherwise.
     /// </summary>
     public static void RegisterCollectionElement<T>() => CollectionFactory.Register<T>();
 

@@ -48,6 +48,8 @@ public sealed class CollectionElementTests
                 public void Queries()
                 {
                     _ = Customers.Select(c => c.Orders.Select(o => o.Status).ToList());
+                    _ = Customers.Select(c => c.Orders.Select(o => (Status?)o.Status).ToList());
+                    _ = Customers.Select(c => c.Orders.Select(o => (TimeSpan?)null).ToList());
                     _ = Customers.Select(c => new { c.Id, Smalls = c.Orders.Select(o => o.Small).ToHashSet() });
                     _ = from c in Customers select (from o in c.Orders select o.Big).ToList();
                     Expression<Func<Customer, IEnumerable<DateOnly>>> days = c => c.Orders.Where(o => o.Id > 0).Select(o => o.Day);
@@ -75,9 +77,19 @@ public sealed class CollectionElementTests
     public void Value_types_projected_into_collections_are_registered()
     {
         var generated = Generated();
-        foreach (var type in new[] { "global::Shop.Status", "short", "long?", "global::System.DateOnly", "global::Shop.Money" })
+        foreach (var type in new[] { "global::Shop.Status", "global::Shop.Money", "global::Shop.Status?" })
         {
             Assert.Contains($"GeneratedCodeRegistry.RegisterCollectionElement<{type}>();", generated, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Common_value_types_compiled_into_the_runtime_are_not_registered()
+    {
+        var generated = Generated();
+        foreach (var type in new[] { "short", "long?", "global::System.DateOnly", "global::System.TimeSpan?" })
+        {
+            Assert.DoesNotContain($"<{type}>", generated, StringComparison.Ordinal);
         }
     }
 
