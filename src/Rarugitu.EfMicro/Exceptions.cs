@@ -54,6 +54,13 @@ public class MicroUpdateException : MicroException
     /// message only with sensitive data logging, because keys can be personal data.
     /// </summary>
     public IReadOnlyList<object?> KeyValues { get; } = [];
+
+    /// <summary>
+    /// For <c>InsertRangeAsync</c>: the index, in the collection passed to it, of the entity whose INSERT failed, when
+    /// known (then <see cref="KeyValues"/> are that entity's). It is known when the batch reads results per statement
+    /// (generated values, or SQL Server's row counts) or holds one row; otherwise <see langword="null"/>.
+    /// </summary>
+    public int? EntityIndex { get; init; }
 }
 
 /// <summary>

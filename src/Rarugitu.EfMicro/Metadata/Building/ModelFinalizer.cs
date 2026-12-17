@@ -1008,8 +1008,53 @@ internal sealed class ModelFinalizer
                     || filter.Filter.ReturnType != typeof(bool))
                 {
                     _errors.Add($"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' must be a lambda from '{entityType.DisplayName}' to bool.");
+                    continue;
+                }
+
+                // FLT-5 (W-13): UPDATE/DELETE by key cannot join, so a write-applied filter reaching another entity is a
+                // model error rather than a failure at the first write.
+                if (filter.ApplyToWrites && WriteFilterNavigationFinder.Find(entityType, filter.Filter) is { } navigation)
+                {
+                    _errors.Add(
+                        $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' is applied to writes (applyToWrites: true) but uses the navigation '{navigation}' (FLT-5). "
+                        + "Write-applied filters can use only the entity's own columns, context members and captured values. Filter on the foreign key property instead, or remove applyToWrites.");
                 }
             }
+        }
+    }
+
+    /// <summary>Finds a navigation read from the filtered entity (e.g. <c>e =&gt; e.Owner.IsActive</c>).</summary>
+    private sealed class WriteFilterNavigationFinder(EntityType entityType, System.Linq.Expressions.ParameterExpression entity) : System.Linq.Expressions.ExpressionVisitor
+    {
+        private string? _found;
+
+        public static string? Find(EntityType entityType, System.Linq.Expressions.LambdaExpression filter)
+        {
+            var finder = new WriteFilterNavigationFinder(entityType, filter.Parameters[0]);
+            finder.Visit(filter.Body);
+            return finder._found;
+        }
+
+        protected override System.Linq.Expressions.Expression VisitMember(System.Linq.Expressions.MemberExpression node)
+        {
+            if (_found is null
+                && StripConvert(node.Expression) == entity
+                && entityType.FindNavigation(node.Member.Name) is { } navigation)
+            {
+                _found = navigation.Name;
+            }
+
+            return base.VisitMember(node);
+        }
+
+        private static System.Linq.Expressions.Expression? StripConvert(System.Linq.Expressions.Expression? expression)
+        {
+            while (expression is System.Linq.Expressions.UnaryExpression { NodeType: System.Linq.Expressions.ExpressionType.Convert or System.Linq.Expressions.ExpressionType.TypeAs } unary)
+            {
+                expression = unary.Operand;
+            }
+
+            return expression;
         }
     }
 

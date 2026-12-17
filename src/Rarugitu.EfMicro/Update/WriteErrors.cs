@@ -19,6 +19,7 @@ internal static class WriteErrors
     /// </param>
     /// <param name="cancellationToken">The operation's token.</param>
     /// <param name="hint">A sentence appended to the message, computed from the provider error (never data).</param>
+    /// <param name="entityIndex">The failing entity's index in an <c>InsertRangeAsync</c> range, when known.</param>
     /// <returns>The exception to throw instead, or <see langword="null"/> to rethrow <paramref name="exception"/>.</returns>
     public static Exception? Wrap(
         Exception exception,
@@ -27,7 +28,8 @@ internal static class WriteErrors
         IReadOnlyList<object?>? keyValues,
         bool includeProviderMessage,
         CancellationToken cancellationToken,
-        Func<DbException, string?>? hint = null)
+        Func<DbException, string?>? hint = null,
+        int? entityIndex = null)
     {
         if (exception is not DbException dbException)
         {
@@ -47,7 +49,7 @@ internal static class WriteErrors
             message += " " + text;
         }
 
-        return new MicroUpdateException(message, entityType, keyValues, dbException);
+        return new MicroUpdateException(message, entityType, keyValues, dbException) { EntityIndex = entityIndex };
     }
 
     public static string ErrorCode(DbException exception)

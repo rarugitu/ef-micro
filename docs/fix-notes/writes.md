@@ -143,3 +143,52 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   (hooks around the reader's lifetime) and set-based writes use `CommandScope`; README interceptor section can list
   the covered operations and the query semantics above.
 - **CI only:** `SqlServerInterceptorCoverageTests`.
+
+## W-13 Smaller write issues (non-transaction parts)
+
+- **Inserted row count (fixed):** inserts without read-back now check the number of inserted rows. PostgreSQL uses the
+  command's affected rows (the INSERTs' own rows, not trigger rows); SQL Server now appends `SELECT @@ROWCOUNT;` after
+  every INSERT without read-back (same reasons as W-3: NOCOUNT, trigger rows) and reads the counts per statement. A
+  row a `BEFORE INSERT` trigger (returning NULL), an `INSTEAD OF` trigger or a rule skipped makes `InsertAsync` /
+  `InsertRangeAsync` throw `MicroUpdateException` ("the database inserted 0 rows instead of 1. A trigger or rule may
+  have skipped the row …"); the range is rolled back like any failed range (TX-1). Same behavior as EF Core, which
+  checks the rows affected of every insert. Tests changed: SQL Server insert SQL expectations
+  (`SqlServerSqlTests.Insert_without_generated_values_has_no_output`, `…Insert_with_client_generated_guid_key_sends_the_key`,
+  `SqlServerWriteSqlTests.Insert_batch_without_generated_values`) gained `SELECT @@ROWCOUNT;`.
+- **Failing row of a range (fixed where the provider tells):** new public `MicroUpdateException.EntityIndex` (int?).
+  When a batch reads results per statement (generated values read back, or SQL Server's per-statement row counts), a
+  provider error or a missing row is attributed to the statement being read, so the exception carries that entity's
+  index in the range and its `KeyValues`, and the message says "the 'Order' at index 3 of the range". PostgreSQL
+  batches without read-back run as one `ExecuteNonQuery`, and Npgsql does not say which statement failed
+  (`PostgresException.BatchCommand` is null for multi-statement commands; checked), so there `EntityIndex` stays null
+  and the row-count message names the index range of the batch. A one-row batch always names its entity.
+- **Write filter with a navigation (fixed):** a filter with `applyToWrites: true` that reads a navigation (reference
+  or collection) is now a model validation error ("The query filter 'X' on 'Y' is applied to writes … but uses the
+  navigation 'Z' (FLT-5) …"), reported on first use of the context (also for queries), not at the first write. The
+  write-time check stays as a fallback. Test changed: `WriteSqlTests.Write_filters_that_use_navigations_are_not_supported_yet`
+  expected `NotSupportedException` at `DeleteAsync`; it now expects the model `InvalidOperationException` on a query.
+  Docs: PRD FLT-5 / MAP-11 can say this is validated with the model.
+- **MaxBatchSize vs WRT-2 (docs only):** PRD WRT-2 says "as few batched statements as the provider's parameter limits
+  allow", but rows per command are also capped by `DatabaseProvider.MaxBatchSize` (default 42, like EF Core's SQL
+  Server default). Suggested PRD wording: "as few batched statements as the parameter limit and `MaxBatchSize`
+  (default 42 rows) allow". No code change.
+- **SQL Server `HasTrigger` table variables (verified, no change):** the table variable columns already use the
+  property's store type with its configured facets (`HasPrecision`, `HasMaxLength`, `IsUnicode`, `HasColumnType`);
+  new test `TriggerTableVariableTests`. Unconfigured properties use the defaults (e.g. `decimal(18,2)`), so a
+  generated `decimal(10,4)` column read back through a table variable is rounded unless its precision is configured
+  — the same rule as for parameters. Docs: state "configure the store facets of generated columns on tables with
+  triggers". (EF Core has the same behavior.)
+- **SQL Server `ExecuteUpdate` under NOCOUNT:** fixed in W-3.
+- **SQL Server `DateTime` literals against `datetime` columns (not changed, types area):** inlined `DateTime` constants
+  use 7 fractional digits (`datetime2`), which a `datetime` column cannot compare exactly. Belongs to the type
+  mapping/literal code (types agent); leave for them or document "map `datetime` columns with `HasColumnType("datetime")`".
+- **Sequential GUIDs for `uniqueidentifier` keys (not changed, PRD conflict):** PRD MAP-10 requires
+  `Guid.CreateVersion7()`. SQL Server sorts `uniqueidentifier` by bytes 10–15 first, so version 7 keys are not
+  index-sequential there (index fragmentation). EF Core uses a SQL-Server-ordered sequential generator instead.
+  Not changed because it contradicts MAP-10; for the PRD owner: either keep v7 and document "on SQL Server use
+  `HasDefaultValueSql("NEWSEQUENTIALID()")` + `ValueGeneratedOnAdd()` for clustered GUID keys", or amend MAP-10 to
+  let the SQL Server provider generate SQL-Server-ordered GUIDs.
+- **Not mine (transaction items):** in-memory version counter after a caller rollback, `UseTransaction(external)`
+  state, failed `CommitAsync`, unregistered caller transactions, split queries without a transaction — tx agent.
+- **CI only:** `SqlServerInsertResultIntegrationTests` (per-statement `SELECT @@ROWCOUNT` and error attribution on a
+  real server, NOCOUNT).

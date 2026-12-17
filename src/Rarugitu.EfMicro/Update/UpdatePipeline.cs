@@ -45,7 +45,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         AddInsertParameters(command, plan, values, 0);
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
-        await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, 0, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
+        await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
             .ConfigureAwait(false);
         WriteBack(plan.Returning, entity, generated, 0);
     }
@@ -123,6 +123,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
     }
 
+    // rangeOffset: for InsertRangeAsync, the index of entities[0] in the range (for MicroUpdateException.EntityIndex);
+    // null for InsertAsync.
     private static async Task ExecuteInsertAsync(
         MicroContext context,
         IEntityType entityType,
@@ -130,32 +132,60 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         DbCommand command,
         IReadOnlyList<object> entities,
         object?[] generated,
-        int offset,
+        int? rangeOffset,
         CommandInfo info,
         CancellationToken cancellationToken)
     {
+        var offset = rangeOffset ?? 0;
         var scope = await CommandScope.StartAsync(context, command, info, cancellationToken).ConfigureAwait(false);
         scope.Begin();
         int rows;
+
+        // The row whose statement is being read. Every statement of a read-back command returns a result set, in order,
+        // so a provider error reported while reading statement i belongs to row i (W-13).
+        var current = -1;
         try
         {
-            if (plan.Returning.Count == 0)
+            if (plan.Returning.Count == 0 && !plan.SelectsRowCount)
             {
+                // PostgreSQL: the affected rows of INSERTs are their own rows, without rows written by triggers.
                 rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                if (rows != entities.Count)
+                {
+                    throw NotInserted(entityType, plan, entities, rangeOffset, rows);
+                }
             }
             else
             {
+                current = 0;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var count = plan.Returning.Count;
                 for (var row = 0; row < entities.Count; row++)
                 {
+                    current = row;
                     if ((row > 0 && !await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
                         || !await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                     {
+                        var missing = count == 0 ? "the number of inserted rows" : "the generated values";
                         throw new MicroUpdateException(
-                            $"EF Micro: the INSERT into '{plan.Table.Name}' did not return the generated values of row {offset + row}.",
+                            $"EF Micro: the INSERT into '{plan.Table.Name}' did not return {missing} of row {offset + row}.",
                             entityType.ClrType,
-                            KeyValues(entityType, entities[row]));
+                            KeyValues(entityType, entities[row]))
+                        {
+                            EntityIndex = rangeOffset + row,
+                        };
+                    }
+
+                    if (count == 0)
+                    {
+                        // SQL Server: the statement's own SELECT @@ROWCOUNT.
+                        var inserted = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+                        if (inserted != 1)
+                        {
+                            throw NotInserted(entityType, plan, [entities[row]], rangeOffset + row, inserted);
+                        }
+
+                        continue;
                     }
 
                     var start = (offset + row) * count;
@@ -171,7 +201,16 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (Wrap(e, entityType, entities.Count == 1 ? entities[0] : null, "inserting", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken, error => StoreGeneratedKeyHint(context, entityType, plan, error)) is { } wrapped)
+            var failed = current >= 0 ? current : entities.Count == 1 ? 0 : -1;
+            if (Wrap(
+                    e,
+                    entityType,
+                    failed >= 0 ? entities[failed] : null,
+                    "inserting",
+                    context.Options.IsSensitiveDataLoggingEnabled,
+                    cancellationToken,
+                    error => StoreGeneratedKeyHint(context, entityType, plan, error),
+                    failed >= 0 ? rangeOffset + failed : null) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -180,6 +219,28 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// W-13: an INSERT that reports fewer rows than it was sent (a <c>BEFORE INSERT</c> trigger returning NULL, an
+    /// <c>INSTEAD OF</c> trigger or a rule that skipped it) fails instead of leaving the caller with an entity that was
+    /// never stored.
+    /// </summary>
+    private static MicroUpdateException NotInserted(IEntityType entityType, InsertPlan plan, IReadOnlyList<object> entities, int? index, int rows)
+    {
+        var subject = entities.Count == 1
+            ? index is { } i ? $"the '{entityType.DisplayName}' at index {i} of the range" : $"a '{entityType.DisplayName}'"
+            : $"{entities.Count} '{entityType.DisplayName}' entities (indexes {index} to {index + entities.Count - 1} of the range)";
+        var outcome = rows < 0
+            ? "the database did not report the number of inserted rows"
+            : $"the database inserted {rows} row{(rows == 1 ? string.Empty : "s")} instead of {entities.Count}";
+        return new MicroUpdateException(
+            $"EF Micro: inserting {subject} into '{plan.Table.Name}' failed: {outcome}. A trigger or rule may have skipped the row; the entity is not stored as given.",
+            entityType.ClrType,
+            entities.Count == 1 ? KeyValues(entityType, entities[0]) : null)
+        {
+            EntityIndex = entities.Count == 1 ? index : null,
+        };
     }
 
     /// <summary>
@@ -279,8 +340,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         var provider = services.Provider;
         var hasTriggers = entityType.Triggers.Count > 0;
-        var sql = provider.UpdateSqlGenerator.Generate(new InsertCommand(table, setters, returningColumns, hasTriggers));
-        return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, hasTriggers);
+        var command = new InsertCommand(table, setters, returningColumns, hasTriggers);
+        var sql = provider.UpdateSqlGenerator.Generate(command);
+        return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, hasTriggers)
+        {
+            SelectsRowCount = returningColumns.Count == 0 && provider.UpdateSqlGenerator.SelectsRowCount(command),
+        };
     }
 
     private static object?[] ReadInsertValues(InsertPlan plan, object entity, object?[]? buffer = null)
@@ -819,10 +884,21 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         string verb,
         bool includeProviderMessage,
         CancellationToken cancellationToken,
-        Func<DbException, string?>? hint = null)
+        Func<DbException, string?>? hint = null,
+        int? entityIndex = null)
     {
-        var subject = entity is null ? $"'{entityType.DisplayName}' entities" : $"a '{entityType.DisplayName}'";
-        return WriteErrors.Wrap(exception, $"{verb} {subject} in '{entityType.TableName}'", entityType.ClrType, KeyValues(entityType, entity), includeProviderMessage, cancellationToken, hint);
+        var subject = entityIndex is { } index
+            ? $"the '{entityType.DisplayName}' at index {index} of the range"
+            : entity is null ? $"'{entityType.DisplayName}' entities" : $"a '{entityType.DisplayName}'";
+        return WriteErrors.Wrap(
+            exception,
+            $"{verb} {subject} in '{entityType.TableName}'",
+            entityType.ClrType,
+            KeyValues(entityType, entity),
+            includeProviderMessage,
+            cancellationToken,
+            hint,
+            entityIndex);
     }
 
     private static IReadOnlyList<object> Slice<TEntity>(IReadOnlyList<TEntity> list, int offset, int count)

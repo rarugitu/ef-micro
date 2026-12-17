@@ -213,8 +213,10 @@ public class SqlServerWriteSqlTests
             """
             INSERT INTO [ProductTags] ([ProductId], [Tag])
             VALUES (@p0, @p1);
+            SELECT @@ROWCOUNT;
             INSERT INTO [ProductTags] ([ProductId], [Tag])
             VALUES (@p2, @p3);
+            SELECT @@ROWCOUNT;
             """,
             WriteSql.InsertBatch<ProductTag>(_shop, 2));
 
@@ -626,10 +628,14 @@ public class WriteValidationTests
     {
         await using var db = new NavigationFilterContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
 
-        var error = await Assert.ThrowsAsync<NotSupportedException>(() => db.Items.DeleteAsync(new NavigationFiltered(), Ct));
+        // A model error (W-13), so it shows up before any write, e.g. on the first query.
+        var error = Assert.Throws<InvalidOperationException>(() => db.Items.Where(i => i.Id > 0).ToQueryString());
 
         Assert.Contains("'Owner'", error.Message);
         Assert.Contains("navigation", error.Message);
+        Assert.Contains("applyToWrites", error.Message);
+        Assert.Contains("model for context", error.Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.Items.DeleteAsync(new NavigationFiltered(), Ct));
     }
 
     [Fact]
