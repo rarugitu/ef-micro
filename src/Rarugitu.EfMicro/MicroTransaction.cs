@@ -5,8 +5,11 @@ using Rarugitu.EfMicro.Storage;
 namespace Rarugitu.EfMicro;
 
 /// <summary>
-/// A transaction started with <see cref="MicroContext.BeginTransactionAsync"/> (TX-2). Every operation on the context
-/// uses it until it is committed or rolled back. Disposing without committing rolls back.
+/// A transaction started with <see cref="MicroContext.BeginTransactionAsync"/> (TX-2), or the wrapper of an external
+/// ADO.NET transaction passed to <see cref="MicroContext.UseTransaction"/> (TX-4). Every operation on the context uses it
+/// until it is committed or rolled back. Disposing a transaction the context started without committing rolls back;
+/// disposing the wrapper of an external transaction only stops the context from using it (its owner commits, rolls back
+/// and disposes it).
 /// </summary>
 /// <remarks>
 /// Like the context's operations, commit, rollback and savepoint calls must not overlap an operation running in the
@@ -26,12 +29,18 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     private readonly bool _ownsConnection;
     private readonly bool _closeConnection;
     private readonly MicroLogger _logger;
+    private readonly bool _external;
     private bool _completed;
     private bool _commitFailed;
     private bool _disposeRequested;
     private int _ended;
 
     internal MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger)
+        : this(manager, transaction, connection, ownsConnection, closeConnection, logger, external: false)
+    {
+    }
+
+    private MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger, bool external)
     {
         _manager = manager;
         DbTransaction = transaction;
@@ -39,10 +48,28 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         _ownsConnection = ownsConnection;
         _closeConnection = closeConnection;
         _logger = logger;
+        _external = external;
     }
 
     /// <summary>The underlying ADO.NET transaction, for sharing with Dapper or raw ADO.NET (TX-4).</summary>
     public DbTransaction DbTransaction { get; }
+
+    /// <summary>Whether this wraps a transaction passed to <c>UseTransaction</c>, which the context does not own.</summary>
+    internal bool IsExternal => _external;
+
+    /// <summary>Wraps a caller's transaction passed to <c>UseTransaction</c> (TX-4): never disposed by EF Micro.</summary>
+    internal static MicroTransaction ForExternal(ConnectionManager manager, DbTransaction transaction, MicroLogger logger)
+        => new(manager, transaction, transaction.Connection!, ownsConnection: false, closeConnection: false, logger, external: true);
+
+    /// <summary>The context stops using this external transaction (<c>UseTransaction(null)</c>, another transaction, or dispose).</summary>
+    internal void Detach()
+    {
+        _disposeRequested = true;
+        if (Interlocked.Exchange(ref _ended, 1) == 0)
+        {
+            _manager.OnTransactionEnded(this);
+        }
+    }
 
     /// <summary>
     /// Commits the transaction. When the commit fails, the transaction is rolled back and ends, so the context can be
@@ -68,6 +95,12 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
                 _completed = true;
                 _commitFailed = true;
                 _logger.TransactionRolledBack();
+                if (_external)
+                {
+                    // Not ours to dispose: complete it with a rollback, as a successful commit would have completed it.
+                    await RollbackQuietlyAsync().ConfigureAwait(false);
+                }
+
                 await EndQuietlyAsync().ConfigureAwait(false);
                 throw;
             }
@@ -171,6 +204,12 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        if (_external)
+        {
+            Detach();
+            return;
+        }
+
         if (!BeginDispose())
         {
             return;
@@ -189,6 +228,12 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     /// <inheritdoc cref="DisposeAsync"/>
     public void Dispose()
     {
+        if (_external)
+        {
+            Detach();
+            return;
+        }
+
         if (!BeginDispose())
         {
             return;
@@ -267,6 +312,11 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         }
 
         _manager.OnTransactionEnded(this);
+        if (_external)
+        {
+            return;
+        }
+
         try
         {
             await DbTransaction.DisposeAsync().ConfigureAwait(false);
@@ -286,6 +336,11 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         }
 
         _manager.OnTransactionEnded(this);
+        if (_external)
+        {
+            return;
+        }
+
         try
         {
             DbTransaction.Dispose();
@@ -300,6 +355,18 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
             {
                 _connection.Close();
             }
+        }
+    }
+
+    private async ValueTask RollbackQuietlyAsync()
+    {
+        try
+        {
+            await DbTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is DbException or InvalidOperationException)
+        {
+            // Already completed by the database or the provider, or the connection is broken.
         }
     }
 
@@ -330,7 +397,8 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
 
         if (_completed || _disposeRequested || Volatile.Read(ref _ended) != 0)
         {
-            throw new InvalidOperationException("EF Micro: the transaction has already been committed or rolled back.");
+            throw new InvalidOperationException(
+                "EF Micro: the transaction has already ended: it was committed, rolled back or disposed, or the context stopped using it (UseTransaction).");
         }
     }
 }

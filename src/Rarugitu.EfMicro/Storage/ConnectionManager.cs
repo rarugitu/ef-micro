@@ -34,8 +34,8 @@ internal interface IConnectionManager
 /// </summary>
 internal sealed class ConnectionManager(MicroContext context) : IConnectionManager
 {
+    /// <summary>The transaction every operation uses: started with BeginTransactionAsync, or an external one (UseTransaction).</summary>
     private MicroTransaction? _transaction;
-    private DbTransaction? _externalTransaction;
     private const int Idle = 0;
     private const int Busy = 1;
 
@@ -48,7 +48,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     public MicroTransaction? CurrentTransaction => _transaction;
 
-    public DbTransaction? ExternalTransaction => _externalTransaction;
+    public DbTransaction? ExternalTransaction => _transaction is { IsExternal: true } external ? external.DbTransaction : null;
 
     internal Providers.DatabaseProvider Provider => context.Options.Provider!;
 
@@ -181,7 +181,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
     {
         context.CheckDisposed();
-        if (_transaction is not null || _externalTransaction is not null)
+        if (_transaction is not null)
         {
             throw new InvalidOperationException(
                 "EF Micro: the context already has an active transaction. Commit or dispose it before beginning another one (nested transactions are not supported).");
@@ -250,23 +250,35 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     public void UseTransaction(DbTransaction? transaction)
     {
         context.CheckDisposed();
-        if (_transaction is not null)
+        if (_transaction is { IsExternal: false })
         {
             throw new InvalidOperationException("EF Micro: UseTransaction cannot be called while a transaction started with BeginTransactionAsync is active.");
         }
 
-        if (transaction is not null && transaction.Connection is null)
+        if (transaction is null)
+        {
+            _transaction?.Detach();
+            return;
+        }
+
+        if (_transaction is { } current && ReferenceEquals(current.DbTransaction, transaction))
+        {
+            return;
+        }
+
+        if (transaction.Connection is null)
         {
             throw new InvalidOperationException("EF Micro: the transaction passed to UseTransaction has already completed (its Connection is null).");
         }
 
-        if (transaction is not null && context.Options.Provider!.Connection is { } configured && !ReferenceEquals(configured, transaction.Connection))
+        if (context.Options.Provider!.Connection is { } configured && !ReferenceEquals(configured, transaction.Connection))
         {
             throw new InvalidOperationException(
                 "EF Micro: the transaction passed to UseTransaction belongs to a different connection than the DbConnection this context was configured with. Begin the transaction on that connection.");
         }
 
-        _externalTransaction = transaction;
+        _transaction?.Detach();
+        _transaction = MicroTransaction.ForExternal(this, transaction, context.Options.Logger);
     }
 
     internal void OnTransactionEnded(MicroTransaction transaction)
@@ -390,7 +402,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         return AmbientEnlistment.Explicit;
     }
 
-    private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction ?? _externalTransaction;
+    private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction;
 
     private static DbConnection GetConnection(DbTransaction transaction)
         => transaction.Connection
@@ -515,7 +527,20 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
             return AtomicWrite.None;
         }
 
-        var implicitTransaction = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        DbTransaction implicitTransaction;
+        try
+        {
+            implicitTransaction = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException e) when (_kind != LeaseKind.Owned)
+        {
+            // Npgsql: "A transaction is already in progress"; SqlClient: "does not support parallel transactions".
+            throw new InvalidOperationException(
+                "EF Micro: InsertRangeAsync could not start its transaction on the DbConnection this context was configured with: the connection most likely has a transaction "
+                + "that EF Micro does not know about. Pass it to UseTransaction(transaction) so EF Micro's commands run in it (TX-4).",
+                e);
+        }
+
         Transaction = implicitTransaction;
         return new AtomicWrite(this, implicitTransaction, AtomicWriteKind.Implicit);
     }

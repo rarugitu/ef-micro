@@ -61,7 +61,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     /// <summary>The model for this context type (built on first use and shared).</summary>
     public IModel Model => Services.Model;
 
-    /// <summary>The transaction started with <see cref="BeginTransactionAsync"/>, if any.</summary>
+    /// <summary>
+    /// The transaction every operation uses, if any: the one started with <see cref="BeginTransactionAsync"/>, or a
+    /// wrapper of the external transaction passed to <see cref="UseTransaction"/> (committing or rolling back the wrapper
+    /// acts on the external transaction; disposing it only stops the context from using it).
+    /// </summary>
     public MicroTransaction? CurrentTransaction => _connections?.CurrentTransaction;
 
     internal MicroContextOptions Options => _options ??= ResolveOptions();
@@ -99,7 +103,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel = IsolationLevel.Unspecified, CancellationToken cancellationToken = default)
         => Connections.BeginTransactionAsync(isolationLevel, cancellationToken);
 
-    /// <summary>Uses an external ADO.NET transaction (and its connection) for every operation; <see langword="null"/> stops (TX-4).</summary>
+    /// <summary>
+    /// Uses an external ADO.NET transaction (and its connection) for every operation, and exposes it as
+    /// <see cref="CurrentTransaction"/>; <see langword="null"/> stops (TX-4). The caller keeps owning the transaction:
+    /// disposing the context does not roll it back or dispose it.
+    /// </summary>
     public MicroContext UseTransaction(DbTransaction? transaction)
     {
         Connections.UseTransaction(transaction);

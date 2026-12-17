@@ -151,3 +151,45 @@ constructor parameter now fails at construction instead of silently running with
   options built for another context type are rejected." README's DI section (if it shows a non-generic constructor)
   should use the generic one. No PRD §11 entry (same as EF Core).
 - XML doc of the constructor updated in code.
+
+## W-13 (transaction items)
+
+**Fixed**
+
+- `UseTransaction(external)` now sets `CurrentTransaction` to a `MicroTransaction` wrapping the external
+  `DbTransaction` (as EF Core's `UseTransaction` returns and exposes a non-owned transaction). `CommitAsync` /
+  `RollbackAsync` / savepoints on the wrapper act on the external transaction (commit includes the PostgreSQL W-2 check;
+  a failed commit rolls the external transaction back and ends the wrapper); disposing the wrapper, or the context, only
+  stops the context from using it (no rollback, no dispose: the caller owns it). `UseTransaction(null)` clears
+  `CurrentTransaction`; passing another transaction replaces it. `BeginTransactionAsync` still throws while an external
+  transaction is in use.
+- After a failed `CommitAsync` the context is no longer stuck (done in the W-2 commit, rollback in W-4): the transaction
+  is rolled back and ends, `CurrentTransaction` is null, a new transaction can begin, `RollbackAsync()`/dispose on the
+  failed one do nothing. Covered by a PostgreSQL test with a deferred unique constraint that fails at `COMMIT`.
+- A user `DbConnection` with a caller transaction that was not passed to `UseTransaction`: `InsertRangeAsync` now
+  throws `InvalidOperationException` "InsertRangeAsync could not start its transaction on the DbConnection this context
+  was configured with: the connection most likely has a transaction that EF Micro does not know about. Pass it to
+  UseTransaction(transaction) ... (TX-4)" (inner: the provider's error) instead of the raw Npgsql/SqlClient
+  `InvalidOperationException`. Not changed: on SQL Server, single-row writes and queries on such a connection still get
+  SqlClient's own "requires the command to have a transaction" error (Npgsql runs them in the caller's transaction).
+
+**Documented only (PRD §11; no small correct fix without change tracking)**
+
+- Version counters after a rollback: `UpdateAsync` increments a version-counter property on the entity after a
+  successful UPDATE. When the caller then rolls the transaction back, the database keeps the old version but the entity
+  holds the incremented one, so the next `UpdateAsync` of that instance throws `MicroConcurrencyException`. Reload the
+  entity (or reset the counter) after a rollback. EF Core behaves the same for tracked entities (it does not revert
+  property values on rollback). Suggested §11 row: "Rolling back a transaction does not undo in-memory changes EF Micro
+  made to entities (generated keys and values read back, incremented version counters): reload them."
+- Split queries (`AsSplitQuery`) run their statements one after the other on one connection; outside a transaction each
+  statement sees the data committed at its own start, so a concurrent write between them can give inconsistent results
+  (a parent without some of its children). Same as EF Core. To get one consistent view, run the query in
+  `BeginTransactionAsync(IsolationLevel.RepeatableRead)` (PostgreSQL) or `IsolationLevel.Snapshot` (SQL Server, with
+  snapshot isolation enabled). Suggested §11/QRY text: "Split queries are not transactional on their own."
+
+**Docs to change**
+
+- `docs/PRD.md` TX-4 and README/PRD transaction samples: `UseTransaction` exposes the transaction as
+  `CurrentTransaction`; the caller still owns it.
+- `docs/ARCHITECTURE.md` §5 Connections: "`UseTransaction` wraps the external transaction in a non-owning
+  `MicroTransaction` (`CurrentTransaction`)".
