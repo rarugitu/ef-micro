@@ -2,7 +2,7 @@
 
 Status of every task in [REVIEW-FIX-TASKS.md](REVIEW-FIX-TASKS.md) (the review of `b863a0d`, findings in [REVIEW-FINDINGS.md](REVIEW-FINDINGS.md)) after the fix round. Commits are listed as `git log --format='%h %s' c476234..HEAD` shows them. "Documented" means the behavior was kept and the docs now describe it; "not changed" means neither code nor docs were changed for that item.
 
-Status as of 2026-12-17, after the fix run and an independent review of its fixes (see [below](#independent-review-of-the-fixes)).
+Status as of 2026-12-17, after the fix run, an independent review of its fixes (see [below](#independent-review-of-the-fixes)) and a follow-up round on the partly fixed items with the owner's decisions (see [Follow-up round](#follow-up-round)).
 
 ## Tasks
 
@@ -17,13 +17,13 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | Q-5 | fixed | b0ac38b Q-5: Emit # for integer XOR on PostgreSQL | |
 | Q-6 | fixed | 6943d5a Q-6: Use a typed default literal for GetValueOrDefault(); 47af301 Q-11, Q-12, Q-6: Keep synthesized constants inline after S-5; df72123 Q-6, Q-14: Cast SQL Server results to the CLR type's store type | Types without a writable default give a translation error with a hint. |
 | Q-7 | fixed | 6102b0a Q-7: Reject ordering and Min/Max on enums stored as text | Rejected, not allowed (see decisions). |
-| Q-8 | fixed | dec1c92 Q-8: Join required navigations to filtered entities with INNER JOIN; b385b4d Q-8: Page before joining a filtered required navigation | INNER JOIN applied to the result rows (after paging, as in EF Core; pages can be short); included elements dropped in single and split queries. No model warning. |
+| Q-8 | fixed | dec1c92 Q-8: Join required navigations to filtered entities with INNER JOIN; b385b4d Q-8: Page before joining a filtered required navigation; ed322ac Q-8: Join an included collection's filtered principal once | INNER JOIN applied to the result rows (after paging, as in EF Core; pages can be short); included elements dropped in single and split queries. No model warning. |
 | Q-9 | fixed | 297a74f Q-9: Group by a derived-table column when the GroupBy key is constant; 08dede2 Q-9: Test constant GroupBy in correlated subqueries | |
 | Q-10 | fixed | 33f0dda Q-10: Join collections as a derived table when their filter reads a join | Derived/lateral table. |
 | Q-11 | fixed | 763abac Q-11: Translate or reject expressions that failed in the database; 47af301 | SQL Server: interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates are translation errors. |
 | Q-12 | partially fixed, rest documented | 449c429 Q-12: Give C#'s results for enum and bool text, char codes, casts and counts; 47af301 | Documented in PRD §11: `Trim()` removes spaces only, SQL Server `LEN` ignores trailing spaces, null members of composite join keys never match, `Math.Round` midpoint rounding. |
 | Q-13 | fixed | 9dc3490 Q-13: Keep the values of SQL Server OPENJSON lists | |
-| Q-14 | partially fixed | 52b8822 Q-14: Translate missing string members, group All and correlated First; df72123; 85ee15b Q-14: Expect the SQL Server collation's IndexOf result in the char test | Not translated: `.ToArray()` in projections (clear error), `TrimStart/TrimEnd(char)` on SQL Server, `Trim(params char[])` with several chars, `Compare` overloads with culture or `ignoreCase`. |
+| Q-14 | fixed; rest by owner decision | 52b8822 Q-14: Translate missing string members, group All and correlated First; df72123; 85ee15b Q-14: Expect the SQL Server collation's IndexOf result in the char test; f3495a9 Q-14: Translate Trim with several characters; 13f3c7d Q-14: Translate ToArray in collection projections | `.ToArray()` in projections and `Trim` with several chars (both providers; `TrimStart`/`TrimEnd` with several chars on PostgreSQL) are translated. Not translated: `TrimStart/TrimEnd(char)` on SQL Server (needs SQL Server 2022; owner: leave untranslated), `Compare` overloads with culture or `ignoreCase` (EF Core doesn't translate them either). |
 
 ### S: security and silent data errors
 
@@ -41,7 +41,7 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | ID | Status | Commits | Note |
 |---|---|---|---|
 | W-1 | fixed | 19503f6 W-1: Keep InsertRangeAsync atomic in a TransactionScope when the connection is not enlisted | |
-| W-2 | fixed | 36153bb W-2: Keep transactions usable after a failed write; detect PostgreSQL's silent rollback on commit; 3e2a2ec W-2: Probe a PostgreSQL transaction before commit only when it may be aborted; 155165a W-2: Never change the shared AtomicWrite.None; f481b41 W-2: Protect writes in a TransactionScope with a savepoint on PostgreSQL; a9292e1 W-2: Complete InsertAsync's savepoint before the executed hooks run; 6427b60 W-2: Roll back a TransactionScope whose PostgreSQL transaction a failed command aborted | Set-based writes and queries get no savepoints. In a PostgreSQL scope, writes get savepoints and an aborted transaction rolls the scope back. Left: on SQL Server a failed multi-batch `InsertRangeAsync` in a scope keeps its earlier batches. |
+| W-2 | fixed | 36153bb W-2: Keep transactions usable after a failed write; detect PostgreSQL's silent rollback on commit; 3e2a2ec W-2: Probe a PostgreSQL transaction before commit only when it may be aborted; 155165a W-2: Never change the shared AtomicWrite.None; f481b41 W-2: Protect writes in a TransactionScope with a savepoint on PostgreSQL; a9292e1 W-2: Complete InsertAsync's savepoint before the executed hooks run; 6427b60 W-2: Roll back a TransactionScope whose PostgreSQL transaction a failed command aborted; 18e552e W-2: Keep a failed InsertRangeAsync out of a SQL Server TransactionScope; 80953bb W-2: Make no SQL Server range savepoint when distributed transactions are on | Set-based writes and queries get no savepoints. In a PostgreSQL scope, writes get savepoints and an aborted transaction rolls the scope back. In a SQL Server scope, `InsertRangeAsync` runs in a savepoint, so a failed range leaves none of its rows; after an error that ends the SQL Server transaction (conversion errors, `XACT_ABORT ON`; checked with `XACT_STATE()` only after a failure), the scope is rolled back, so later writes fail and completing it throws. With distributed transactions (SQL Server refuses savepoints, error 627/3933) a failed range rolls the scope back. |
 | W-3 | fixed | c7d55df W-3: Take SQL Server write row counts from the statement, not ADO.NET; 44b76d5 W-6, W-3: Make two SQL Server integration fixtures run | |
 | W-4 | fixed | edcfb55 W-4: Never use a busy transaction connection when disposing; end it when the operation ends | Dispose throws instead of waiting. |
 | W-5 | fixed | e289e7a W-5: Parenthesise derived tables joined into ExecuteUpdate/ExecuteDelete | |
@@ -52,7 +52,7 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | W-10 | fixed | ff65706 W-10: Reject ExecuteUpdate/ExecuteDelete on keyless entity types | Blocked. |
 | W-11 | documented | 50c846d W-11: Explain NOT NULL failures on keys treated as store-generated | Behavior kept (values of store-generated properties are never sent); the NOT NULL error now explains it; PRD §11. |
 | W-12 | fixed | 784fa48 W-12: Keep key values out of concurrency messages without sensitive logging | |
-| W-13 | partially fixed | f972d6a W-13: Check inserted row counts, name failing range rows, validate write filters; 5378aea W-13: UseTransaction sets CurrentTransaction; clear error for an unregistered caller transaction | Not changed: version 7 GUID keys on SQL Server (conflicts with PRD MAP-10; `NEWSEQUENTIALID()` advice in providers.md); SQL Server single-row writes and queries on a connection with an unregistered caller transaction still get SqlClient's own error. Documented only: version counters after a rollback, split queries without a transaction. The `DateTime` literal item is moot after S-5 and S-3 (values are parameters typed by the configured store type). |
+| W-13 | partially fixed | f972d6a W-13: Check inserted row counts, name failing range rows, validate write filters; 5378aea W-13: UseTransaction sets CurrentTransaction; clear error for an unregistered caller transaction; f9f8140 W-13: Explain an unregistered caller transaction for every SQL Server operation; 0341ae4 W-13: Generate SQL Server-ordered GUID keys on SQL Server | Every SQL Server operation on a connection with an unregistered caller transaction gets EF Micro's error. Client-generated `Guid` keys are SQL Server-ordered on SQL Server (owner decision; `UseVersion7GuidKeys()` opts out; PostgreSQL keeps version 7; PRD MAP-10 changed). Documented only: version counters after a rollback, split queries without a transaction. The `DateTime` literal item is moot after S-5 and S-3 (values are parameters typed by the configured store type). |
 
 ### M: model and mapping
 
@@ -69,7 +69,7 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | M-9 | fixed | 56dd847 M-9: Pair self-referencing and one-sided [InverseProperty] relationships | |
 | M-10 | fixed | 5bbed7d M-10: Query members of optional struct complex types | |
 | M-11 | fixed | 60d341e M-11: Reject non-nullable constructor parameters for nullable properties | |
-| M-12 | partially fixed | ea37d6d M-12: Fix smaller model issues: NULL strings, enum names, facets, abstract types | Left: conversion errors in scalar projections don't name a column; `~x` on a value stored through a converter in a non-integer column is not rejected; precision on non-decimal types is not validated; maximum text lengths are not checked against provider limits. |
+| M-12 | fixed | ea37d6d M-12: Fix smaller model issues: NULL strings, enum names, facets, abstract types; 6fe3c59 M-12: Name the column in scalar read errors, reject ~ and invalid facets | Scalar reads through a converter name the column (reads through typed getters, without a converter, still get the provider's error); `~x` on a converted non-integer column is rejected; precision and scale are validated per stored type; lengths are checked against provider limits (SQL Server maps longer lengths to `(max)`, as EF Core does). |
 
 ### G: generator, analyzers and packaging
 
@@ -82,7 +82,7 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | G-5 | fixed | d6c674e G-5: Silence the REL-5 warning with AsSingleQuery and log it once per plan | |
 | G-6 | fixed | 2426bed G-6: Stop analyzer false positives on Fluent configuration it can't see | |
 | G-7 | fixed | 888b186 G-7: Report entity types from other assemblies that use reflection | New EFM1010. Not changed: under the JIT a domain assembly's module initializer may run after the model is built (partial registration plus reflection is used; it works). |
-| G-8 | partially fixed | af662c4 G-8: Version the generator as its package and fix the packed README link | Not changed: `InternalsVisibleTo` for the test assemblies; `PackageValidationBaselineVersion` to be set after 10.0.0 (RELEASING.md). |
+| G-8 | partially fixed | af662c4 G-8: Version the generator as its package and fix the packed README link | Not changed: `InternalsVisibleTo` for the test assemblies (owner: stay unsigned for now; strong-naming after 10.0.0 would be a binary breaking change); `PackageValidationBaselineVersion` to be set after 10.0.0 (RELEASING.md). |
 
 ### A: API and diagnostics
 
@@ -99,7 +99,7 @@ Status as of 2026-12-17, after the fix run and an independent review of its fixe
 | ID | Status | Commits | Note |
 |---|---|---|---|
 | R-1 | needs repository admin | 6de2234 D-20, R-1: Make the nuget environment restriction a required setup step | The `nuget` environment still has no protection rules and no deployment branch policy (checked 2026-12-17). RELEASING.md lists the setup as required. |
-| R-2 | partially fixed | 9472095 R-2: Pin CI actions by commit SHA and keep publish out of forks | Recommendations not done: Dependabot for action pins, per-commit concurrency for `main`, an SDK 10 build check, a `V*` tag ruleset, a SQL Server NativeAOT run. |
+| R-2 | partially fixed | 9472095 R-2: Pin CI actions by commit SHA and keep publish out of forks; c2883bf R-2: Run the NativeAOT sample against SQL Server in CI; 5bd0d55 R-2: Build the libraries with the .NET 10 SDK in CI; 5d62957 R-2: Document the SQL Server NativeAOT run and the SDK 10 build | SQL Server runs under NativeAOT in CI (the sample's SQL Server build exempts SqlClient's per-assembly IL2104/IL3053 summaries); the libraries and the sample build with the .NET 10 SDK in CI (SourceLink off there: SDK 10 rejects SHA-256 commit IDs). Not done: Dependabot (no SHA-256 repository support), per-commit concurrency for `main` (owner: leave), a `V*` tag ruleset (repository admin). |
 
 ### D: documentation
 
@@ -153,7 +153,7 @@ Found while fixing #8, not by a reviewer: a failed query, `ExecuteUpdate` or `Ex
 
 ## Decisions taken without the owners
 
-No decision was taken by the owners. Every decision below was taken during the fix run, while the owners were away, by the orchestrating agent or the fix agents (the rows marked "Docs" by the docs agent). Owners to review each one; the alternative is what they can choose instead.
+The owner decided five items in the follow-up round (see [Follow-up round](#follow-up-round)); the rows they changed are marked "Owner:". Every other decision below was taken during the fix run, while the owners were away, by the orchestrating agent or the fix agents (the rows marked "Docs" by the docs agent). Owners to review each one; the alternative is what they can choose instead.
 
 | Item | Chosen | Alternative |
 |---|---|---|
@@ -165,7 +165,7 @@ No decision was taken by the owners. Every decision below was taken during the f
 | Q-10 filtered Include with a navigation | Join the collection as a derived/lateral table. | Reorder joins, or reject. |
 | Q-11 SQL Server limits | Reject interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates. | Emulate with `DATEADD`/`DATEDIFF` chains or derived tables (EF Core pushes GROUP BY subqueries down). |
 | Q-12 per item | Fix enum/bool text, char codes, casts, distinct counts, `Convert` rounding, SQL Server `IndexOf`; document `Trim`, `LEN`, composite-key nulls, `Math.Round`. | Fix the documented ones too (costly; EF Core behaves the same). |
-| Q-14 `.ToArray()` in projections | Keep the clear error. | Defer the parent's construction until the element count is known. |
+| Q-14 `.ToArray()` in projections | Owner: translate it (13f3c7d; elements read into a list, the array built once the result's collections are complete, as Q-2). | Keep the clear error. |
 | Q-14 unknown `IgnoreQueryFilters` names | Throw. | Ignore silently, as EF Core does. |
 | S-1 filter binding | Rebind by value (the building instance) through closures, configuration classes and `object`-typed chains; unreachable chains are model errors. Captured EF Micro queries are inlined as subqueries; `IEnumerable<T>`-typed ones are model errors; the object-graph search gives up after 100,000 objects. | Rebind by static type, as EF Core does; reject captured queries in filters; a fixed search depth. |
 | S-2 configuration classes | Option (a): apply automatically per context and entity type, only classes without a constructor taking parameters; skip entity types configured by hand (up to 3 helper calls deep; base contexts only when overrides call base); skip only repeats of generator-applied classes at run time; EFM1011 for type-parameter sets. | Option (b): opt-in through `ApplyConfigurationsFromAssembly()` handled by the generator; or auto-apply every class with a run-time de-duplication (the first version, which dropped legitimate user applications). |
@@ -177,13 +177,13 @@ No decision was taken by the owners. Every decision below was taken during the f
 | W-7 version counters | `ExecuteUpdateAsync` increments them unless set explicitly. | Document only. |
 | W-10 keyless set-based writes | Block. | Allow and change the PRD. |
 | W-11 explicit generated values | Keep: never send them; add a hint to NOT NULL errors. | Send non-default values as EF Core does (SQL Server `IDENTITY_INSERT`). |
-| W-13 GUID keys on SQL Server | Keep version 7 GUIDs (PRD MAP-10); document `NEWSEQUENTIALID()` for clustered keys. | Generate SQL Server-ordered GUIDs in the SQL Server provider (needs a MAP-10 change). |
+| W-13 GUID keys on SQL Server | Owner: SQL Server-ordered GUIDs on SQL Server, as EF Core (0341ae4); `UseVersion7GuidKeys()` opts out; PRD MAP-10 changed. | Generate SQL Server-ordered GUIDs in the SQL Server provider (needs a MAP-10 change). |
 | A-1 options of another context | Throw in the constructor (EF Core's behavior); DI registration unchanged. | Register non-generic options per context. |
 | A-4 driver versions | Depend on Npgsql 10.0.4 and SqlClient 6.1.8 as minimum versions; remove the `Microsoft.Bcl.Cryptography` pin; driver majors follow the .NET major. | Keep Npgsql 11 / SqlClient 8 and document the conflict with EF Core 10. |
 | G-2 NativeAOT collection elements | Common value types compiled into the runtime, the generator registers the others; runtime-built expressions need `RegisterCollectionElement<T>()` (orchestrator's revision). Element types generated code can't name (nested in a generic type, obsolete-as-error) are not registered. | Generator registration only (regresses runtime-built expressions), or a fixed list only (the original bug). |
 | G-7 EFM1010 message | Ask for a context in the domain project; a bare package reference generates nothing. | Make a package reference enough (new feature). |
 | G-7 module initializer order | Not changed. | Call `RuntimeHelpers.RunModuleConstructor` per module before falling back to reflection. |
-| G-8 `InternalsVisibleTo` | Keep (option a); sign and add public keys if the packages are ever signed. | Sign now, or drop IVT in packed builds. |
+| G-8 `InternalsVisibleTo` | Owner: keep, stay unsigned for now. | Sign now, or drop IVT in packed builds. |
 | G-8 analyzer release header | `## Release 10.0.0` covers the alpha prereleases; at 10.0.0, add the unshipped rules (EFM1009–EFM1011) to that section (RELEASING.md). | A separate header per prerelease (the format rejects prerelease suffixes). |
 | A-2 cache bounds | 10,000 entries per cache (not configurable), clock (second-chance LRU) eviction with lock-free hits, warning 20520 once per cache and logger factory, `TagWith` text out of the key. | A configurable size or `MemoryCache`; exact LRU; no warning; keep tags in the key. |
 | A-5 query timing | Log and `db.client.operation.duration` use the execution time; the log line adds rows and total time, written when the reader closes. The interceptor's executed hook keeps the total time (A-3 contract). | Report total time only, or log two lines. |
@@ -202,14 +202,28 @@ No decision was taken by the owners. Every decision below was taken during the f
 - **R-1 (repository admin):** restrict the `nuget` environment to `main` and `v*` tags and add required reviewers. Until then a branch that edits the workflow can publish. Also add `V*` to the tag ruleset (R-2).
 - **Query caches:** constants are still part of the query shape (S-5), so queries that build changing `Expression.Constant` values fill the caches; warning 20520 now says so.
 - **Benchmarks:** re-run every benchmark, the cold-start harness and `aot-size.sh` before 10.0.0 (D-21). The cold-start target (5×) was not met at the last measurement.
-- **SQL Server, confirmed only in CI:** the SQL Server integration tests don't run in the development sandbox (arm64). Their results in CI are the only confirmation for `SqlServerRowCountIntegrationTests` (W-3), `SqlServerGeneratedKeyIntegrationTests` (W-11), `SqlServerInsertResultIntegrationTests` (W-13), `SqlServerInterceptorCoverageTests` (A-3), `SqlServerStoreTypeTests` (S-3), the OPENJSON path of the long-list tests (Q-13), the SQL Server random expression trees (Q-4), the qexpr SQL Server result-type follow-up (df72123, 85ee15b), `SqlServerInfraDiagnosticsTests` (A-5: error number `208`, SqlClient command events under EF Micro's span), the SQL Server cases of `CapturedQueryFilterTests` (S-1) and `InfraConstantKeyTests` (S-5/A-2), and SqlClient 6.1.8 at run time (A-4).
-- **NativeAOT:** the local AOT publish was not re-run after the G-2 revision (96e2477); CI's AOT sample run covers it. SQL Server is never run under NativeAOT.
+- **SQL Server:** the SQL Server image can't run in the development sandbox (arm64, not even under QEMU). Since 068a355 the integration tests also run against an existing server named by `EFMICRO_SQLSERVER_CONNECTION`; in the follow-up round the whole suite passed against SQL Server 2019 (the minimum supported version) on the owner's machine, in addition to 2022 in CI. Before that, CI was the only confirmation for `SqlServerRowCountIntegrationTests` (W-3), `SqlServerGeneratedKeyIntegrationTests` (W-11), `SqlServerInsertResultIntegrationTests` (W-13), `SqlServerInterceptorCoverageTests` (A-3), `SqlServerStoreTypeTests` (S-3), the OPENJSON path of the long-list tests (Q-13), the SQL Server random expression trees (Q-4), the qexpr SQL Server result-type follow-up (df72123, 85ee15b), `SqlServerInfraDiagnosticsTests` (A-5: error number `208`, SqlClient command events under EF Micro's span), the SQL Server cases of `CapturedQueryFilterTests` (S-1) and `InfraConstantKeyTests` (S-5/A-2), and SqlClient 6.1.8 at run time (A-4).
+- **NativeAOT:** the AOT sample runs against PostgreSQL and SQL Server in CI (R-2), and passed locally against PostgreSQL 15 and SQL Server 2019. The SQL Server build exempts SqlClient's upstream IL2104/IL3053 summaries.
 - **From the independent review (known limits, not fixed):**
-  - SQL Server, `TransactionScope`: a failed multi-batch `InsertRangeAsync` keeps its earlier batches in the scope's transaction. The SQL Server side of the scope changes (no savepoints, statement atomicity) is reasoned, not tested locally.
+  - SQL Server, `TransactionScope`: fixed in the follow-up round (18e552e, 80953bb) and tested against SQL Server 2019. Promotion to a distributed transaction (MSDTC) can't be tested on Linux; that fallback is covered by unit tests only.
   - S-2: a hidden direct `x.Configure(builder)` call of an automatically applied class runs it twice; an `ApplyConfiguration` in one branch of a shared helper counts as a hand application for every context that calls the helper; hand applications the generator can't follow still let the other automatic classes apply.
   - S-1: the search for a context behind a getter gives up after 100,000 objects (then the value is treated as not holding the context, i.e. frozen); arrays and collections are not searched. Values a captured filter query holds as plain locals are fixed at model build, as in EF Core.
   - G-2: collection element types nested in a generic type or marked `[Obsolete(error: true)]` are not registered and fail under NativeAOT at run time.
-  - Q-8: an included collection's filtered required reference is joined twice (once to filter inside the collection, once to read its values).
-- **Not fixed, noted:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is evaluated on the client as a separate query on every execution (documented in providers.md and PRD §11); `~x` on a converted non-integer column (M-12); conversion errors in scalar projections (M-12); version 7 GUIDs on SQL Server (W-13).
+  - Q-8: fixed in the follow-up round (ed322ac): the filtered principal is joined once.
+- **Not fixed, noted:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is evaluated on the client as a separate query on every execution (documented in providers.md and PRD §11). `TrimStart/TrimEnd(char)` on SQL Server (owner decision).
 - **After 10.0.0:** set `PackageValidationBaselineVersion` (G-8); move EFM1009–EFM1011 to `AnalyzerReleases.Shipped.md` at the release.
-- **R-2 recommendations:** Dependabot for action SHAs, per-commit concurrency for `main` if every commit must publish, an SDK 10 build check, a SQL Server NativeAOT run.
+- **R-2:** Dependabot can't update action SHAs in a SHA-256 repository; per-commit concurrency for `main` was left by the owner (a queued `main` run can still replace an older queued one, skipping its prerelease).
+
+## Follow-up round
+
+On 2026-12-17 the owner asked for the partly fixed items to be finished and decided five open questions:
+
+| Item | Owner's decision |
+|---|---|
+| Q-14 `.ToArray()` in projections | Implement it (13f3c7d). |
+| Q-14 `TrimStart`/`TrimEnd(char)` on SQL Server | Leave untranslated (the functions need SQL Server 2022; 2019 is supported). |
+| W-13 GUID keys on SQL Server | SQL Server-ordered GUIDs (0341ae4). |
+| G-8 signing | Stay unsigned for now. |
+| R-2 per-commit concurrency on `main` | Leave it. |
+
+Commits of the round, besides those in the rows above: 068a355 Tests: Run SQL Server tests against an existing server; aba7d89 Tests: Clear only the dropped database's SQL Server pool (`SqlConnection.ClearAllPools()` in a fixture made a running `TransactionScope`'s connection leave its pool, so the scope's next operation needed a distributed transaction: the cause of an intermittent SQL Server scope test failure).
