@@ -534,7 +534,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         if (rows == 0)
         {
-            throw ConcurrencyFailure(entityType, plan, entity);
+            throw ConcurrencyFailure(entityType, plan, entity, context.Options.IsSensitiveDataLoggingEnabled);
         }
 
         WriteBack(plan.Returning, entity, generated, 0);
@@ -547,9 +547,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
     /// <summary>
     /// CON-3, FLT-5: the same message for a missing row, a changed token and a row outside a write filter, so the
-    /// exception reveals nothing about rows the filter hides.
+    /// exception reveals nothing about rows the filter hides. Key values can be personal data (e.g. an e-mail key), so
+    /// the message contains them only with sensitive data logging (W-12); they are always in
+    /// <see cref="MicroUpdateException.KeyValues"/>.
     /// </summary>
-    private static MicroConcurrencyException ConcurrencyFailure(IEntityType entityType, KeyedWritePlan plan, object entity)
+    private static MicroConcurrencyException ConcurrencyFailure(IEntityType entityType, KeyedWritePlan plan, object entity, bool includeKeyValues)
     {
         var keyValues = KeyValues(entityType, entity);
         var verb = plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync";
@@ -562,7 +564,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         // Deliberately no mention of write filters: from the caller's side a row outside the filter simply does not
         // exist, and naming the filter would hint at rows (e.g. other tenants) the caller cannot see.
 
-        var message = $"EF Micro: {verb} on '{entityType.DisplayName}' with key ({FormatKey(entityType, keyValues)}) affected 0 rows: "
+        var key = includeKeyValues ? $" with key ({FormatKey(entityType, keyValues)})" : string.Empty;
+        var message = $"EF Micro: {verb} on '{entityType.DisplayName}'{key} affected 0 rows: "
                       + string.Join(", or ", reasons) + ". Reload the entity and retry.";
         return new MicroConcurrencyException(message, entityType.ClrType, keyValues);
     }

@@ -87,3 +87,16 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   increments version counters, so later `UpdateAsync` calls with stale entities fail". **Difference from EF Core**
   (PRD §11): EF Core's `ExecuteUpdate` does not touch concurrency tokens; EF Micro increments version counters (EF Core
   has no client-managed counters of this kind).
+
+## W-12 Key values in MicroConcurrencyException messages
+
+- **Behavior:** the `MicroConcurrencyException` message of `UpdateAsync`/`DeleteAsync` names the key values
+  ("with key (Email = '…')") only when `EnableSensitiveDataLogging()` is on; otherwise it names the entity type and the
+  possible reasons only. `KeyValues` (and `EntityType`) on the exception are always set. Matches how provider messages
+  are treated (DIA-1 security rule).
+- **Tests changed:** `EntityWriteTests.DeleteAsync_twice_throws_the_second_time` and
+  `UpdateAsync_of_a_missing_row_throws_with_entity_type_and_key` asserted the old message (`ProductId = 3, Tag = '…'`,
+  `Id = -42`); they now assert the values are not in the message (they are still checked on `KeyValues`).
+- **Docs:** PRD CON-3 ("thrown with the entity type and key"): add "the key values are on `KeyValues`; the message
+  includes them only with sensitive data logging". The security section (PRD §9 "Security") / DIA-1 can list exception
+  messages next to logs as places where values appear only with sensitive data logging.

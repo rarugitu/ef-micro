@@ -49,13 +49,17 @@ public class MicroUpdateException : MicroException
     /// <summary>The CLR type of the entity whose write failed, when known.</summary>
     public Type? EntityType { get; }
 
-    /// <summary>The primary key values of the entity whose write failed, when known.</summary>
+    /// <summary>
+    /// The primary key values of the entity whose write failed, when known. They are always set here, but appear in the
+    /// message only with sensitive data logging, because keys can be personal data.
+    /// </summary>
     public IReadOnlyList<object?> KeyValues { get; } = [];
 }
 
 /// <summary>
 /// Thrown when <c>UpdateAsync</c>/<c>DeleteAsync</c> affects no rows: the row is missing, its concurrency token changed,
-/// or a write-applied query filter excluded it (WRT-3, WRT-4, CON-3, FLT-5).
+/// or a write-applied query filter excluded it (WRT-3, WRT-4, CON-3, FLT-5). The entity's key values are in
+/// <see cref="MicroUpdateException.KeyValues"/>; the message names them only with sensitive data logging.
 /// </summary>
 public class MicroConcurrencyException : MicroUpdateException
 {
