@@ -29,3 +29,13 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   now typed `bool?`, so PostgreSQL projects the comparison itself and SQL Server renders
   `CASE WHEN p THEN 1 WHEN NOT (p) THEN 0 END` (no ELSE) for any `bool?` predicate used as a value.
 - **Docs:** providers.md (when written, D-19): `^` on integers is XOR on both providers.
+
+## Q-6 GetValueOrDefault()
+
+- **Behavior:** `x.GetValueOrDefault()` is `COALESCE(x, <default(T)>)` for every mapped value type: the default is
+  written through the column's mapping and value converter (enums, strongly typed ids, `DateOnly`, `Guid`, `TimeSpan`,
+  …). A default `DateTime` is written as UTC (equal in C#; PostgreSQL's timestamptz accepts nothing else). When the
+  default cannot be written (no store type, a converter that rejects it, `default(char)` '\0' in a text column) the
+  query fails with the standard translation error and the hint to use `GetValueOrDefault(value)` or `??`. Never
+  `COALESCE(x, NULL)`.
+- **Docs:** providers.md (D-19): `GetValueOrDefault()` and `GetValueOrDefault(value)` on nullable value types.

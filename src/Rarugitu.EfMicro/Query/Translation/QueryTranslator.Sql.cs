@@ -1103,10 +1103,10 @@ internal sealed partial class QueryTranslator
 
         if (method.Name == nameof(Nullable<int>.GetValueOrDefault) && call.Object is not null && Nullable.GetUnderlyingType(call.Object.Type) is not null)
         {
-            var value = TranslateSql(call.Object);
+            var value = Sql.ApplyDefaultTypeMapping(TranslateSql(call.Object));
             var fallback = call.Arguments.Count == 1
                 ? TranslateSql(call.Arguments[0])
-                : new SqlConstantExpression(DefaultValue(call.Type), call.Type, null);
+                : DefaultLiteral(value, call);
             return Sql.Function("COALESCE", [value, Sql.ApplyTypeMapping(fallback, value.TypeMapping)!], call.Type, value.TypeMapping, isNullable: false);
         }
 
@@ -1134,10 +1134,48 @@ internal sealed partial class QueryTranslator
             "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
     }
 
-    private static object? DefaultValue(Type type)
-        => type == typeof(int) ? 0 : type == typeof(long) ? 0L : type == typeof(decimal) ? 0m : type == typeof(double) ? 0d
-            : type == typeof(bool) ? false : type == typeof(short) ? (short)0 : type == typeof(float) ? 0f : type == typeof(byte) ? (byte)0
-            : type == typeof(Guid) ? Guid.Empty : type == typeof(DateTime) ? default(DateTime) : null;
+    /// <summary>
+    /// The literal of <c>default(T)</c> for <c>x.GetValueOrDefault()</c> (Q-6), written through the mapping of
+    /// <paramref name="value"/> (and its value converter), or a translation error when it cannot be written.
+    /// </summary>
+    private SqlConstantExpression DefaultLiteral(SqlExpression value, MethodCallExpression call)
+    {
+        var mapping = value.TypeMapping
+                      ?? throw TranslationErrors.Untranslatable(call, $"there is no store type for values of type '{call.Type.Name}'.");
+
+        // A default DateTime is sent as UTC (equal in C#, and the only kind PostgreSQL's timestamptz accepts).
+        var defaultValue = DefaultOf(call.Type);
+        if (defaultValue is DateTime dateTime)
+        {
+            defaultValue = DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
+        }
+
+        try
+        {
+            if (mapping.ToProviderValue(defaultValue) is string text && text.Contains('\0', StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("the default value contains a NUL character.");
+            }
+
+            _ = mapping.GenerateSqlLiteral(defaultValue);
+        }
+        catch (Exception e) when (e is InvalidOperationException or InvalidCastException or FormatException or OverflowException or ArgumentException or NotSupportedException)
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                $"the default value of '{call.Type.Name}' cannot be written in SQL for the store type '{mapping.StoreType}' ({e.Message.TrimEnd('.')}).",
+                "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
+        }
+
+        return new SqlConstantExpression(defaultValue, call.Type, mapping);
+    }
+
+    /// <summary><c>default(T)</c> of a value type: its zeroed instance (no constructor runs).</summary>
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2067",
+        Justification = "Only value types (the T of a Nullable<T> in the query) are passed: no constructor is called, and the type is used by the compiled program.")]
+    private static object DefaultOf(Type valueType) => RuntimeHelpers.GetUninitializedObject(valueType);
 
     private static Expression UnwrapSpan(Expression expression)
     {
