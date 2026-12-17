@@ -33,7 +33,8 @@ internal sealed class QueryShapeCache : IObservedQueryCache
     [ThreadStatic]
     private static (LambdaExpression[] A, LambdaExpression[] B)? t_scopes;
 
-    private readonly ConcurrentDictionary<int, Entry[]> _entries = new();
+    // Created with the first shape: a pipeline uses the cache once a query runs again (cold start, PRD §9).
+    private ConcurrentDictionary<int, Entry[]>? _entries;
     private readonly ClockRing<Entry> _ring = new();
     private readonly Lock _sync = new();
     private readonly QueryCacheInfo _info;
@@ -126,7 +127,7 @@ internal sealed class QueryShapeCache : IObservedQueryCache
 
     public Entry? Find(Expression query, in Analysis analysis)
     {
-        if (!_entries.TryGetValue(analysis.Hash, out var bucket))
+        if (Volatile.Read(ref _entries) is not { } entries || !entries.TryGetValue(analysis.Hash, out var bucket))
         {
             return null;
         }
@@ -232,7 +233,13 @@ internal sealed class QueryShapeCache : IObservedQueryCache
         Entry? evicted;
         lock (_sync)
         {
-            if (_entries.TryGetValue(entry.Hash, out var bucket) && bucket.Length >= 8)
+            var entries = _entries;
+            if (entries is null)
+            {
+                Volatile.Write(ref _entries, entries = new());
+            }
+
+            if (entries.TryGetValue(entry.Hash, out var bucket) && bucket.Length >= 8)
             {
                 return;
             }
@@ -240,10 +247,10 @@ internal sealed class QueryShapeCache : IObservedQueryCache
             evicted = _ring.Add(entry, Capacity);
             if (evicted is not null)
             {
-                Remove(evicted);
+                Remove(entries, evicted);
             }
 
-            _entries[entry.Hash] = _entries.TryGetValue(entry.Hash, out bucket) ? [.. bucket, entry] : [entry];
+            entries[entry.Hash] = entries.TryGetValue(entry.Hash, out bucket) ? [.. bucket, entry] : [entry];
             Volatile.Write(ref _count, _ring.Count);
         }
 
@@ -254,9 +261,9 @@ internal sealed class QueryShapeCache : IObservedQueryCache
     }
 
     /// <summary>Removes an evicted entry from its bucket (under the lock; lookups see the old or the new bucket).</summary>
-    private void Remove(Entry entry)
+    private static void Remove(ConcurrentDictionary<int, Entry[]> entries, Entry entry)
     {
-        if (!_entries.TryGetValue(entry.Hash, out var bucket))
+        if (!entries.TryGetValue(entry.Hash, out var bucket))
         {
             return;
         }
@@ -269,11 +276,11 @@ internal sealed class QueryShapeCache : IObservedQueryCache
 
         if (bucket.Length == 1)
         {
-            _entries.TryRemove(entry.Hash, out _);
+            entries.TryRemove(entry.Hash, out _);
         }
         else
         {
-            _entries[entry.Hash] = [.. bucket.AsSpan(0, index), .. bucket.AsSpan(index + 1)];
+            entries[entry.Hash] = [.. bucket.AsSpan(0, index), .. bucket.AsSpan(index + 1)];
         }
     }
 

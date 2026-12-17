@@ -25,4 +25,10 @@ internal static class QueryTestHelpers
 
     /// <summary>The number of query shapes cached for the context's model (QRY-10).</summary>
     public static int ShapeCount(this MicroContext context) => ((QueryPipeline)context.Services.QueryPipeline).CachedShapeCount;
+
+    /// <summary>
+    /// Makes the context's queries use the shape cache from the next query on. A pipeline otherwise starts using it when a
+    /// query plan is first reused; tests of the shape cache call this, so their first executions go through it.
+    /// </summary>
+    public static void UseShapeCache(this MicroContext context) => ((QueryPipeline)context.Services.QueryPipeline).UseShapeCache();
 }

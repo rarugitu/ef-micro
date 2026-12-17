@@ -75,6 +75,7 @@ public sealed class InfraConstantKeyTests
     public void A_DateTime_constant_of_another_kind_does_not_reuse_the_plan()
     {
         using var db = new InfraConstantKeyContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+        db.UseShapeCache();
         string Sql(DateTime value) => db.Books.Where(PublishedAt(value)).Select(b => b.Id).ToQueryString();
         var utc = Instant.AddDays(1);
         var unspecified = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
@@ -107,6 +108,8 @@ public sealed class InfraConstantKeyTests
         // PostgreSQL's declarations show the decimal as sent (SQL Server's format it), SQL Server's keep the offset.
         using var pg = new InfraConstantKeyContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
         using var sqlServer = new InfraConstantKeySqlServerContext(new MicroContextOptionsBuilder().UseSqlServer("Server=unused").Options);
+        pg.UseShapeCache();
+        sqlServer.UseShapeCache();
         string PriceSql(decimal value) => pg.Books.Where(Price(value)).Select(b => b.Id).ToQueryString();
         string StartsSql(DateTimeOffset value) => sqlServer.Events.Where(Starts(value)).Select(e => e.Id).ToQueryString();
 
@@ -124,6 +127,7 @@ public sealed class InfraConstantKeyTests
     public void Constants_with_the_same_data_still_share_one_plan()
     {
         using var db = new InfraConstantKeyContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+        db.UseShapeCache();
         var day = Instant.AddDays(10);
         _ = db.Books.Where(PublishedAt(day)).Select(b => b.Id).ToQueryString();
         _ = db.Books.Where(Price(2.50m)).Select(b => b.Id).ToQueryString();

@@ -20,6 +20,12 @@ internal sealed class QueryPipeline : IQueryPipeline
     // short-circuits parameter extraction on hits.
     private PlanCache<QueryPlan> _cache = null!;
     private QueryShapeCache _shapes = null!;
+
+    // Whether queries use the shape cache. A shape can only hit for an expression whose parameterized tree is in the plan
+    // cache, so the pipeline starts using it when the plan cache first returns a plan it compiled before (a query runs
+    // again). Until then queries don't analyze their shapes, and the first queries of a process don't JIT-compile the
+    // analysis (cold start, PRD §9). Set once; a thread that still reads false takes the regular path.
+    private bool _useShapes;
     private readonly Func<Expression, QueryPlan> _compile;
     private PlanCache<WritePlan> _writeCache = null!;
     // Created on first use: only writes to entity types with filters need it (and a dictionary keyed by a tuple is
@@ -30,11 +36,19 @@ internal sealed class QueryPipeline : IQueryPipeline
     {
         this.services = services;
         _compile = Compile;
-        CreateCaches(PlanCache<QueryPlan>.MaxEntries);
+        CreateCaches(PlanCache<QueryPlan>.MaxEntries, useShapes: false);
     }
 
-    /// <summary>Replaces the caches with empty ones holding at most <paramref name="capacity"/> entries each (tests only).</summary>
-    internal void CreateCaches(int capacity)
+    /// <summary>
+    /// Replaces the caches with empty ones holding at most <paramref name="capacity"/> entries each, the shape cache in use
+    /// from the next query on (tests only).
+    /// </summary>
+    internal void CreateCaches(int capacity) => CreateCaches(capacity, useShapes: true);
+
+    /// <summary>Uses the shape cache from the next query on, before any query runs again (tests only).</summary>
+    internal void UseShapeCache() => _useShapes = true;
+
+    private void CreateCaches(int capacity, bool useShapes)
     {
         var context = services.ContextName;
         var dbSystem = Diagnostics.MicroTelemetry.DbSystemName(services.Provider.Name);
@@ -44,6 +58,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         Diagnostics.MicroTelemetry.RegisterCache(_cache);
         Diagnostics.MicroTelemetry.RegisterCache(_shapes);
         Diagnostics.MicroTelemetry.RegisterCache(_writeCache);
+        _useShapes = useShapes;
     }
 
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
@@ -206,7 +221,7 @@ internal sealed class QueryPipeline : IQueryPipeline
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
         var shapes = _shapes;
-        var analysis = QueryShapeCache.Analyze(query, context);
+        var analysis = _useShapes ? QueryShapeCache.Analyze(query, context) : null;
         try
         {
             if (analysis is { } shape)
@@ -224,10 +239,14 @@ internal sealed class QueryPipeline : IQueryPipeline
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             var sources = analysis is null ? null : new List<(Expression, Expression?)>();
             var parameterized = ParameterExtractor.Extract(query, context, values, sources);
-            var plan = _cache.GetOrAdd(parameterized, _compile, context.Options.Logger);
+            var plan = _cache.GetOrAdd(parameterized, _compile, context.Options.Logger, out var reused);
             if (analysis is { } added)
             {
                 shapes.TryAdd(query, added, sources!, values.Keys, values.Count, plan, context.Options.Logger);
+            }
+            else if (reused)
+            {
+                _useShapes = true;
             }
 
             var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
@@ -332,12 +351,22 @@ internal sealed class PlanCache<TPlan> : IObservedQueryCache
     /// the cache is full.
     /// </summary>
     public TPlan GetOrAdd(Expression query, Func<Expression, TPlan> compile, Diagnostics.MicroLogger? logger = null)
+        => GetOrAdd(query, compile, logger, out _);
+
+    /// <summary>
+    /// The plan of <paramref name="query"/>, compiled on a miss; <paramref name="reused"/> tells whether it was cached.
+    /// <paramref name="logger"/> receives the one-time warning when the cache is full.
+    /// </summary>
+    public TPlan GetOrAdd(Expression query, Func<Expression, TPlan> compile, Diagnostics.MicroLogger? logger, out bool reused)
     {
         if (_plans.TryGetValue(query, out var node))
         {
             node.Touch();
+            reused = true;
             return node.Plan;
         }
+
+        reused = false;
 
         Diagnostics.MicroTelemetry.RecordCacheMiss(this);
         var plan = compile(query);
