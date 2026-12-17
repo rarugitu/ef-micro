@@ -62,7 +62,15 @@ public sealed class SqlServerTestDatabase : IAsyncDisposable
             return;
         }
 
-        SqlConnection.ClearAllPools();
+        // Only this database's pool. ClearAllPools marked the connections of every pool as not poolable, also one that
+        // a TransactionScope in a test of another collection still used: closed, it left the scope's transacted pool,
+        // so the scope's next operation opened a new connection, which needs a distributed transaction (not supported
+        // on Linux; SQL Server error 3933 after a savepoint). SINGLE_USER WITH ROLLBACK IMMEDIATE ends other sessions.
+        using (var connection = new SqlConnection(ConnectionString))
+        {
+            SqlConnection.ClearPool(connection);
+        }
+
         await RunOnMasterAsync($"ALTER DATABASE [{_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_name}]");
     }
 
