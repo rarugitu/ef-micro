@@ -229,7 +229,7 @@ PostgreSQL:
 SQL Server:
 
 - On a `DbConnection` passed to `UseSqlServer`, a transaction begun outside EF Micro must be passed to `UseTransaction`: SqlClient rejects every command without it, and EF Micro then throws an `InvalidOperationException` that says so (PostgreSQL runs the commands in that transaction; only `InsertRangeAsync` needs `UseTransaction` there).
-- In a `TransactionScope`, writes get no savepoint (an enlisted connection has no `DbTransaction`). A failed statement doesn't abort the transaction, but a failed `InsertRangeAsync` of more than one batch keeps its earlier batches in the scope's transaction: don't complete a scope after a failed range.
+- In a `TransactionScope`, a failed statement usually doesn't abort the transaction, so single-row writes get no savepoint. `InsertRangeAsync` sends `SAVE TRANSACTION` first (one extra round trip), so a failed range leaves none of its rows in the scope. SQL Server allows no savepoint in a distributed (promoted) transaction; there a failed range rolls the scope back. Errors that roll back the whole transaction (a failed conversion, any error under `XACT_ABORT ON`) make EF Micro roll the scope back, so later operations in it fail instead of running without a transaction, and completing it throws `TransactionAbortedException`.
 - No interval type: date/time arithmetic with `TimeSpan` values is rejected outside the final projection.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
 - No subqueries in `GROUP BY` keys or in aggregates over group rows (Msg 130/144); EF Core pushes such keys into a subquery, EF Micro rejects them.

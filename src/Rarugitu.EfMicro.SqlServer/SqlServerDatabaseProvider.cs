@@ -75,6 +75,45 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
     public override bool RequiresTransactionOnCommands => true;
 
     /// <summary>
+    /// <c>InsertRangeAsync</c> on a connection enlisted in a <see cref="System.Transactions.TransactionScope"/> runs
+    /// <c>SAVE TRANSACTION</c> first: SQL Server keeps running the statements of a batch after one fails, and keeps the
+    /// earlier batches, so without a savepoint a failed range would leave some of its rows in the scope's transaction. A
+    /// single-row write needs none (a failed statement is undone on its own and does not abort the transaction).
+    /// </summary>
+    public override bool SupportsSavepointsInAmbientTransaction => true;
+
+    public override string CreateSavepointSql(string name) => "SAVE TRANSACTION " + DelimitIdentifier(name) + ";";
+
+    /// <summary>T-SQL has no statement to release a savepoint; savepoints end with the transaction.</summary>
+    public override string ReleaseSavepointSql(string name) => string.Empty;
+
+    public override string RollbackToSavepointSql(string name) => "ROLLBACK TRANSACTION " + DelimitIdentifier(name) + ";";
+
+    /// <summary>
+    /// <c>XACT_STATE()</c> is 1 in a committable transaction; 0 after SQL Server rolled the transaction back (a failed
+    /// conversion, a deadlock, any error under <c>XACT_ABORT ON</c>), when later commands on the connection would run
+    /// without a transaction; -1 when the transaction can only be rolled back.
+    /// </summary>
+    public override bool IsTransactionAborted(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var probe = connection.CreateCommand();
+        probe.CommandText = TransactionStateSql;
+        return Convert.ToInt32(probe.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) != 1;
+    }
+
+    /// <inheritdoc cref="IsTransactionAborted"/>
+    public override async ValueTask<bool> IsTransactionAbortedAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        await using var probe = connection.CreateCommand();
+        probe.CommandText = TransactionStateSql;
+        return Convert.ToInt32(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) != 1;
+    }
+
+    private const string TransactionStateSql = "SELECT XACT_STATE();";
+
+    /// <summary>
     /// The SQL Server error number (<see cref="SqlException.Number"/>, e.g. <c>2627</c>), as the OpenTelemetry database
     /// semantic conventions ask for SQL Server's <c>error.type</c> and <c>db.response.status_code</c> (A-5).
     /// </summary>

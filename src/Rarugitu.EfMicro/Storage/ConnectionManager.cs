@@ -539,11 +539,13 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
     /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
     /// so a failure undoes only this write and leaves the user's transaction usable. When the connection is enlisted in
-    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) a savepoint is used too where the provider can
-    /// send savepoint statements (PostgreSQL, where a failed statement would otherwise abort the scope's transaction);
-    /// elsewhere the scope's transaction is relied on (SQL Server: a failed statement does not abort it, but the rows of
-    /// earlier statements of the range stay in it). A connection that did not enlist (<c>Enlist=false</c>) gets an
-    /// implicit transaction like outside a scope. Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
+    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) a savepoint is used too, sent as statements
+    /// (<see cref="Providers.DatabaseProvider.SupportsSavepointsInAmbientTransaction"/>): on PostgreSQL a failed statement
+    /// would otherwise abort the scope's transaction, and on SQL Server the statements of the range before the failing
+    /// one would stay in it. Where no savepoint can be made (a provider without savepoint statements, or SQL Server in a
+    /// distributed transaction) a failed range rolls the scope's transaction back, so none of its rows can be committed.
+    /// A connection that did not enlist (<c>Enlist=false</c>) gets an implicit transaction like outside a scope.
+    /// Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
     /// </summary>
     public async ValueTask<AtomicWrite> BeginAtomicWriteAsync(CancellationToken cancellationToken)
     {
@@ -554,9 +556,20 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         if (IsEnlistedInAmbientTransaction())
         {
-            return Provider.SupportsSavepointStatements
-                ? await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false)
-                : AtomicWrite.None;
+            if (Provider.SupportsSavepointsInAmbientTransaction)
+            {
+                try
+                {
+                    return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
+                }
+                catch (DbException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the
+                    // transaction be unusable instead, the range fails at its first statement and the scope rolls back.
+                }
+            }
+
+            return new AtomicWrite(this, null, AtomicWriteKind.RollbackScopeOnFailure);
         }
 
         DbTransaction implicitTransaction;
@@ -637,6 +650,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Only a transaction with no such mark commits in a single round trip.
     /// </summary>
     public void Complete() => _clean = true;
+
+    /// <summary>The ambient transaction the connection was leased in, if any.</summary>
+    internal System.Transactions.Transaction? Ambient => _ambient;
 
     private bool IsEnlistedInAmbientTransaction()
         => _enlistment switch
@@ -794,7 +810,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         {
             return Provider.IsTransactionAborted(Connection) ? _ambient : null;
         }
-        catch (Exception e) when (e is DbException or InvalidOperationException)
+        catch (Exception e) when (e is DbException or InvalidOperationException or System.Transactions.TransactionException)
         {
             // A broken connection: the scope's commit fails on its own.
             return null;
@@ -813,7 +829,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         {
             return await Provider.IsTransactionAbortedAsync(Connection, CancellationToken.None).ConfigureAwait(false) ? _ambient : null;
         }
-        catch (Exception e) when (e is DbException or InvalidOperationException)
+        catch (Exception e) when (e is DbException or InvalidOperationException or System.Transactions.TransactionException)
         {
             return null;
         }
@@ -821,6 +837,19 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
     /// <summary>Rolls back the scope's aborted transaction, so completing the scope throws <see cref="System.Transactions.TransactionAbortedException"/>.</summary>
     private static void Doom(System.Transactions.Transaction? scopeTransaction)
+        => RollBackScope(
+            scopeTransaction,
+            "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction (PostgreSQL does after any failed command, "
+            + "SQL Server after some errors, such as a failed conversion or any error under XACT_ABORT ON), so nothing in it can be committed. The scope's transaction "
+            + "has been rolled back, so later operations in the scope fail and completing it throws. EF Micro's own writes undo their failures through a savepoint "
+            + "where they can; a failed query, ExecuteUpdate or ExecuteDelete is not undone.");
+
+    /// <summary>
+    /// Rolls back <paramref name="scopeTransaction"/> (a no-op for <see langword="null"/> or an ended transaction), so
+    /// completing the scope throws <see cref="System.Transactions.TransactionAbortedException"/> with
+    /// <paramref name="reason"/> as the inner exception's message.
+    /// </summary>
+    internal static void RollBackScope(System.Transactions.Transaction? scopeTransaction, string reason)
     {
         if (scopeTransaction is null)
         {
@@ -829,10 +858,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         try
         {
-            scopeTransaction.Rollback(new InvalidOperationException(
-                "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction (PostgreSQL: SQLSTATE 25P02), so nothing in it "
-                + "can be committed. The scope's transaction has been rolled back. EF Micro's own writes undo a failure through a savepoint; a failed query, "
-                + "ExecuteUpdate or ExecuteDelete cannot be undone, so complete the scope only when none failed."));
+            scopeTransaction.Rollback(new InvalidOperationException(reason));
         }
         catch (System.Transactions.TransactionException)
         {
@@ -843,7 +869,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
 internal enum AtomicWriteKind
 {
-    /// <summary>Nothing to do: an ambient transaction, or a user transaction without savepoint support.</summary>
+    /// <summary>Nothing to do: no transaction, an ambient one for a single-statement write, or a user transaction without savepoint support.</summary>
     None,
 
     /// <summary>An implicit transaction owned by the write.</summary>
@@ -863,6 +889,13 @@ internal enum AtomicWriteKind
     /// <see cref="DbTransaction.SaveAsync"/> on: created, released and rolled back to with savepoint statements.
     /// </summary>
     SavepointStatements,
+
+    /// <summary>
+    /// A multi-statement write on a connection enlisted in an ambient transaction that has no savepoint (the provider
+    /// has no savepoint statements, or the database refused one: SQL Server in a distributed transaction). A failure
+    /// rolls the ambient transaction back, so the statements that succeeded before it cannot be committed.
+    /// </summary>
+    RollbackScopeOnFailure,
 }
 
 /// <summary>
@@ -952,7 +985,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
                 break;
             case AtomicWriteKind.SavepointStatements:
-                await ExecuteAsync(_lease!, _lease!.Provider.ReleaseSavepointSql(SavepointName), cancellationToken).ConfigureAwait(false);
+                // SQL Server has no release statement: its savepoints end with the transaction.
+                if (_lease!.Provider.ReleaseSavepointSql(SavepointName) is { Length: > 0 } release)
+                {
+                    await ExecuteAsync(_lease, release, cancellationToken).ConfigureAwait(false);
+                }
+
                 break;
         }
     }
@@ -1013,10 +1051,21 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
                 {
-                    // The savepoint statement itself failed (the transaction was already aborted) or the connection
-                    // broke: the transaction stays failed, and committing it throws.
+                    // The savepoint statement itself failed (the transaction was already aborted or, on SQL Server, rolled
+                    // back) or the connection broke: the lease is not clean, so it checks the scope's transaction and rolls
+                    // it back when it was aborted; an explicit transaction stays failed, and committing it throws.
                 }
 
+                break;
+            case AtomicWriteKind.RollbackScopeOnFailure:
+                ConnectionLease.RollBackScope(
+                    _lease!.Ambient,
+                    "EF Micro: InsertRangeAsync failed in this TransactionScope after some of its rows may have been written, and the scope's transaction "
+                    + "could not get a savepoint to undo them (SQL Server allows none in a distributed transaction). The scope's transaction has been rolled back, "
+                    + "so that a part of the range cannot be committed.");
+
+                // Nothing is left to check: the scope's transaction has ended.
+                _lease.Complete();
                 break;
         }
     }

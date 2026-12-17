@@ -111,9 +111,21 @@ public abstract class DatabaseProvider
     /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>
     /// before the write instead. When <see langword="true"/>, writes on a connection enlisted in an ambient
     /// <see cref="System.Transactions.TransactionScope"/> are protected the same way (and a range with separate savepoint
-    /// statements), so the enlisted connection's commands must run in a database transaction where savepoints work.
+    /// statements, see <see cref="SupportsSavepointsInAmbientTransaction"/>), so the enlisted connection's commands must
+    /// run in a database transaction where savepoints work.
     /// </summary>
     public virtual bool SupportsSavepointStatements => false;
+
+    /// <summary>
+    /// Whether <c>InsertRangeAsync</c> on a connection enlisted in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> is protected by a savepoint sent as statements
+    /// (<see cref="CreateSavepointSql"/>, <see cref="RollbackToSavepointSql"/>, <see cref="ReleaseSavepointSql"/>), so a
+    /// failed range leaves none of its rows in the scope's transaction and the transaction stays usable. Defaults to
+    /// <see cref="SupportsSavepointStatements"/>; SQL Server overrides it (<c>SAVE TRANSACTION</c>). When
+    /// <see langword="false"/>, or when the savepoint statement fails (SQL Server allows no savepoint in a distributed
+    /// transaction), a failed range rolls the scope's transaction back instead, so completing the scope throws.
+    /// </summary>
+    public virtual bool SupportsSavepointsInAmbientTransaction => SupportsSavepointStatements;
 
     /// <summary>
     /// Whether a command on a connection with a local transaction must be given that transaction, or fails before it is
@@ -128,7 +140,11 @@ public abstract class DatabaseProvider
     /// <summary>The statement, ending with <c>;</c>, that creates a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
     public virtual string CreateSavepointSql(string name) => "SAVEPOINT " + DelimitIdentifier(name) + ";";
 
-    /// <summary>The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    /// <summary>
+    /// The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>
+    /// and <see cref="SupportsSavepointsInAmbientTransaction"/>), or an empty string when the database has none and keeps
+    /// savepoints until the transaction ends (SQL Server).
+    /// </summary>
     public virtual string ReleaseSavepointSql(string name) => "RELEASE SAVEPOINT " + DelimitIdentifier(name) + ";";
 
     /// <summary>The statement, ending with <c>;</c>, that rolls back to a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
@@ -136,9 +152,11 @@ public abstract class DatabaseProvider
 
     /// <summary>
     /// Whether the database transaction <paramref name="connection"/> runs in was aborted, so it can only be rolled back
-    /// (PostgreSQL after a failed statement). EF Micro asks after an operation on a connection enlisted in an ambient
-    /// <see cref="System.Transactions.TransactionScope"/> failed, because it does not run that transaction's commit: an
-    /// aborted transaction then rolls the scope back, so completing it throws instead of silently committing nothing.
+    /// (PostgreSQL after a failed statement), or was already rolled back by the database (SQL Server after some errors,
+    /// e.g. a failed conversion or any error under <c>XACT_ABORT ON</c>). EF Micro asks after an operation on a
+    /// connection enlisted in an ambient <see cref="System.Transactions.TransactionScope"/> failed, because it does not
+    /// run that transaction's commit: an aborted transaction then rolls the scope back, so completing it throws instead of
+    /// silently committing nothing, and later operations in the scope fail instead of running without a transaction.
     /// The default returns <see langword="false"/>: a failed statement does not abort the transaction.
     /// </summary>
     public virtual bool IsTransactionAborted(DbConnection connection) => false;

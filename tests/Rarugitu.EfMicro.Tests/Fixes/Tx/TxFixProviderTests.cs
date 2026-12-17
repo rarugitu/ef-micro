@@ -51,4 +51,17 @@ public class TxFixProviderTests
         Assert.Equal("RELEASE SAVEPOINT \"__EFMicroSavepoint\";", postgres.ReleaseSavepointSql("__EFMicroSavepoint"));
         Assert.Equal("ROLLBACK TO SAVEPOINT \"__EFMicroSavepoint\";", postgres.RollbackToSavepointSql("__EFMicroSavepoint"));
     }
+
+    [Fact]
+    public void Ranges_in_a_scope_get_savepoint_statements_on_both_providers()
+    {
+        var postgres = new NpgsqlDatabaseProvider();
+        var sqlServer = new SqlServerDatabaseProvider();
+
+        Assert.True(postgres.SupportsSavepointsInAmbientTransaction);
+        Assert.True(sqlServer.SupportsSavepointsInAmbientTransaction);
+        Assert.Equal("SAVE TRANSACTION [__EFMicroSavepoint];", sqlServer.CreateSavepointSql("__EFMicroSavepoint"));
+        Assert.Equal("ROLLBACK TRANSACTION [__EFMicroSavepoint];", sqlServer.RollbackToSavepointSql("__EFMicroSavepoint"));
+        Assert.Equal(string.Empty, sqlServer.ReleaseSavepointSql("__EFMicroSavepoint"));
+    }
 }

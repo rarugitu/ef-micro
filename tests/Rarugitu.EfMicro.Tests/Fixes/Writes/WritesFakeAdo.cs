@@ -44,6 +44,11 @@ public sealed class WritesFakeConnection : DbConnection
 
     public override void Open() => _state = ConnectionState.Open;
 
+    /// <summary>Accepts the ambient transaction (as an open connection enlisted in a TransactionScope).</summary>
+    public override void EnlistTransaction(System.Transactions.Transaction? transaction)
+    {
+    }
+
     public override Task OpenAsync(CancellationToken cancellationToken)
     {
         _state = ConnectionState.Open;
