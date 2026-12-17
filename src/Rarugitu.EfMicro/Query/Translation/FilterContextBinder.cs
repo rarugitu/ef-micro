@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 
 namespace Rarugitu.EfMicro.Query.Translation;
 
@@ -20,21 +19,35 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// replaces every expression of the context type.
 /// </para>
 /// <para>
+/// A query captured by the filter (<c>var allowed = Memberships.Where(m =&gt; m.UserId == UserId).Select(m =&gt;
+/// m.TenantId); ... o =&gt; allowed.Contains(o.TenantId)</c>) is inlined: its expression replaces the captured value
+/// and is bound like the rest of the filter, so it is translated as a subquery with the executing context's values,
+/// as a regular query inlines a captured queryable. Left as a value it would be run by the context that built the
+/// model (S-1).
+/// </para>
+/// <para>
 /// A filter can also reach the context in a way that cannot be rebound: a method, property getter or delegate of
-/// another object that holds the context (<c>config.CurrentTenant()</c>, <c>tenantFunc()</c>), or a method call that
-/// returns a context. Such a filter would read the first instance's values for every context instance, so it is
-/// reported as a model error instead. Objects are inspected for a reference to the context through their own fields,
-/// the fields of objects those fields hold, and through compiler-generated closures and delegate targets.
+/// another object that holds the context (<c>config.CurrentTenant()</c>, <c>tenantFunc()</c>, <c>holder.Tenant</c>
+/// where the holder reaches the context through other objects), or a method call that returns a context. Such a
+/// filter would read the first instance's values for every context instance, so it is reported as a model error
+/// instead. A value passed to such code is searched for the context through every object reachable from its fields
+/// (compiler-generated closures and delegate targets included), bounded by a visited set; arrays (and so the
+/// contents of collections), strings, primitives, reflection objects and other context instances are not searched.
 /// </para>
 /// </remarks>
 internal sealed class FilterContextBinder : ExpressionVisitor
 {
-    /// <summary>How many levels of user objects are inspected below a value passed to a method, getter or delegate.</summary>
-    private const int ReferenceScanDepth = 1;
+    /// <summary>
+    /// The most objects searched for the context below one value passed to a method, getter or delegate: a guard against
+    /// huge object graphs (a value reaching a whole service container), not a limit ordinary values come near.
+    /// </summary>
+    private const int MaxSearchedObjects = 100_000;
 
     private readonly MicroContext _context;
     private readonly HashSet<Expression> _evaluatable;
+    private readonly HashSet<object> _inlining = new(ReferenceEqualityComparer.Instance);
     private Expression? _unbindable;
+    private string? _hint;
 
     private FilterContextBinder(MicroContext context, HashSet<Expression> evaluatable)
     {
@@ -43,16 +56,18 @@ internal sealed class FilterContextBinder : ExpressionVisitor
     }
 
     /// <summary>
-    /// Returns <paramref name="filter"/> with every reference to <paramref name="context"/> made a constant; sets
-    /// <paramref name="unbindable"/> to the first sub-expression that reaches the context in a way that cannot be rebound.
+    /// Returns <paramref name="filter"/> with captured queries inlined and every reference to <paramref name="context"/>
+    /// made a constant; sets <paramref name="unbindable"/> to the first sub-expression that reaches the context in a way
+    /// that cannot be rebound, and <paramref name="hint"/> to advice specific to it, if any.
     /// </summary>
-    public static LambdaExpression Bind(LambdaExpression filter, MicroContext context, out Expression? unbindable)
+    public static LambdaExpression Bind(LambdaExpression filter, MicroContext context, out Expression? unbindable, out string? hint)
     {
         var nominator = new ParameterExtractor.Nominator();
         nominator.Visit(filter.Body);
         var binder = new FilterContextBinder(context, nominator.Evaluatable);
         var body = binder.Visit(filter.Body)!;
         unbindable = binder._unbindable;
+        hint = binder._hint;
         return body == filter.Body ? filter : Expression.Lambda(filter.Type, body, filter.Parameters);
     }
 
@@ -61,6 +76,11 @@ internal sealed class FilterContextBinder : ExpressionVisitor
         if (node is null)
         {
             return null;
+        }
+
+        if (TryInlineQuery(node) is { } inlined)
+        {
+            return inlined;
         }
 
         if (!node.Type.IsValueType && node.Type.IsInstanceOfType(_context))
@@ -88,6 +108,35 @@ internal sealed class FilterContextBinder : ExpressionVisitor
         var visited = base.Visit(node)!;
         CheckOpaqueOperands(visited);
         return visited;
+    }
+
+    /// <summary>
+    /// A captured EF Micro query (a field or property chain holding an <see cref="IQueryable"/>, e.g. a closure's
+    /// <c>allowed</c> or the context's <c>Memberships</c>) replaced by its expression, bound in turn; otherwise
+    /// <see langword="null"/>. Queries of other providers are left to the query pipeline.
+    /// </summary>
+    private Expression? TryInlineQuery(Expression node)
+    {
+        if (!typeof(IQueryable).IsAssignableFrom(node.Type)
+            || !IsAccessChain(node)
+            || !TryEvaluate(node, out var value)
+            || value is not IQueryable { Provider: MicroQueryProvider } query
+            || !_inlining.Add(query))
+        {
+            return null;
+        }
+
+        try
+        {
+            var nominator = new ParameterExtractor.Nominator();
+            nominator.Visit(query.Expression);
+            _evaluatable.UnionWith(nominator.Evaluatable);
+            return Visit(query.Expression);
+        }
+        finally
+        {
+            _inlining.Remove(query);
+        }
     }
 
     /// <summary>
@@ -160,9 +209,14 @@ internal sealed class FilterContextBinder : ExpressionVisitor
             return;
         }
 
-        if (References(value, ReferenceScanDepth, new HashSet<object>(ReferenceEqualityComparer.Instance)))
+        if (References(value))
         {
             _unbindable = consumer;
+            if (value is IQueryable)
+            {
+                _hint = $"'{ExpressionPrinter.Print(operand, 100)}' is a query of the context that built the model used as a sequence, so that context would run it: "
+                        + "declare it as IQueryable<T> (not IEnumerable<T>) so it is inlined into the filter as a subquery.";
+            }
         }
     }
 
@@ -238,71 +292,69 @@ internal sealed class FilterContextBinder : ExpressionVisitor
     }
 
     /// <summary>
-    /// Whether <paramref name="value"/> is the context or holds it: as a delegate target, through compiler-generated
-    /// closures (any depth) or through the fields of user objects (<paramref name="depth"/> more levels).
+    /// Whether the context is reachable from <paramref name="value"/>: the value itself, a delegate's target, or any
+    /// object reachable through instance fields (closures, user objects, queries and their providers), searched breadth
+    /// first with a visited set, so deep and cyclic object graphs are handled (S-1).
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "A best-effort safety check at model build: fields removed by trimming are fields no code reads, so they cannot leak the context.")]
-    private bool References(object? value, int depth, HashSet<object> visited)
+    private bool References(object? value)
     {
-        if (value is null)
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var pending = new Queue<object>();
+        Enqueue(value);
+        while (pending.Count > 0 && visited.Count <= MaxSearchedObjects)
         {
-            return false;
-        }
-
-        if (ReferenceEquals(value, _context))
-        {
-            return true;
-        }
-
-        if (depth < 0 || IsLeaf(value) || !visited.Add(value))
-        {
-            return false;
-        }
-
-        if (value is Delegate @delegate)
-        {
-            foreach (var single in @delegate.GetInvocationList())
+            var current = pending.Dequeue();
+            if (ReferenceEquals(current, _context))
             {
-                if (References(single.Target, depth, visited))
-                {
-                    return true;
-                }
+                return true;
             }
 
-            return false;
-        }
-
-        var closure = value.GetType().IsDefined(typeof(CompilerGeneratedAttribute), inherit: false);
-        for (var type = value.GetType(); type is not null && type != typeof(object); type = type.BaseType)
-        {
-            foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            if (current is Delegate @delegate)
             {
-                if (field.FieldType.IsPointer || field.FieldType.IsByRefLike)
+                foreach (var single in @delegate.GetInvocationList())
                 {
-                    continue;
+                    Enqueue(single.Target);
                 }
 
-                object? fieldValue;
-                try
-                {
-                    fieldValue = field.GetValue(value);
-                }
-                catch (Exception e) when (e is ArgumentException or MemberAccessException or NotSupportedException)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (References(fieldValue, closure || fieldValue is Delegate ? depth : depth - 1, visited))
+            for (var type = current.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+            {
+                foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 {
-                    return true;
+                    if (field.FieldType.IsPointer || field.FieldType.IsByRefLike || field.FieldType.IsPrimitive || field.FieldType.IsEnum || field.FieldType == typeof(string))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        Enqueue(field.GetValue(current));
+                    }
+                    catch (Exception e) when (e is ArgumentException or MemberAccessException or NotSupportedException or InvalidOperationException)
+                    {
+                    }
                 }
             }
         }
 
         return false;
+
+        void Enqueue(object? item)
+        {
+            if (item is not null && (ReferenceEquals(item, _context) || (!IsLeaf(item) && visited.Add(item))))
+            {
+                pending.Enqueue(item);
+            }
+        }
     }
 
-    /// <summary>Values that cannot hold the context, or whose internals are not the user's (other contexts, queries, reflection).</summary>
+    /// <summary>
+    /// Values not searched: they cannot hold the context, or their contents are not the user's (other contexts,
+    /// reflection), or they are arrays (collections are not searched element by element).
+    /// </summary>
     private static bool IsLeaf(object value)
     {
         var type = value.GetType();
@@ -311,6 +363,6 @@ internal sealed class FilterContextBinder : ExpressionVisitor
                || type.IsArray
                || type.IsPointer
                || value is string or decimal or DateTime or DateTimeOffset or TimeSpan or Guid or DateOnly or TimeOnly
-               || value is MicroContext or IQueryable or MemberInfo or Module or Assembly;
+               || value is MicroContext or MemberInfo or Module or Assembly or Pointer;
     }
 }
