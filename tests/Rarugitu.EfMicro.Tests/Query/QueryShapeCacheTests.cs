@@ -118,7 +118,7 @@ public sealed class QueryShapeCacheTests
         string Query(IQueryable<Book> books) => db.Authors.Where(a => books.Any(b => b.AuthorId == a.Id)).Select(a => a.Id).ToQueryString();
 
         var all = Query(db.Books);
-        var allAgain = Query(LibraryContexts.Npgsql().Books);
+        var allAgain = Query(db.Set<Book>()); // another set object (a set of another instance is rejected, A-5)
         var cheap = Query(db.Books.Where(b => b.Price < 10m));
         var cheaper = Query(db.Books.Where(b => b.Price < 5m));
         var allLast = Query(db.Books);

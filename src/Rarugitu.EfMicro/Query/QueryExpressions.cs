@@ -3,20 +3,37 @@ using System.Linq.Expressions;
 namespace Rarugitu.EfMicro.Query;
 
 /// <summary>
-/// The root of a LINQ query over an entity type (<c>MicroSet&lt;T&gt;.Expression</c>). It holds only the CLR type,
-/// so composing a query never touches the model or the context.
+/// The root of a LINQ query over an entity type (<c>MicroSet&lt;T&gt;.Expression</c>). It holds the CLR type and the
+/// context instance of the set, so composing a query never touches the model, and a query that combines sets of
+/// different context instances is rejected (A-5). Equality ignores the context: cached expressions hold the
+/// context-free <see cref="Unbound"/> root.
 /// </summary>
 internal sealed class EntityQueryRootExpression : Expression
 {
-    private EntityQueryRootExpression(Type entityType, Type queryableType)
+    private readonly EntityQueryRootExpression? _unbound;
+
+    private EntityQueryRootExpression(Type entityType, Type queryableType, MicroContext? context, EntityQueryRootExpression? unbound)
     {
         EntityType = entityType;
         Type = queryableType;
+        Context = context;
+        _unbound = unbound;
     }
 
+    /// <summary>The root without a context, shared by all queries over <typeparamref name="TEntity"/>.</summary>
     public static EntityQueryRootExpression Create<TEntity>() => Holder<TEntity>.Instance;
 
+    /// <summary>The root of the set of <typeparamref name="TEntity"/> of <paramref name="context"/>.</summary>
+    public static EntityQueryRootExpression Create<TEntity>(MicroContext context)
+        => new(typeof(TEntity), typeof(IQueryable<TEntity>), context, Holder<TEntity>.Instance);
+
     public Type EntityType { get; }
+
+    /// <summary>The context instance whose set this root is, or <see langword="null"/> for the <see cref="Unbound"/> root.</summary>
+    public MicroContext? Context { get; }
+
+    /// <summary>The equal root without a context, for expressions that outlive the query (caches).</summary>
+    public EntityQueryRootExpression Unbound => _unbound ?? this;
 
     public override Type Type { get; }
 
@@ -34,7 +51,7 @@ internal sealed class EntityQueryRootExpression : Expression
 
     private static class Holder<TEntity>
     {
-        public static readonly EntityQueryRootExpression Instance = new(typeof(TEntity), typeof(IQueryable<TEntity>));
+        public static readonly EntityQueryRootExpression Instance = new(typeof(TEntity), typeof(IQueryable<TEntity>), null, null);
     }
 }
 

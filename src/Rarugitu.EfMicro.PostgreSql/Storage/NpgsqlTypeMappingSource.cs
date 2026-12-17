@@ -281,12 +281,32 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping, INpgsqlTy
         };
 
     protected override string GenerateNonNullSqlLiteral(object value)
-        => NpgsqlDbType switch
+    {
+        var dateTime = (DateTime)value;
+        var infinity = NpgsqlInfinity.Literal(dateTime == DateTime.MinValue, dateTime == DateTime.MaxValue);
+        return NpgsqlDbType switch
         {
-            NpgsqlTypes.NpgsqlDbType.Timestamp => $"TIMESTAMP '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}'",
-            NpgsqlTypes.NpgsqlDbType.Date => $"DATE '{((DateTime)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
-            _ => $"TIMESTAMPTZ '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'",
+            NpgsqlTypes.NpgsqlDbType.Timestamp => $"TIMESTAMP '{infinity ?? dateTime.ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}'",
+            NpgsqlTypes.NpgsqlDbType.Date => $"DATE '{infinity ?? dateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
+            _ => $"TIMESTAMPTZ '{infinity ?? dateTime.ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture) + "Z"}'",
         };
+    }
+}
+
+/// <summary>
+/// Npgsql sends <c>MinValue</c>/<c>MaxValue</c> of <see cref="DateTime"/>, <see cref="DateTimeOffset"/> and
+/// <see cref="DateOnly"/> as <c>-infinity</c>/<c>infinity</c> (and reads them back), unless the
+/// <c>Npgsql.DisableDateTimeInfinityConversions</c> switch is set. Literals follow the same rule, so a literal and a
+/// parameter of the same value compare equal, as in EF Core's provider.
+/// </summary>
+internal static class NpgsqlInfinity
+{
+    private static readonly bool Enabled =
+        !(AppContext.TryGetSwitch("Npgsql.DisableDateTimeInfinityConversions", out var disabled) && disabled);
+
+    /// <summary><c>-infinity</c>, <c>infinity</c>, or <see langword="null"/> for a finite value.</summary>
+    public static string? Literal(bool isMinValue, bool isMaxValue)
+        => !Enabled ? null : isMinValue ? "-infinity" : isMaxValue ? "infinity" : null;
 }
 
 /// <summary>A PostgreSQL mapping whose parameters (and array parameters) have an explicit type.</summary>
@@ -327,7 +347,11 @@ internal sealed class NpgsqlDateTimeOffsetTypeMapping : DateTimeOffsetTypeMappin
         => providerValue is DateTimeOffset { Offset.Ticks: not 0 } value ? value.ToUniversalTime() : providerValue;
 
     protected override string GenerateNonNullSqlLiteral(object value)
-        => $"TIMESTAMPTZ '{((DateTimeOffset)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFFzzz", CultureInfo.InvariantCulture)}'";
+    {
+        var dateTimeOffset = (DateTimeOffset)value;
+        return $"TIMESTAMPTZ '{NpgsqlInfinity.Literal(dateTimeOffset == DateTimeOffset.MinValue, dateTimeOffset == DateTimeOffset.MaxValue)
+                               ?? dateTimeOffset.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFzzz", CultureInfo.InvariantCulture)}'";
+    }
 }
 
 [Experimental("EFMICRO001")]
@@ -345,7 +369,8 @@ internal sealed class NpgsqlDateOnlyTypeMapping : DateOnlyTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateOnlyTypeMapping(parameters);
 
-    protected override string GenerateNonNullSqlLiteral(object value) => $"DATE '{((DateOnly)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'";
+    protected override string GenerateNonNullSqlLiteral(object value)
+        => $"DATE '{NpgsqlInfinity.Literal((DateOnly)value == DateOnly.MinValue, (DateOnly)value == DateOnly.MaxValue) ?? ((DateOnly)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'";
 }
 
 [Experimental("EFMICRO001")]

@@ -40,6 +40,7 @@ public abstract class QexprFixture : IAsyncLifetime
             [
                 n.Id, n.I, n.J, n.K, n.N, n.Dec, n.Dbl, n.Name, n.Note, n.Active, n.P, n.Q, (int)n.Tier, (int?)n.OptTier, n.TextTier.ToString(),
                 (int)n.Flags, n.Day, n.At, n.MaybeAt, n.Span, (int)n.B, (int?)n.OptB, (int)n.SB, (int)n.US, n.Grade.ToString(), n.G, n.Opt?.W, n.Opt?.H,
+                (int?)n.OptS, n.OptF,
             ];
             yield return $"INSERT INTO {Q("QxNums")} VALUES ({string.Join(", ", values.Select(Literal))})";
         }
@@ -80,7 +81,7 @@ public abstract class QexprFixture : IAsyncLifetime
             "TextTier" character varying(20) NOT NULL, "Flags" integer NOT NULL, "Day" date NULL, "At" timestamp with time zone NOT NULL,
             "MaybeAt" timestamp with time zone NULL, "Span" interval NOT NULL, "B" smallint NOT NULL, "OptB" smallint NULL,
             "SB" smallint NOT NULL, "US" integer NOT NULL, "Grade" character varying(1) NOT NULL, "G" uuid NULL,
-            "Opt_W" integer NULL, "Opt_H" integer NULL);
+            "Opt_W" integer NULL, "Opt_H" integer NULL, "OptS" smallint NULL, "OptF" real NULL);
         CREATE TABLE "QxDocs" ("Id" integer PRIMARY KEY, "Title" text NOT NULL, "IsDeleted" boolean NOT NULL);
         CREATE TABLE "QxDocRefs" ("Id" integer PRIMARY KEY, "DocId" integer NOT NULL REFERENCES "QxDocs" ("Id"))
         """;
@@ -93,7 +94,7 @@ public abstract class QexprFixture : IAsyncLifetime
             [TextTier] nvarchar(20) NOT NULL, [Flags] int NOT NULL, [Day] date NULL, [At] datetime2 NOT NULL,
             [MaybeAt] datetime2 NULL, [Span] time NOT NULL, [B] tinyint NOT NULL, [OptB] tinyint NULL,
             [SB] smallint NOT NULL, [US] int NOT NULL, [Grade] nvarchar(1) NOT NULL, [G] uniqueidentifier NULL,
-            [Opt_W] int NULL, [Opt_H] int NULL);
+            [Opt_W] int NULL, [Opt_H] int NULL, [OptS] smallint NULL, [OptF] real NULL);
         CREATE TABLE [QxDocs] ([Id] int PRIMARY KEY, [Title] nvarchar(max) NOT NULL, [IsDeleted] bit NOT NULL);
         CREATE TABLE [QxDocRefs] ([Id] int PRIMARY KEY, [DocId] int NOT NULL REFERENCES [QxDocs] ([Id]))
         """;

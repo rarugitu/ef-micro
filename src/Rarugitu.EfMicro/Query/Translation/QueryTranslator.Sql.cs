@@ -443,7 +443,7 @@ internal sealed partial class QueryTranslator
                 var left = TranslateSql(binary.Left);
                 var right = TranslateSql(binary.Right);
                 var mapping = left.TypeMapping ?? right.TypeMapping;
-                var (l, r) = (Sql.ApplyTypeMapping(left, mapping), Sql.ApplyTypeMapping(right, mapping));
+                var (l, r) = (Sql.ApplyTypeMapping(left, mapping), TypedLiteral(Sql.ApplyTypeMapping(right, mapping)));
                 return Sql.Function("COALESCE", [l, r], binary.Type, l.TypeMapping ?? r.TypeMapping, isNullable: SqlNullability.IsNullable(r));
             }
 
@@ -631,7 +631,7 @@ internal sealed partial class QueryTranslator
     {
         if (operand is SqlConstantExpression { Value: null })
         {
-            return new SqlConstantExpression(string.Empty, typeof(string), null);
+            return new SqlConstantExpression(string.Empty, typeof(string), null) { IsInline = true };
         }
 
         if (operand.Type != typeof(string))
@@ -640,7 +640,7 @@ internal sealed partial class QueryTranslator
         }
 
         return SqlNullability.IsNullable(operand)
-            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping)], typeof(string), operand.TypeMapping, isNullable: false)
+            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping) { IsInline = true }], typeof(string), operand.TypeMapping, isNullable: false)
             : operand;
     }
 
@@ -672,8 +672,8 @@ internal sealed partial class QueryTranslator
         {
             var condition = AsCondition(operand);
             var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
-            var @true = new SqlConstantExpression("True", typeof(string), stringMapping);
-            var @false = new SqlConstantExpression("False", typeof(string), stringMapping);
+            var @true = new SqlConstantExpression("True", typeof(string), stringMapping) { IsInline = true };
+            var @false = new SqlConstantExpression("False", typeof(string), stringMapping) { IsInline = true };
             return operand.Type == typeof(bool?)
                 ? Sql.Case([new CaseWhenClause(condition, @true), new CaseWhenClause(Sql.Not(condition), @false)], null)
                 : Sql.Case([new CaseWhenClause(condition, @true)], @false);
@@ -704,7 +704,7 @@ internal sealed partial class QueryTranslator
                     {
                         clauses.Add(new CaseWhenClause(
                             new SqlConstantExpression(Enum.ToObject(enumType, value), enumType, operand.TypeMapping),
-                            new SqlConstantExpression(name, typeof(string), stringMapping)));
+                            new SqlConstantExpression(name, typeof(string), stringMapping) { IsInline = true }));
                     }
                 }
 
@@ -994,7 +994,7 @@ internal sealed partial class QueryTranslator
         var ifTrue = AsValue(TranslateSql(conditional.IfTrue));
         var ifFalse = AsValue(TranslateSql(conditional.IfFalse));
         var mapping = ifTrue.TypeMapping ?? ifFalse.TypeMapping;
-        return Sql.Case([new CaseWhenClause(test, Sql.ApplyTypeMapping(ifTrue, mapping))], Sql.ApplyTypeMapping(ifFalse, mapping));
+        return Sql.Case([new CaseWhenClause(test, TypedLiteral(Sql.ApplyTypeMapping(ifTrue, mapping)!))], TypedLiteral(Sql.ApplyTypeMapping(ifFalse, mapping)!));
     }
 
     // ------------------------------------------------------------------ equality and null semantics (QRY-7)
@@ -1518,7 +1518,7 @@ internal sealed partial class QueryTranslator
             var fallback = call.Arguments.Count == 1
                 ? TranslateSql(call.Arguments[0])
                 : DefaultLiteral(value, call);
-            return Sql.Function("COALESCE", [value, Sql.ApplyTypeMapping(fallback, value.TypeMapping)!], call.Type, value.TypeMapping, isNullable: false);
+            return Sql.Function("COALESCE", [value, TypedLiteral(Sql.ApplyTypeMapping(fallback, value.TypeMapping)!)], call.Type, value.TypeMapping, isNullable: false);
         }
 
         // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
@@ -1530,7 +1530,7 @@ internal sealed partial class QueryTranslator
             var text = ToDisplayText(TranslateSql(target), call);
             return Nullable.GetUnderlyingType(target.Type) is null
                 ? text
-                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping)], typeof(string), text.TypeMapping, isNullable: false);
+                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
         }
 
         var instance = call.Object is null ? null : TranslateSql(call.Object);
@@ -1653,8 +1653,20 @@ internal sealed partial class QueryTranslator
                 "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
         }
 
-        return new SqlConstantExpression(defaultValue, call.Type, mapping);
+        return new SqlConstantExpression(defaultValue, call.Type, mapping) { IsInline = true };
     }
+
+    /// <summary>
+    /// A literal result of a COALESCE or CASE cast to its store type when the literal alone would be read as a wider
+    /// type: SQL Server types them by their highest-precedence argument, so <c>COALESCE(tinyint, 0)</c> is an
+    /// <c>int</c>, which the reader cannot read as a byte (likewise smallint and real). Other values keep their literal.
+    /// </summary>
+    private SqlExpression TypedLiteral(SqlExpression fallback)
+        => fallback is SqlConstantExpression { Value: not null, TypeMapping: { } mapping } constant
+           && (mapping.ProviderClrType == typeof(byte) || mapping.ProviderClrType == typeof(sbyte) || mapping.ProviderClrType == typeof(short)
+               || mapping.ProviderClrType == typeof(ushort) || mapping.ProviderClrType == typeof(float))
+            ? Sql.Convert(constant, constant.Type, mapping)
+            : fallback;
 
     /// <summary><c>default(T)</c> of a value type: its zeroed instance (no constructor runs).</summary>
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(

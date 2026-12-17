@@ -12,14 +12,25 @@ internal sealed class MicroQueryProvider(MicroContext context) : IQueryProvider
 
     public IQueryable<TElement> CreateQuery<TElement>(Expression expression) => new MicroQueryable<TElement>(this, expression);
 
+    /// <summary>
+    /// Not supported: creating a query whose element type is known only at run time needs runtime generic instantiation,
+    /// which is not NativeAOT-safe. This is what non-generic <c>Queryable</c> calls and dynamic LINQ libraries use.
+    /// </summary>
     public IQueryable CreateQuery(Expression expression)
         => throw new NotSupportedException(
-            "EF Micro: the non-generic IQueryProvider.CreateQuery is not supported because it needs runtime generic instantiation, which is not NativeAOT-safe. Use the generic LINQ operators.");
+            "EF Micro: the non-generic IQueryProvider.CreateQuery(Expression) is not supported, because creating a query whose element type is known only at run time "
+            + "needs runtime generic instantiation, which is not NativeAOT-safe. Use the generic IQueryProvider.CreateQuery<TElement>(Expression) or the generic "
+            + "System.Linq.Queryable operators (Where<T>, Select<T, TResult>, ...). Libraries that build queries with non-generic calls (for example dynamic LINQ "
+            + "libraries) are not supported.");
 
     public TResult Execute<TResult>(Expression expression) => Pipeline.Execute<TResult>(Context, expression);
 
+    /// <summary>Not supported, like <see cref="CreateQuery(Expression)"/>: the result type would be known only at run time.</summary>
     public object? Execute(Expression expression)
-        => throw new NotSupportedException("EF Micro: the non-generic IQueryProvider.Execute is not supported. Use the generic LINQ operators.");
+        => throw new NotSupportedException(
+            "EF Micro: the non-generic IQueryProvider.Execute(Expression) is not supported, because executing a query whose result type is known only at run time "
+            + "needs runtime generic instantiation, which is not NativeAOT-safe. Use the generic IQueryProvider.Execute<TResult>(Expression) or the generic "
+            + "System.Linq.Queryable operators (Count<T>, First<T>, ...) and their async versions.");
 
     public Task<TResult> ExecuteAsync<TResult>(Expression expression, CancellationToken cancellationToken)
         => Pipeline.ExecuteAsync<TResult>(Context, expression, cancellationToken);

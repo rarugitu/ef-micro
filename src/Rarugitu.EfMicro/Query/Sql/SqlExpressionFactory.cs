@@ -148,6 +148,16 @@ public class SqlExpressionFactory
         return new SqlConstantExpression(value, type, typeMapping ?? TypeMappingSource.FindMapping(type));
     }
 
+    /// <summary>
+    /// A constant the translation itself adds (not a value of the query, such as the 0.5 of a rounding rule or a unit
+    /// name): always rendered as a literal, never sent as a parameter (S-5).
+    /// </summary>
+    protected internal SqlConstantExpression InlineConstant(object? value, Type? type = null, TypeMapping? typeMapping = null)
+    {
+        var constant = Constant(value, type, typeMapping);
+        return new SqlConstantExpression(constant.Value, constant.Type, constant.TypeMapping) { IsInline = true };
+    }
+
     public SqlParameterExpression Parameter(string name, Type type, TypeMapping? typeMapping = null, bool isNullable = true)
         => new(name, type, typeMapping, isNullable);
 
@@ -208,8 +218,8 @@ public class SqlExpressionFactory
         operand = ApplyDefaultTypeMapping(operand);
         var type = Nullable.GetUnderlyingType(resultType) ?? resultType;
         var sum = Function("SUM", [operand], resultType, operand.TypeMapping);
-        var zero = Constant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
-        return Function("COALESCE", [sum, new SqlConstantExpression(zero.Value, zero.Type, zero.TypeMapping) { IsInline = true }], resultType, operand.TypeMapping, isNullable: false);
+        var zero = InlineConstant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        return Function("COALESCE", [sum, zero], resultType, operand.TypeMapping, isNullable: false);
     }
 
     /// <summary><c>AVG</c> over a floating-point value (integers are cast first, as SQL averages them as integers).</summary>
@@ -270,7 +280,7 @@ public class SqlExpressionFactory
 
     /// <summary>The length of a TimeSpan value in seconds, as a double. The default is <c>date_part('epoch', x)</c>.</summary>
     public virtual SqlExpression IntervalSeconds(SqlExpression interval)
-        => Function("date_part", [Constant("epoch", typeof(string)), ApplyDefaultTypeMapping(interval)], typeof(double), TypeMappingSource.GetMapping(typeof(double)));
+        => Function("date_part", [InlineConstant("epoch", typeof(string)), ApplyDefaultTypeMapping(interval)], typeof(double), TypeMappingSource.GetMapping(typeof(double)));
 
     // ------------------------------------------------------------ string matching (QRY-4)
 
@@ -342,7 +352,7 @@ public class SqlExpressionFactory
     {
         operand = ApplyDefaultTypeMapping(operand);
         var type = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
-        SqlExpression Number(double value) => Constant(System.Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        SqlExpression Number(double value) => InlineConstant(System.Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
         var fraction = Function(
             "ABS",
             [MakeBinary(SqlBinaryOperator.Subtract, operand, Truncate(operand), operand.Type)],

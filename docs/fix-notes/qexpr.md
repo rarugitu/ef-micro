@@ -198,3 +198,47 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
 - **Docs:** the complex types section (MAP complex properties): optional struct members are queryable through
   `HasValue`/`Value`.
 - **EF Core differences:** none intended (filters follow SQL NULL semantics, as for other nullable members).
+
+## Integration with S-5 (constants sent as parameters)
+
+- Constants the translations add themselves stay literals (`IsInline`), via a new
+  `protected internal SqlExpressionFactory.InlineConstant(...)` usable by provider factories: enum names in the
+  `CASE` of `x + enum`/`enum.ToString()` and `'True'`/`'False'` (Q-12), the numbers of the round-half-to-even rule
+  (Q-12), `'epoch'` in PostgreSQL `date_part` and `'00:00:00'` in SQL Server `DATEDIFF_BIG` (Q-11), the typed default
+  of `GetValueOrDefault()` (Q-6), and the `''` of null-safe concatenation. The `COALESCE(SUM(x), 0)` zero uses the same
+  helper.
+- Values written in the query are parameters, like any other constant: a char in `Contains('e')`, `IndexOf('e')`,
+  `Replace('e', 'E')`, `Trim('A')`, `n.Grade == 'B'`, and the LIKE pattern built from it.
+- PostgreSQL literals of `DateTime`/`DateTimeOffset`/`DateOnly` `MinValue`/`MaxValue` are now `'-infinity'`/
+  `'infinity'` (e.g. `DATE '-infinity'`), unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set. Npgsql
+  10 sends these values as parameters that way (checked against the database), so the inline default of
+  `n.Day.GetValueOrDefault()` used to differ from `== default` sent as a parameter (no rows matched). EF Core's
+  Npgsql provider renders the same literals. Edit in `NpgsqlTypeMappingSource.cs` (types area).
+- **Docs:** providers.md PostgreSQL date/time section: MinValue/MaxValue are stored and compared as -infinity/infinity
+  (Npgsql behavior), literals included.
+
+## Noted, not fixed
+
+- An uncorrelated subquery over a captured set inside a query (`db.Docs.First().Title`, `db.Customers.Count()` inside
+  a `Select`) contains no lambda parameter, so parameter extraction evaluates it on the client: a separate synchronous
+  query on every execution (and on `ToQueryString`). EF Core keeps query roots in the tree and translates a scalar
+  subquery. Fixing it means blocking executing `Queryable` operators over context sets in
+  `ParameterExtractor.Nominator` and, identically, in `QueryShapeCache.Analyzer` (a mismatch there risks plan reuse
+  across different queries), then translating the uncorrelated single-result case; left for a separate task.
+- `db.DocRefs.Distinct().Select(r => r.Doc.Title)` (noticed during Q-12) is correct after qshape's fix: DISTINCT runs in
+  a derived table before the join.
+
+## SQL Server result types (CI follow-up)
+
+- SQL Server reads each column as its SQL type, strictly: a value whose SQL type is wider than the CLR type's store
+  type fails with `InvalidCastException`.
+  - `IndexOf` over `nvarchar(max)`/`varchar(max)`: CHARINDEX returns `bigint` there; now `CAST(CHARINDEX(...) AS int)`,
+    as EF Core does (only when the searched text has no length, i.e. max or unknown).
+  - A literal in COALESCE or CASE next to a `tinyint`/`smallint`/`real` value (`n.OptB.GetValueOrDefault()`,
+    `GetValueOrDefault(7)`, `n.OptS ?? 7`, `n.OptB.HasValue ? n.OptB.Value : (byte)0`): SQL Server types the
+    result by its highest-precedence argument, so `COALESCE(tinyint, 0)` was an `int`. Such literals are now cast to
+    the store type (`CAST(0 AS tinyint)`; on PostgreSQL `CAST(0 AS smallint)`/`CAST(0 AS real)`, harmless and keeps the
+    column type). Applies to stores whose provider type is byte, sbyte, short, ushort or float.
+- Checked, no change needed: UNICODE (int), DATEDIFF_BIG (cast to float), Min/Max of bool (cast back to bit), NCHAR
+  (read as text), ROUND inside Convert.ToInt32 (cast to the target), LEN (already cast), Distinct counts (int).
+- **Docs:** none beyond the provider function table (IndexOf over max text returns int as in EF Core).

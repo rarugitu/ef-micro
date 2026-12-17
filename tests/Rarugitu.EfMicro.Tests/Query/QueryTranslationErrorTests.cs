@@ -82,16 +82,21 @@ public sealed class QueryTranslationErrorTests
             return new object();
         }
 
-        for (var i = 0; i < PlanCache<object>.MaxEntries + 10; i++)
+        for (var i = 0; i < PlanCache<object>.MaxEntries; i++)
         {
             _ = cache.GetOrAdd(Expression.Constant(i), Compile);
         }
 
-        // A cached shape is reused; a shape past the bound is compiled again.
+        // A-2: past the bound the least recently used plans make room (they used to stop caching): 0 was used again, so
+        // the next unused one (1) is evicted for the new plan, which stays cached.
         _ = cache.GetOrAdd(Expression.Constant(0), Compile);
-        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries + 5), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(0), Compile);
+        Assert.Equal(PlanCache<object>.MaxEntries + 1, compiled);
 
+        _ = cache.GetOrAdd(Expression.Constant(1), Compile);
+        Assert.Equal(PlanCache<object>.MaxEntries + 2, compiled);
         Assert.Equal(PlanCache<object>.MaxEntries, cache.Count);
-        Assert.Equal(PlanCache<object>.MaxEntries + 11, compiled);
     }
 }

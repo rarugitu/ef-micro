@@ -70,6 +70,12 @@ public class QxuNum
 
     public byte B { get; set; }
 
+    public byte? OptB { get; set; }
+
+    public short? OptS { get; set; }
+
+    public float? OptF { get; set; }
+
     public sbyte SB { get; set; }
 
     public ushort US { get; set; }

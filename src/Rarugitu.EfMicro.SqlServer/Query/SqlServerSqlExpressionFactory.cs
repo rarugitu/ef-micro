@@ -54,7 +54,7 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     public override SqlExpression IntervalSeconds(SqlExpression interval)
     {
         interval = ApplyDefaultTypeMapping(interval);
-        return Microseconds(Constant(TimeSpan.Zero, typeof(TimeSpan), interval.TypeMapping), interval);
+        return Microseconds(InlineConstant(TimeSpan.Zero, typeof(TimeSpan), interval.TypeMapping), interval);
     }
 
     private SqlExpression Microseconds(SqlExpression from, SqlExpression to)

@@ -46,7 +46,14 @@ internal sealed class QueryCompilationContext(ContextServices services)
     /// <summary>Set by <c>AsSplitQuery()</c>/<c>AsSingleQuery()</c>; <see langword="null"/> means the default (single).</summary>
     public bool? SplitQuery { get; set; }
 
+    /// <summary>Literal <c>TagWith</c> texts, rendered into the plan's SQL.</summary>
     public List<string> Tags { get; } = [];
+
+    /// <summary>
+    /// The parameters holding <c>TagWith</c> texts, in call order (A-2): the extractor turns each tag into a value, so a
+    /// tag does not make a new plan; the plan renders the comments per execution (<c>TagPrefix</c>).
+    /// </summary>
+    public List<string> TagParameters { get; } = [];
 
     /// <summary>Parameters computed per execution, by name.</summary>
     public Dictionary<string, RuntimeParameter> RuntimeParameters { get; } = new(StringComparer.Ordinal);
