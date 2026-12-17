@@ -97,6 +97,10 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             {
                 reason = "it is generic";
             }
+            else if (SymbolHelpers.IsFileLocal(type))
+            {
+                reason = "it is file-local, so generated code cannot name it";
+            }
             else if (!context.Compilation.IsSymbolAccessibleWithin(type, context.Compilation.Assembly))
             {
                 reason = "it is not accessible outside its containing type; make it internal or public";

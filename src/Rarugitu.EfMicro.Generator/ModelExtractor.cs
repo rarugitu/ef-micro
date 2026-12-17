@@ -48,6 +48,7 @@ namespace Rarugitu.EfMicro.Generator
             var sets = ImmutableArray.CreateBuilder<SetModel>();
             var roots = new List<ITypeSymbol>();
             var seenSets = new HashSet<string>(StringComparer.Ordinal);
+            var setProperties = new List<IPropertySymbol>();
             for (var type = context; type is not null && !SymbolHelpers.IsMicroContext(type); type = type.BaseType)
             {
                 foreach (var member in type.GetMembers())
@@ -61,6 +62,7 @@ namespace Rarugitu.EfMicro.Generator
                     }
 
                     roots.Add(entityType);
+                    setProperties.Add(property);
                     var set = CreateSet(property, entityType, compilation, canUseUnsafeAccessor);
                     if (set is null)
                     {
@@ -88,6 +90,18 @@ namespace Rarugitu.EfMicro.Generator
                 typeExpression = "typeof(" + (generic ? SymbolHelpers.UnboundTypeOfName(context) : SymbolHelpers.TypeOfName(context)) + ")";
             }
 
+            var suppressions = new SortedSet<string>(StringComparer.Ordinal);
+            SymbolHelpers.CollectSuppressions(context, suppressions);
+            foreach (var root in roots)
+            {
+                SymbolHelpers.CollectSuppressions(root, suppressions);
+            }
+
+            foreach (var property in setProperties)
+            {
+                SymbolHelpers.CollectSuppressions(property, suppressions);
+            }
+
             return new ContextModel(
                 fullName,
                 SymbolHelpers.SafeIdentifier(fullName),
@@ -98,7 +112,32 @@ namespace Rarugitu.EfMicro.Generator
                 canRegister ? sets.ToEquatableArray() : EquatableArray<SetModel>.Empty,
                 entities.Select(e => e.FullyQualifiedName).ToEquatableArray(),
                 manuallyConfigured.ToEquatableArray(),
-                entities);
+                entities,
+                suppressions.ToEquatableArray());
+        }
+
+        /// <summary>
+        /// The entity and complex types a context reaches, as the generator sees them (sets, <c>Entity&lt;T&gt;()</c>-style
+        /// references, and what their members reach). Used by the analyzers that report what the generator cannot cover.
+        /// </summary>
+        public static List<INamedTypeSymbol> ReachableTypes(INamedTypeSymbol context, Compilation compilation, CancellationToken cancellationToken)
+        {
+            var roots = new List<ITypeSymbol>();
+            for (var type = context; type is not null && !SymbolHelpers.IsMicroContext(type); type = type.BaseType)
+            {
+                foreach (var member in type.GetMembers())
+                {
+                    if (member is IPropertySymbol { IsStatic: false, IsIndexer: false } property
+                        && SymbolHelpers.MicroSetEntityType(property.Type) is { } entityType
+                        && !SymbolHelpers.ContainsErrorType(property.Type))
+                    {
+                        roots.Add(entityType);
+                    }
+                }
+            }
+
+            CollectFluentReferences(context, compilation, roots, new SortedSet<string>(StringComparer.Ordinal), cancellationToken);
+            return CollectReachableTypes(roots, cancellationToken);
         }
 
         /// <summary>
@@ -400,6 +439,11 @@ namespace Rarugitu.EfMicro.Generator
                 result.Add(named);
                 foreach (var property in SymbolHelpers.GetMappableProperties(named))
                 {
+                    if (SymbolHelpers.IsNotMapped(property))
+                    {
+                        continue;
+                    }
+
                     var memberType = property.Type;
                     if (SymbolHelpers.GetCollectionKind(memberType, out var element) != CollectionKind.None)
                     {
@@ -418,28 +462,37 @@ namespace Rarugitu.EfMicro.Generator
         private static EntityModel CreateEntity(INamedTypeSymbol type, Compilation compilation, bool canUseUnsafeAccessor)
         {
             var fullName = SymbolHelpers.FullName(type);
-            var accessible = compilation.IsSymbolAccessibleWithin(type, compilation.Assembly);
             var complete = SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly);
             var assemblyName = type.ContainingAssembly?.Identity.Name ?? string.Empty;
-            if (!accessible)
+            if (!SymbolHelpers.CanBeNamed(type, compilation))
             {
+                // A private nested, file-local or [Obsolete(error: true)] type: no accessors, only a preservation stub that
+                // names it by its runtime name (G-1).
                 return new EntityModel(fullName, SymbolHelpers.TypeOfName(type), SymbolHelpers.ReflectionName(type), assemblyName, type.IsValueType, false, complete,
-                    EquatableArray<MemberModel>.Empty, EquatableArray<ConstructorModel>.Empty, false, EquatableArray<string>.Empty);
+                    EquatableArray<MemberModel>.Empty, EquatableArray<ConstructorModel>.Empty, false, EquatableArray<string>.Empty, EquatableArray<string>.Empty);
             }
 
+            var suppressions = new SortedSet<string>(StringComparer.Ordinal);
+            SymbolHelpers.CollectSuppressions(type, suppressions);
             var members = ImmutableArray.CreateBuilder<MemberModel>();
             var operators = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var property in SymbolHelpers.GetMappableProperties(type))
             {
+                if (SymbolHelpers.IsNotMapped(property))
+                {
+                    continue; // never mapped by convention: no accessor that could reference an obsolete or experimental member
+                }
+
                 if (CreateMember(type, property, compilation, canUseUnsafeAccessor, complete) is { } member)
                 {
                     members.Add(member);
+                    SymbolHelpers.CollectSuppressions(property, suppressions);
                 }
 
                 CollectOperators(property.Type, compilation, operators);
             }
 
-            var constructors = complete ? CreateConstructors(type, compilation, canUseUnsafeAccessor) : null;
+            var constructors = complete ? CreateConstructors(type, compilation, canUseUnsafeAccessor, suppressions) : null;
             return new EntityModel(
                 fullName,
                 SymbolHelpers.TypeOfName(type),
@@ -451,7 +504,8 @@ namespace Rarugitu.EfMicro.Generator
                 members.ToEquatableArray(),
                 constructors ?? EquatableArray<ConstructorModel>.Empty,
                 constructors is not null,
-                operators.ToEquatableArray());
+                operators.ToEquatableArray(),
+                suppressions.ToEquatableArray());
         }
 
         /// <summary>
@@ -464,7 +518,7 @@ namespace Rarugitu.EfMicro.Generator
             if (SymbolHelpers.Unwrap(memberType) is not INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None, IsGenericType: false } type
                 || SymbolHelpers.IsInSystemNamespace(type)
                 || SymbolHelpers.ContainsErrorType(type)
-                || !compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+                || !SymbolHelpers.CanBeNamed(type, compilation))
             {
                 return;
             }
@@ -485,15 +539,17 @@ namespace Rarugitu.EfMicro.Generator
                 || propertyType is IPointerTypeSymbol or IFunctionPointerTypeSymbol
                 || propertyType.IsRefLikeType
                 || SymbolHelpers.ContainsErrorType(propertyType)
-                || !compilation.IsSymbolAccessibleWithin(propertyType, compilation.Assembly))
+                || !SymbolHelpers.CanBeNamed(propertyType, compilation))
             {
                 return null;
             }
 
+            // [Obsolete(error: true)] members are read and written through [UnsafeAccessor]s, which do not name them.
+            var obsolete = SymbolHelpers.IsObsoleteError(property);
             var declaring = property.ContainingType;
             var getter = property.GetMethod!;
             AccessKind getterKind;
-            if (IsAccessible(getter, compilation))
+            if (IsAccessible(getter, compilation) && !obsolete && !SymbolHelpers.IsObsoleteError(getter))
             {
                 getterKind = AccessKind.Direct;
             }
@@ -513,7 +569,7 @@ namespace Rarugitu.EfMicro.Generator
             if (setter is not null)
             {
                 setterDeclaring = setter.ContainingType;
-                if (!setter.IsInitOnly && IsAccessible(setter, compilation))
+                if (!setter.IsInitOnly && IsAccessible(setter, compilation) && !obsolete && !SymbolHelpers.IsObsoleteError(setter))
                 {
                     setterKind = AccessKind.Direct;
                     setterName = property.Name;
@@ -536,7 +592,7 @@ namespace Rarugitu.EfMicro.Generator
             else if (FindField(type, property) is { } field)
             {
                 setterDeclaring = field.ContainingType;
-                if (!field.IsReadOnly && IsAccessible(field, compilation))
+                if (!field.IsReadOnly && IsAccessible(field, compilation) && !SymbolHelpers.IsObsoleteError(field))
                 {
                     setterKind = AccessKind.Direct;
                     setterName = field.Name;
@@ -556,7 +612,7 @@ namespace Rarugitu.EfMicro.Generator
             string? elementName = null;
             if (collection != CollectionKind.None)
             {
-                if (element is { IsReferenceType: true } && SymbolHelpers.IsMappableCandidate(element) && compilation.IsSymbolAccessibleWithin(element, compilation.Assembly))
+                if (element is { IsReferenceType: true } && SymbolHelpers.IsMappableCandidate(element) && SymbolHelpers.CanBeNamed(element, compilation))
                 {
                     elementName = SymbolHelpers.FullName(element.WithNullableAnnotation(NullableAnnotation.None));
                 }
@@ -595,7 +651,7 @@ namespace Rarugitu.EfMicro.Generator
             };
         }
 
-        private static EquatableArray<ConstructorModel>? CreateConstructors(INamedTypeSymbol type, Compilation compilation, bool canUseUnsafeAccessor)
+        private static EquatableArray<ConstructorModel>? CreateConstructors(INamedTypeSymbol type, Compilation compilation, bool canUseUnsafeAccessor, ISet<string> suppressions)
         {
             var hasRequiredMembers = HasRequiredMembers(type);
             var canUnsafe = canUseUnsafeAccessor && CanUseUnsafeAccessorOn(type, compilation);
@@ -620,7 +676,7 @@ namespace Rarugitu.EfMicro.Generator
                         || parameter.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol
                         || parameter.Type.IsRefLikeType
                         || SymbolHelpers.ContainsErrorType(parameter.Type)
-                        || !compilation.IsSymbolAccessibleWithin(parameter.Type, compilation.Assembly))
+                        || !SymbolHelpers.CanBeNamed(parameter.Type, compilation))
                     {
                         return null; // a constructor the generator cannot call: let the runtime choose by reflection
                     }
@@ -630,11 +686,13 @@ namespace Rarugitu.EfMicro.Generator
 
                 var needsUnsafe = !IsAccessible(constructor, compilation)
                                   || (hasRequiredMembers && !SymbolHelpers.HasAttribute(constructor, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute"))
-                                  || SymbolHelpers.GetAttribute(constructor, "System", "ObsoleteAttribute") is { ConstructorArguments.Length: 2 } obsolete && obsolete.ConstructorArguments[1].Value is true;
+                                  || SymbolHelpers.IsObsoleteError(constructor);
                 if (needsUnsafe && !canUnsafe)
                 {
                     return null;
                 }
+
+                SymbolHelpers.CollectSuppressions(constructor, suppressions);
 
                 result.Add(new ConstructorModel(parameters.ToEquatableArray(), constructor.DeclaredAccessibility == Accessibility.Public, needsUnsafe, false));
             }
@@ -733,7 +791,7 @@ namespace Rarugitu.EfMicro.Generator
         /// <summary>Whether generated code can name <paramref name="type"/> in an <c>[UnsafeAccessor]</c> signature.</summary>
         private static bool CanUseUnsafeAccessorOn(INamedTypeSymbol type, Compilation compilation)
         {
-            if (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) || type.IsGenericType)
+            if (!SymbolHelpers.CanBeNamed(type, compilation) || type.IsGenericType)
             {
                 return false;
             }

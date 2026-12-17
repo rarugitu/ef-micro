@@ -81,4 +81,42 @@ public sealed class GenAnalyzerTests
             public class Product { public int Id { get; set; } }
             public sealed class ProductConfiguration : IEntityTypeConfiguration<Product> { public void Configure(EntityTypeBuilder<Product> b) { } }
             """);
+
+    // ------------------------------------------------------------------ EFM1009 (G-1), EFM1007 for file-local classes
+
+    [Fact]
+    public async Task EFM1009_types_the_generator_cannot_name()
+    {
+        var diagnostics = await Analyze("""
+            file sealed class NotesDb : MicroContext
+            {
+                public MicroSet<Note> Notes { get; set; } = null!;
+                public MicroSet<Visible> Visibles { get; set; } = null!;
+            }
+            file class Note { public int Id { get; set; } }
+            public sealed class HiddenDb : MicroContext
+            {
+                private MicroSet<Secret> Secrets { get; set; } = null!;
+                private sealed class Secret { public int Id { get; set; } }
+            }
+            public class Visible { public int Id { get; set; } }
+            """);
+        Assert.Equal(["EFM1009", "EFM1009", "EFM1009"], diagnostics.Select(d => d.Id));
+        Assert.All(diagnostics, d => Assert.Equal(DiagnosticSeverity.Info, d.Severity));
+        var messages = diagnostics.Select(d => d.GetMessage()).ToList();
+        Assert.Contains(messages, m => m.StartsWith("The context 'NotesDb' is file-local,", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.StartsWith("The type 'Note' is file-local,", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.StartsWith("The type 'HiddenDb.Secret' is a private or protected nested type,", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EFM1007_file_local_configuration_not_applied()
+    {
+        var diagnostic = Assert.Single(await Analyze(Context("public MicroSet<Item> Items => Set<Item>();") + """
+            public class Item { public int Id { get; set; } }
+            file sealed class ItemConfiguration : IEntityTypeConfiguration<Item> { public void Configure(EntityTypeBuilder<Item> b) { } }
+            """));
+        Assert.Equal("EFM1007", diagnostic.Id);
+        Assert.Contains("file-local", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
 }

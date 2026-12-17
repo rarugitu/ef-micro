@@ -66,3 +66,35 @@ that belong in PRD §11.
 gets the other automatically applied classes for that entity type (the S-2 leak remains possible for those forms:
 delegates, methods in referenced assemblies, more than 3 helper calls deep). Documented rule: apply configurations in
 `OnModelCreating` or in helpers in the same project.
+
+## G-1: valid code the generator broke
+
+**Behavior now.**
+
+- Types generated code cannot name are mapped by reflection, never named in generated code: `file`-local types (and
+  types nested in them), private/protected nested types, and `[Obsolete(..., error: true)]` types. Entity and complex
+  types of that kind get only the `[DynamicDependency]` preservation stub (by runtime name). A `file`-local context gets
+  its configuration classes registered through `Type.GetType("<runtime name>")` (see S-2) and its sets are discovered by
+  reflection. A `file`-local configuration class is not applied automatically.
+- New info diagnostic **EFM1009** "Type is mapped by reflection" (compilation end) for each context or reachable type
+  the generator cannot name, with the reason (file-local / private or protected nested / obsolete as error).
+- EFM1007 has a new reason: "it is file-local, so generated code cannot name it".
+- `[NotMapped]` members get no generated accessor and are not followed for reachability. If the Fluent API maps such a
+  member anyway, it uses the reflection accessor.
+- Mapped `[Obsolete(..., error: true)]` members (property or accessor) are read and written through `[UnsafeAccessor]`s,
+  which don't name them (no CS0619); same for `[Obsolete(error: true)]` constructors (already) and parameterless
+  constructors of configuration classes.
+- Diagnostics raised by using `[Experimental("ID")]` or `[Obsolete(DiagnosticId = "ID")]` symbols (on the member, its
+  accessors, its type and type arguments, containing types, assembly/module) are suppressed with
+  `#pragma warning disable ID` in the generated file only.
+- Generated class and file (hint) names keep at most the last 80 characters of the sanitized type name, plus the FNV hash
+  of the full name, so `EmitCompilerGeneratedFiles` never hits the file name length limit (CS0016).
+
+**Docs to change.**
+
+- `docs/diagnostics.md`: new section and table row for **EFM1009** (Info). EFM1007's list of conditions: add "is not
+  `file`-local".
+- `docs/ARCHITECTURE.md` §8 "Generator rules": the list of types without accessors becomes "private/protected nested,
+  `file`-local or `[Obsolete(error: true)]` types, generic or abstract types"; mention EFM1009; `[NotMapped]` members have
+  no generated accessor; obsolete-as-error members use `[UnsafeAccessor]`; experimental/obsolete diagnostic IDs are
+  suppressed per generated file; long names are shortened.

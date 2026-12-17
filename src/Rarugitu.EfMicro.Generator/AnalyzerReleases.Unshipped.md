@@ -13,4 +13,5 @@ EFM1005 | EfMicro | Info | Diagnostics
 EFM1006 | EfMicro | Warning | Diagnostics
 EFM1007 | EfMicro | Info | Diagnostics
 EFM1008 | EfMicro | Warning | Diagnostics
+EFM1009 | EfMicro | Info | Diagnostics
 EFM1011 | EfMicro | Warning | Diagnostics

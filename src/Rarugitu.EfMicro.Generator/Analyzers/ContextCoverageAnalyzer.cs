@@ -9,14 +9,17 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace Rarugitu.EfMicro.Generator.Analyzers
 {
     /// <summary>
-    /// Reports what the source generator cannot cover for a context, with the same rules the generator uses:
-    /// configuration classes it cannot apply to a generic context's type-parameter entity types (EFM1011).
+    /// Reports what the source generator cannot cover for a context, with the same rules the generator uses: contexts and
+    /// reachable types it cannot name, which are mapped by reflection (EFM1009), and configuration classes it cannot apply
+    /// to a generic context's type-parameter entity types (EFM1011).
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class ContextCoverageAnalyzer : DiagnosticAnalyzer
     {
         /// <inheritdoc />
-        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Diagnostics.GenericContextConfigurationsNotApplied);
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
+            Diagnostics.MappedByReflection,
+            Diagnostics.GenericContextConfigurationsNotApplied);
 
         /// <inheritdoc />
         public override void Initialize(AnalysisContext context)
@@ -47,8 +50,60 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                         }
                     },
                     SymbolKind.NamedType);
-                start.RegisterCompilationEndAction(end => ReportGenericContexts(end, contexts, configurations));
+                start.RegisterCompilationEndAction(end =>
+                {
+                    ReportReflectionFallbacks(end, contexts);
+                    ReportGenericContexts(end, contexts, configurations);
+                });
             });
+        }
+
+        private static void ReportReflectionFallbacks(CompilationAnalysisContext context, IEnumerable<INamedTypeSymbol> contexts)
+        {
+            var compilation = context.Compilation;
+            var reported = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var micro in contexts.OrderBy(c => c.ToDisplayString(), StringComparer.Ordinal))
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (!SymbolHelpers.CanBeNamed(micro, compilation) && reported.Add(micro))
+                {
+                    Report(context, micro, "context", UnnameableReason(micro, compilation));
+                }
+
+                foreach (var type in ModelExtractor.ReachableTypes(micro, compilation, context.CancellationToken))
+                {
+                    if (!SymbolHelpers.CanBeNamed(type, compilation) && reported.Add(type))
+                    {
+                        Report(context, type, "type", UnnameableReason(type, compilation));
+                    }
+                }
+            }
+        }
+
+        private static string UnnameableReason(INamedTypeSymbol type, Compilation compilation)
+        {
+            if (SymbolHelpers.IsFileLocal(type))
+            {
+                return "file-local";
+            }
+
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                if (SymbolHelpers.IsObsoleteError(current))
+                {
+                    return "marked [Obsolete(..., error: true)]";
+                }
+            }
+
+            return compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) ? "not nameable here" : "a private or protected nested type";
+        }
+
+        private static void Report(CompilationAnalysisContext context, INamedTypeSymbol type, string kind, string reason)
+        {
+            if (type.Locations.FirstOrDefault(l => l.IsInSource) is { } location)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(Diagnostics.MappedByReflection, location, kind, type.ToDisplayString(), reason));
+            }
         }
 
         private static void ReportGenericContexts(CompilationAnalysisContext context, IEnumerable<INamedTypeSymbol> contexts, IEnumerable<INamedTypeSymbol> configurationTypes)

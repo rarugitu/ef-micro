@@ -24,6 +24,7 @@ namespace Rarugitu.EfMicro.Generator
     /// to by hand, in any form: the generator applies no configuration class to them in this context (S-2).
     /// </param>
     /// <param name="Entities">The entity and complex types the context reaches.</param>
+    /// <param name="SuppressedDiagnostics">Diagnostic IDs (experimental, obsolete with an ID) the context file must suppress.</param>
     internal sealed record ContextModel(
         string FullyQualifiedName,
         string ClassName,
@@ -34,7 +35,8 @@ namespace Rarugitu.EfMicro.Generator
         EquatableArray<SetModel> Sets,
         EquatableArray<string> ReachableTypes,
         EquatableArray<string> ManuallyConfiguredEntities,
-        EquatableArray<EntityModel> Entities);
+        EquatableArray<EntityModel> Entities,
+        EquatableArray<string> SuppressedDiagnostics);
 
     internal enum SetInitKind
     {
@@ -81,7 +83,8 @@ namespace Rarugitu.EfMicro.Generator
         EquatableArray<MemberModel> Members,
         EquatableArray<ConstructorModel> Constructors,
         bool HasConstructors,
-        EquatableArray<string> PreservedOperators) : IEquatable<EntityModel>;
+        EquatableArray<string> PreservedOperators,
+        EquatableArray<string> SuppressedDiagnostics) : IEquatable<EntityModel>;
 
     internal enum NullabilityKind
     {
@@ -128,7 +131,8 @@ namespace Rarugitu.EfMicro.Generator
         string FullyQualifiedName,
         EquatableArray<string> EntityTypes,
         bool CanApply,
-        bool UseUnsafeConstructor) : IEquatable<ConfigurationModel>;
+        bool UseUnsafeConstructor,
+        EquatableArray<string> SuppressedDiagnostics) : IEquatable<ConfigurationModel>;
 
     /// <summary>A configuration class the generator applies to a context, and the entity types it applies it for.</summary>
     internal sealed record AppliedConfiguration(ConfigurationModel Configuration, EquatableArray<string> EntityTypes) : IEquatable<AppliedConfiguration>;

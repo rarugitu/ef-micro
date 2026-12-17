@@ -83,6 +83,17 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             helpLinkUri: HelpBase + "efm1007",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+        public static readonly DiagnosticDescriptor MappedByReflection = new(
+            "EFM1009",
+            "Type is mapped by reflection",
+            "The {0} '{1}' is {2}, so the source generator cannot name it in generated code. EF Micro maps it by reflection, without generated accessors or constructors.",
+            Category,
+            DiagnosticSeverity.Info,
+            isEnabledByDefault: true,
+            description: "Generated code lives in other files of the assembly, so it can only name types those files can see (ARCHITECTURE.md §8). Other types work through the reflection fallback, which is slower to start and, when trimming, relies on the members kept by the generated preservation stub.",
+            helpLinkUri: HelpBase + "efm1009",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
         public static readonly DiagnosticDescriptor GenericContextConfigurationsNotApplied = new(
             "EFM1011",
             "Configuration classes are not applied to entity types bound to a context's type parameter",

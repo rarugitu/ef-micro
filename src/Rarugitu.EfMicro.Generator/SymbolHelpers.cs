@@ -90,6 +90,90 @@ namespace Rarugitu.EfMicro.Generator
             }
         }
 
+        /// <summary>
+        /// Adds the IDs of the diagnostics that using <paramref name="symbol"/> reports and that generated code suppresses:
+        /// <c>[Experimental("ID")]</c> and <c>[Obsolete(DiagnosticId = "ID")]</c> on the symbol, its accessors, the types it
+        /// mentions and their containing types and assemblies (G-1). Plain <c>[Obsolete]</c> (CS0612/CS0618) is always
+        /// suppressed; <c>[Obsolete(error: true)]</c> members are never referenced by name.
+        /// </summary>
+        public static void CollectSuppressions(ISymbol? symbol, ISet<string> ids)
+        {
+            switch (symbol)
+            {
+                case null:
+                    return;
+                case IArrayTypeSymbol array:
+                    CollectSuppressions(array.ElementType, ids);
+                    return;
+                case INamedTypeSymbol named:
+                    AddSuppressions(named, ids);
+                    foreach (var argument in named.TypeArguments)
+                    {
+                        CollectSuppressions(argument, ids);
+                    }
+
+                    if (named.ContainingType is { } containing)
+                    {
+                        CollectSuppressions(containing, ids);
+                    }
+                    else
+                    {
+                        AddSuppressions(named.ContainingModule, ids);
+                        AddSuppressions(named.ContainingAssembly, ids);
+                    }
+
+                    return;
+                case IPropertySymbol property:
+                    AddSuppressions(property, ids);
+                    AddSuppressions(property.GetMethod, ids);
+                    AddSuppressions(property.SetMethod, ids);
+                    CollectSuppressions(property.Type, ids);
+                    return;
+                case IMethodSymbol method:
+                    AddSuppressions(method, ids);
+                    foreach (var parameter in method.Parameters)
+                    {
+                        CollectSuppressions(parameter.Type, ids);
+                    }
+
+                    return;
+                default:
+                    AddSuppressions(symbol, ids);
+                    return;
+            }
+        }
+
+        private static void AddSuppressions(ISymbol? symbol, ISet<string> ids)
+        {
+            if (symbol is null)
+            {
+                return;
+            }
+
+            foreach (var attribute in symbol.GetAttributes())
+            {
+                var type = attribute.AttributeClass;
+                string? id = null;
+                if (type is { Name: "ExperimentalAttribute" } && type.ContainingNamespace?.ToDisplayString() == "System.Diagnostics.CodeAnalysis")
+                {
+                    id = attribute.ConstructorArguments.FirstOrDefault().Value as string;
+                }
+                else if (type is { Name: "ObsoleteAttribute" } && type.ContainingNamespace?.ToDisplayString() == "System")
+                {
+                    id = attribute.NamedArguments.FirstOrDefault(a => a.Key == "DiagnosticId").Value.Value as string;
+                }
+
+                if (id is { Length: > 0 } && SyntaxFacts.IsValidIdentifier(id))
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+
+        /// <summary>Whether the property is excluded from the model by <c>[NotMapped]</c>: no accessors are generated for it (G-1).</summary>
+        public static bool IsNotMapped(IPropertySymbol property)
+            => HasAttribute(property, "System.ComponentModel.DataAnnotations.Schema", "NotMappedAttribute");
+
         /// <summary>Whether <paramref name="type"/> or a containing type is a <c>file</c>-local type.</summary>
         public static bool IsFileLocal(INamedTypeSymbol type)
         {
@@ -321,10 +405,23 @@ namespace Rarugitu.EfMicro.Generator
         public static string Escape(string name)
             => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
-        /// <summary>A deterministic identifier derived from a fully qualified name.</summary>
+        /// <summary>The longest name part <see cref="SafeIdentifier"/> keeps; file names (hint names) must stay well under 255 bytes.</summary>
+        private const int MaxIdentifierNameLength = 80;
+
+        /// <summary>
+        /// A deterministic identifier derived from a fully qualified name, for generated class and file (hint) names. Long
+        /// names keep only their last <see cref="MaxIdentifierNameLength"/> characters (the type's own name), so files
+        /// written with <c>EmitCompilerGeneratedFiles</c> stay within file name limits (G-1); the hash of the full name
+        /// keeps them apart.
+        /// </summary>
         public static string SafeIdentifier(string fullyQualifiedName)
         {
             var name = fullyQualifiedName.StartsWith("global::", StringComparison.Ordinal) ? fullyQualifiedName.Substring(8) : fullyQualifiedName;
+            if (name.Length > MaxIdentifierNameLength)
+            {
+                name = name.Substring(name.Length - MaxIdentifierNameLength);
+            }
+
             var builder = new StringBuilder(name.Length + 9);
             foreach (var c in name)
             {
