@@ -146,3 +146,28 @@ belong in PRD §11.
   and reflection silently passed 0.
 - **Docs:** MAP-5 constructor binding: "a parameter must be able to receive every value of its property: a nullable
   property needs a nullable parameter". Same as EF Core.
+
+## M-8 bool ↔ string converter reads unknown text as false
+
+- **Decision (given):** keep EF Micro's written values. `HasConversion<string>()` on `bool` writes `"true"`/`"false"`;
+  reading accepts exactly the converter's two strings, case-insensitively, and any other text throws.
+- **Fix:** `BoolToStringConverter(falseValue, trueValue)` (public, used by `HasConversion<string>()` with
+  `"false"`/`"true"`, and by users for e.g. `"N"`/`"Y"`) throws a `FormatException` ("the stored text is not a boolean
+  value of this conversion: expected 'true' or 'false' (case-insensitive)") instead of returning `false`. Entity
+  materialization (`EntityMaterializer.ReadProperty`, used by the checked path, the fast path's constructor arguments
+  and the boxed column setter) wraps conversion failures (`FormatException`, `OverflowException`,
+  `InvalidCastException`, `ArgumentException`) in an `InvalidOperationException` that names the column and the property
+  ("the value of the column 'Flag' could not be read into the property 'Row.Flag' of type 'Boolean' through its value
+  converter (FormatException). See the inner exception."). The stored value is not put in the message (it may be
+  sensitive); it is in the inner exception. This also covers the M-12 item "conversion/overflow/enum-parse errors carry
+  no column or property name" for entity reads. Not covered: scalar projections (`Select(r => r.Flag)`) read through
+  `ShaperRuntime.Read`, which has no property; there the converter's own message is what the user sees.
+- **EF Core 10 comparison (checked with a throwaway app against Microsoft.EntityFrameworkCore.SqlServer 10.0.4):**
+  `Property(i => i.Flag).HasConversion<string>()` uses EF Core's `BoolToStringConverter("0", "1")`, store type
+  `nvarchar(1)`: it writes `'1'`/`'0'`, and reads by the first character only, so `'1'` → true and everything else
+  (`'0'`, `'True'`, `'true'`, `'yes'`, `'Y'`, `''`, `'abc'`) → false, without an error.
+- **PRD §11 (difference from EF Core):** `HasConversion<string>()` on `bool` stores `"true"`/`"false"` (EF Core stores
+  `"1"`/`"0"`), and unknown stored text is an error rather than `false`. Data written by EF Core's default bool/string
+  conversion is not readable with it: use `HasConversion(new BoolToStringConverter("0", "1"))` for such columns.
+- **Docs:** VAL-4 (converter list): `BoolToStringConverter` accepts only its two strings (case-insensitive) when
+  reading; `diagnostics.md` or the errors section: materialization conversion errors name the column and property.

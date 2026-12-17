@@ -162,6 +162,7 @@ internal static class ModelSchema
         CREATE TABLE "mf_tenant_orders" ("Id" serial PRIMARY KEY, "TenantId" int NOT NULL, "Name" text NOT NULL);
         CREATE TABLE "mf_invoices" ("Id" serial PRIMARY KEY, "Code" text NOT NULL, "Version" int NOT NULL);
         CREATE TABLE "mf_people" ("Id" serial PRIMARY KEY, "First" text NOT NULL, "Last" text NOT NULL);
+        CREATE TABLE "mf_flags" ("Id" serial PRIMARY KEY, "Marker" text NOT NULL, "Flag" text NOT NULL, "Status" text NOT NULL);
 
         """;
 
@@ -169,6 +170,7 @@ internal static class ModelSchema
         CREATE TABLE [mf_tenant_orders] ([Id] int IDENTITY PRIMARY KEY, [TenantId] int NOT NULL, [Name] nvarchar(200) NOT NULL);
         CREATE TABLE [mf_invoices] ([Id] int IDENTITY PRIMARY KEY, [Code] nvarchar(100) NOT NULL, [Version] int NOT NULL);
         CREATE TABLE [mf_people] ([Id] int IDENTITY PRIMARY KEY, [First] nvarchar(100) NOT NULL, [Last] nvarchar(100) NOT NULL);
+        CREATE TABLE [mf_flags] ([Id] int IDENTITY PRIMARY KEY, [Marker] nvarchar(100) NOT NULL, [Flag] nvarchar(20) NOT NULL, [Status] nvarchar(20) NOT NULL);
 
         """;
 }

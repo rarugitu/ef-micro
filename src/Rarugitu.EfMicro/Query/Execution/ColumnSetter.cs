@@ -28,7 +28,7 @@ internal abstract class ColumnSetter
     private sealed class Boxed(IProperty property, int ordinal) : ColumnSetter
     {
         public override void Set(object instance, DbDataReader reader)
-            => property.Accessor.SetValue(instance, EntityMaterializer.CheckNotNull(property, property.TypeMapping.ReadValue(reader, ordinal)));
+            => property.Accessor.SetValue(instance, EntityMaterializer.CheckNotNull(property, EntityMaterializer.ReadProperty(property, reader, ordinal)));
     }
 }
 

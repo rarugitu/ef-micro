@@ -32,9 +32,21 @@ public sealed class BoolToZeroOneConverter<TProvider>() : ValueConverter<bool, T
     where TProvider : struct;
 
 /// <summary>Stores a <see cref="bool"/> as one of two strings (VAL-4).</summary>
+/// <remarks>
+/// Reading accepts exactly the two strings, compared case-insensitively; any other text is an error (a
+/// <see cref="FormatException"/>, reported with the column and property when an entity is materialized) rather than
+/// <see langword="false"/>. <c>HasConversion&lt;string&gt;()</c> on a <see cref="bool"/> uses <c>"false"</c>/<c>"true"</c>.
+/// </remarks>
 public sealed class BoolToStringConverter(string falseValue, string trueValue) : ValueConverter<bool, string>(
     v => v ? trueValue : falseValue,
-    v => string.Equals(v, trueValue, StringComparison.OrdinalIgnoreCase));
+    v => BoolToStringConverter.Parse(v, falseValue, trueValue))
+{
+    internal static bool Parse(string value, string falseValue, string trueValue)
+        => string.Equals(value, trueValue, StringComparison.OrdinalIgnoreCase)
+           || (string.Equals(value, falseValue, StringComparison.OrdinalIgnoreCase)
+               ? false
+               : throw new FormatException($"EF Micro: the stored text is not a boolean value of this conversion: expected '{trueValue}' or '{falseValue}' (case-insensitive)."));
+}
 
 /// <summary>Converts between two <see cref="IConvertible"/> types (for example <c>int</c> ↔ <c>long</c>).</summary>
 public sealed class CastingConverter<TModel, TProvider>() : ValueConverter<TModel, TProvider>(

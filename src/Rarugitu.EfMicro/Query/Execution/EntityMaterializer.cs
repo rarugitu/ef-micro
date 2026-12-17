@@ -72,7 +72,7 @@ internal sealed class EntityMaterializer
         var values = new object?[_properties.Length];
         for (var i = 0; i < values.Length; i++)
         {
-            values[i] = _properties[i].TypeMapping.ReadValue(reader, _ordinals[i]);
+            values[i] = ReadProperty(_properties[i], reader, _ordinals[i]);
         }
 
         return plan.Create(values, _isOptional);
@@ -98,6 +98,27 @@ internal sealed class EntityMaterializer
         }
 
         return ordinals;
+    }
+
+    /// <summary>
+    /// Reads a column through the property's mapping (and converter). Conversion failures (a text that is not an enum
+    /// name or a stored boolean, an overflow, a value of an unexpected type) name the column and the property (M-8,
+    /// M-12); the value itself is left to the inner exception.
+    /// </summary>
+    internal static object? ReadProperty(IProperty property, DbDataReader reader, int ordinal)
+    {
+        try
+        {
+            return property.TypeMapping.ReadValue(reader, ordinal);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or InvalidCastException or ArgumentException)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the value of the column '{property.ColumnName}' could not be read into the property '{property.DeclaringType.DisplayName}.{property.Name}' of type '{Metadata.Building.ModelFinalizer.TypeName(property.ClrType)}'"
+                + (property.TypeMapping.Converter is not null ? " through its value converter" : string.Empty)
+                + $" ({e.GetType().Name}). See the inner exception.",
+                e);
+        }
     }
 
     /// <summary>The non-nullable value check of the checked path.</summary>
@@ -203,7 +224,7 @@ internal sealed class EntityMaterializer
                 {
                     var argument = _arguments[i];
                     values[i] = argument.Property is { } property
-                        ? CheckNotNull(property, property.TypeMapping.ReadValue(reader, argument.Ordinal))
+                        ? CheckNotNull(property, ReadProperty(property, reader, argument.Ordinal))
                         : argument.Complex!.Materialize(reader);
                 }
 
