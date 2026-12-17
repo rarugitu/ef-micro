@@ -57,9 +57,11 @@ namespace Rarugitu.EfMicro.Generator
                 SymbolHelpers.CollectSuppressions(entity, suppressions);
             }
 
+            // A class with a constructor that takes parameters is meant to be created by the application (S-2).
             var canApply = !symbol.IsAbstract
                            && !symbol.IsGenericType
                            && !symbol.IsStatic
+                           && !SymbolHelpers.HasConstructorWithParameters(symbol)
                            && entityTypes.Count > 0
                            && SymbolHelpers.CanBeNamed(symbol, compilation)
                            && symbol.ContainingType?.IsGenericType != true;

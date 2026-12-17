@@ -221,12 +221,14 @@ namespace Rarugitu.EfMicro.Generator
 
         /// <summary>
         /// Finds <c>Entity&lt;T&gt;()</c>-style roots and the entity types a context configures by hand with an
-        /// <c>IEntityTypeConfiguration&lt;T&gt;</c> (S-2). It reads the source of the context and its base contexts, and of
-        /// the helper methods (or extension methods) they call with a <c>ModelBuilder</c> or <c>EntityTypeBuilder&lt;T&gt;</c>,
-        /// up to <see cref="MaxHelperDepth"/> calls deep. A configuration counts as applied by hand in any form:
+        /// <c>IEntityTypeConfiguration&lt;T&gt;</c> (S-2). It reads the source of the context and its base contexts (a base
+        /// context's <c>OnModelCreating</c> only while every override below it calls <c>base.OnModelCreating</c>), and of the
+        /// helper methods (or extension methods) they call with a <c>ModelBuilder</c> or <c>EntityTypeBuilder&lt;T&gt;</c>, up
+        /// to <see cref="MaxHelperDepth"/> calls deep. A configuration counts as applied by hand in any form:
         /// <c>ApplyConfiguration(x)</c> with any argument (the entity type comes from the argument's static type), or a direct
-        /// <c>Configure(builder)</c> call. Forms it cannot see (a delegate, a method in another assembly) are covered at run
-        /// time: <c>ModelBuilder.ApplyConfiguration</c> applies a configuration class to an entity type only once (G-4).
+        /// <c>Configure(builder)</c> call. An <c>ApplyConfiguration</c> call the generator cannot see (a delegate, a method in
+        /// another assembly) of a class it applied itself does nothing at run time (<c>ModelBuilder.ApplyConfiguration</c>,
+        /// G-4); a hidden direct <c>Configure(builder)</c> call is not covered and runs the class a second time.
         /// </summary>
         private static void CollectFluentReferences(INamedTypeSymbol context, Compilation compilation, List<ITypeSymbol> roots, SortedSet<string> manuallyConfigured, CancellationToken cancellationToken)
         {
@@ -236,6 +238,14 @@ namespace Rarugitu.EfMicro.Generator
                 foreach (var reference in type.DeclaringSyntaxReferences)
                 {
                     pending.Enqueue((reference.GetSyntax(cancellationToken), type, 0));
+                }
+
+                var overrides = OnModelCreatingDeclarations(type, cancellationToken);
+                if (overrides.Count > 0 && !overrides.Any(CallsBaseOnModelCreating))
+                {
+                    // The bases' OnModelCreating never runs for this context. Their helpers the context calls are still
+                    // followed as helpers.
+                    break;
                 }
             }
 
@@ -305,6 +315,20 @@ namespace Rarugitu.EfMicro.Generator
                 }
             }
         }
+
+        /// <summary>The <c>OnModelCreating(ModelBuilder)</c> overrides the type declares.</summary>
+        private static List<SyntaxNode> OnModelCreatingDeclarations(INamedTypeSymbol type, CancellationToken cancellationToken)
+            => type.GetMembers("OnModelCreating")
+                .OfType<IMethodSymbol>()
+                .Where(m => m is { IsOverride: true, Parameters.Length: 1 } && m.Parameters[0].Type.Name == "ModelBuilder")
+                .SelectMany(m => m.DeclaringSyntaxReferences)
+                .Select(r => r.GetSyntax(cancellationToken))
+                .ToList();
+
+        /// <summary>Whether an <c>OnModelCreating</c> override calls <c>base.OnModelCreating(...)</c> (S-2).</summary>
+        private static bool CallsBaseOnModelCreating(SyntaxNode declaration)
+            => declaration.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(i =>
+                i.Expression is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax, Name.Identifier.ValueText: "OnModelCreating" });
 
         private static string? InvokedName(InvocationExpressionSyntax invocation)
             => invocation.Expression switch

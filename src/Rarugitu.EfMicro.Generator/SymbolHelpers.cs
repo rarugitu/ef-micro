@@ -68,6 +68,10 @@ namespace Rarugitu.EfMicro.Generator
         /// Whether generated code (another file of the same assembly) can name <paramref name="type"/>: it is accessible to the
         /// assembly, no part of it is a <c>file</c>-local type (G-1), and no part is <c>[Obsolete(error: true)]</c>.
         /// </summary>
+        /// <summary>Whether the type declares an instance constructor with parameters (a primary constructor included).</summary>
+        public static bool HasConstructorWithParameters(INamedTypeSymbol type)
+            => type.InstanceConstructors.Any(c => c.Parameters.Length > 0 && !c.IsImplicitlyDeclared);
+
         public static bool CanBeNamed(ITypeSymbol type, Compilation compilation)
             => compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) && !ContainsUnnameablePart(type);
 

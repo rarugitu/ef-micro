@@ -109,6 +109,10 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             {
                 reason = "it has no parameterless constructor";
             }
+            else if (SymbolHelpers.HasConstructorWithParameters(type))
+            {
+                reason = "it has a constructor with parameters, so the application is expected to create it";
+            }
 
             if (reason is not null)
             {
