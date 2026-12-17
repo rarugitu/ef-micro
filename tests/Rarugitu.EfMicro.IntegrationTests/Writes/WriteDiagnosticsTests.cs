@@ -93,7 +93,8 @@ public abstract class WriteDiagnosticsTests(IDatabaseFixture fixture)
             await Assert.ThrowsAsync<MicroUpdateException>(() => db.Products.InsertAsync(NewProduct("SKU-001"), Ct));
 
             var spans = stopped.Where(a => a.ParentSpanId == parent.SpanId).ToList();
-            Assert.Equal(["BATCH INSERT Products", "UPDATE Products", "SELECT", "INSERT Products"], spans.Select(s => s.DisplayName));
+            // A query reading a single table names it too (A-5).
+            Assert.Equal(["BATCH INSERT Products", "UPDATE Products", "SELECT Products", "INSERT Products"], spans.Select(s => s.DisplayName));
             Assert.All(spans, s => Assert.Equal(ActivityKind.Client, s.Kind));
             Assert.All(spans, s => Assert.Equal(DbSystem, s.GetTagItem("db.system.name")));
             Assert.All(spans, s => Assert.NotNull(s.GetTagItem("server.address")));

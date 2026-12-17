@@ -6,6 +6,24 @@
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!--
+      The provider the sample is built for, like an application references one: PostgreSql (default) or SqlServer
+      (dotnet publish -p:SampleProvider=SqlServer). A build-time choice, because the SQL Server build needs settings the
+      PostgreSQL build must not have (below), and so the PostgreSQL binary stays the footprint reference (aot-size.sh).
+    -->
+    <SampleProvider Condition="'$(SampleProvider)' == ''">PostgreSql</SampleProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SampleProvider)' == 'SqlServer'">
+    <DefineConstants>$(DefineConstants);SAMPLE_SQLSERVER</DefineConstants>
+    <!-- Microsoft.Data.SqlClient does not support globalization-invariant mode: it throws when opening a connection. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!--
+      Microsoft.Data.SqlClient and System.Configuration.ConfigurationManager are not trim-clean. NativeAOT reports a package
+      assembly's warnings as one IL2104 (trim) / IL3053 (AOT) summary per assembly, and these two packages are the only
+      ones that produce them here. The summaries never cover the sample or project references (EF Micro): their warnings
+      are reported one by one and stay errors. The PostgreSQL build has no exemption.
+    -->
+    <NoWarn>$(NoWarn);IL2104;IL3053</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <!-- DI and logging implementations for the DI and diagnostics sections (the library only needs the abstractions). -->
@@ -14,7 +32,16 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rarugitu.EfMicro\Rarugitu.EfMicro.csproj" />
-    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.PostgreSql\Rarugitu.EfMicro.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Rarugitu.EfMicro.Generator\Rarugitu.EfMicro.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SampleProvider)' == 'PostgreSql'">
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.PostgreSql\Rarugitu.EfMicro.PostgreSql.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SampleProvider)' == 'SqlServer'">
+    <ProjectReference Include="..\..\src\Rarugitu.EfMicro.SqlServer\Rarugitu.EfMicro.SqlServer.csproj" />
+  </ItemGroup>
+  <Target Name="CheckSampleProvider" BeforeTargets="CollectPackageReferences;BeforeBuild">
+    <Error Condition="'$(SampleProvider)' != 'PostgreSql' and '$(SampleProvider)' != 'SqlServer'"
+           Text="SampleProvider must be PostgreSql or SqlServer, not '$(SampleProvider)'." />
+  </Target>
 </Project>

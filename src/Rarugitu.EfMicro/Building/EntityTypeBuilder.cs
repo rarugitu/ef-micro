@@ -9,7 +9,11 @@ namespace Rarugitu.EfMicro;
 public class EntityTypeBuilder<TEntity>
     where TEntity : class
 {
-    internal EntityTypeBuilder(EntityType entityType) => EntityType = entityType;
+    internal EntityTypeBuilder(EntityType entityType)
+    {
+        EntityType = entityType;
+        entityType.IsConfiguredExplicitly = true;
+    }
 
     internal EntityType EntityType { get; }
 

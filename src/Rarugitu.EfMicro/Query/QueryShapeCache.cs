@@ -12,18 +12,21 @@ namespace Rarugitu.EfMicro.Query;
 /// nor hashes and compares the parameterized tree.
 /// <para>
 /// One read-only pass over the expression (<see cref="Analyzer"/>) finds the subtrees the extractor would turn into
-/// parameters ("slots", in extraction order) and hashes the rest: literal constants by value, slots by structure and
+/// parameters ("slots", in extraction order) and hashes the rest: literal constants by value (with the rules of
+/// <see cref="ConstantValueEquality"/>), slots by structure and
 /// types only. A hit compares the expression with the cached one under the same rules and evaluates the slots with
 /// <see cref="ParameterExtractor.EvaluateValue"/>, so values are computed exactly as before. On a miss the regular
 /// extractor runs; its parameters must come from the same nodes as the analysis's slots, otherwise the shape is not
 /// cached and always takes the regular path. Cached expressions keep no captured values: constants inside slots are
-/// replaced before an expression is stored.
+/// replaced before an expression is stored, and query roots are stored without their context instance.
+/// </para>
+/// <para>
+/// Bounded (A-2): past <see cref="Capacity"/> shapes the least recently used ones are evicted (<see cref="ClockRing{T}"/>),
+/// a warning is logged once and misses are counted. Lookups take no lock.
 /// </para>
 /// </summary>
-internal sealed class QueryShapeCache
+internal sealed class QueryShapeCache : IObservedQueryCache
 {
-    private const int MaxEntries = 10_000;
-
     [ThreadStatic]
     private static Analyzer? t_analyzer;
 
@@ -31,11 +34,34 @@ internal sealed class QueryShapeCache
     private static (LambdaExpression[] A, LambdaExpression[] B)? t_scopes;
 
     private readonly ConcurrentDictionary<int, Entry[]> _entries = new();
+    private readonly ClockRing<Entry> _ring = new();
+    private readonly Lock _sync = new();
+    private readonly QueryCacheInfo _info;
     private int _count;
 
-    /// <summary>A cached shape: the stored (sanitized) expression, its slots, the parameter names and the plan.</summary>
-    internal sealed class Entry(Expression root, Expression[] slots, SlotKind[] kinds, Expression?[] inlined, string[] names, int valueCount, QueryPlan plan)
+    public QueryShapeCache(QueryCacheInfo? info = null, int capacity = PlanCache<QueryPlan>.MaxEntries)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        _info = info ?? QueryCacheInfo.Unnamed("query_shape");
+        Capacity = capacity;
+    }
+
+    /// <summary>The maximum number of cached shapes.</summary>
+    public int Capacity { get; }
+
+    string IObservedQueryCache.Kind => _info.Kind;
+
+    string IObservedQueryCache.ContextName => _info.ContextName;
+
+    string IObservedQueryCache.DbSystemName => _info.DbSystemName;
+
+    /// <summary>A cached shape: the stored (sanitized) expression, its slots, the parameter names and the plan.</summary>
+    internal sealed class Entry(int hash, Expression root, Expression[] slots, SlotKind[] kinds, Expression?[] inlined, string[] names, int valueCount, QueryPlan plan)
+        : CacheEntry
+    {
+        /// <summary>The bucket of the entry (the analysis hash).</summary>
+        public int Hash { get; } = hash;
+
         public Expression Root { get; } = root;
 
         public Expression[] Slots { get; } = slots;
@@ -65,12 +91,15 @@ internal sealed class QueryShapeCache
     /// <summary>The number of cached shapes (used by tests).</summary>
     public int Count => Volatile.Read(ref _count);
 
-    /// <summary>Analyzes <paramref name="query"/>; returns <see langword="null"/> when its shape cannot use the cache.</summary>
-    public static Analysis? Analyze(Expression query)
+    /// <summary>
+    /// Analyzes <paramref name="query"/> for <paramref name="context"/>; returns <see langword="null"/> when its shape
+    /// cannot use the cache, which includes a query root of another context instance (the extractor rejects it, A-5).
+    /// </summary>
+    public static Analysis? Analyze(Expression query, MicroContext context)
     {
         var analyzer = t_analyzer ?? new Analyzer();
         t_analyzer = null; // rented: evaluating slots may run another query on this thread
-        var info = analyzer.Run(query);
+        var info = analyzer.Run(query, context);
         if (analyzer.Unsupported)
         {
             analyzer.Reset();
@@ -114,6 +143,7 @@ internal sealed class QueryShapeCache
             comparer.Release();
             if (equal)
             {
+                entry.Touch();
                 return entry;
             }
         }
@@ -121,14 +151,17 @@ internal sealed class QueryShapeCache
         return null;
     }
 
+    /// <summary>Counts a lookup that found no usable shape (the regular extraction runs).</summary>
+    public void RecordMiss() => Diagnostics.MicroTelemetry.RecordCacheMiss(this);
+
     /// <summary>
     /// Caches the shape of <paramref name="query"/> after a regular extraction, when the extractor took its values from
     /// exactly the analysis's slots (<paramref name="sources"/>, in order).
     /// </summary>
-    public void TryAdd(Expression query, in Analysis analysis, List<(Expression Node, Expression? Inlined)> sources, IEnumerable<string> names, int valueCount, QueryPlan plan)
+    public void TryAdd(Expression query, in Analysis analysis, List<(Expression Node, Expression? Inlined)> sources, IEnumerable<string> names, int valueCount, QueryPlan plan, Diagnostics.MicroLogger? logger = null)
     {
         var slots = analysis.Slots;
-        if (_count >= MaxEntries || sources.Count != slots.Count)
+        if (sources.Count != slots.Count)
         {
             return;
         }
@@ -160,10 +193,10 @@ internal sealed class QueryShapeCache
             {
                 values++;
             }
-            else if (inlinedExpression is EntityQueryRootExpression)
+            else if (inlinedExpression is EntityQueryRootExpression inlinedRoot)
             {
                 kinds[i] = SlotKind.InlinedRoot;
-                inlined[i] = inlinedExpression;
+                inlined[i] = inlinedRoot.Unbound; // the cache keeps no context instance
             }
             else
             {
@@ -195,23 +228,52 @@ internal sealed class QueryShapeCache
             return;
         }
 
-        var entry = new Entry(root, sanitizer.Stored!, kinds, inlined, allNames, valueCount, plan);
-        var added = false;
-        _entries.AddOrUpdate(
-            analysis.Hash,
-            _ =>
-            {
-                added = true;
-                return [entry];
-            },
-            (_, existing) =>
-            {
-                added = existing.Length < 8;
-                return added ? [.. existing, entry] : existing;
-            });
-        if (added)
+        var entry = new Entry(analysis.Hash, root, sanitizer.Stored!, kinds, inlined, allNames, valueCount, plan);
+        Entry? evicted;
+        lock (_sync)
         {
-            Interlocked.Increment(ref _count);
+            if (_entries.TryGetValue(entry.Hash, out var bucket) && bucket.Length >= 8)
+            {
+                return;
+            }
+
+            evicted = _ring.Add(entry, Capacity);
+            if (evicted is not null)
+            {
+                Remove(evicted);
+            }
+
+            _entries[entry.Hash] = _entries.TryGetValue(entry.Hash, out bucket) ? [.. bucket, entry] : [entry];
+            Volatile.Write(ref _count, _ring.Count);
+        }
+
+        if (evicted is not null)
+        {
+            _info.WarnFull(logger, Capacity);
+        }
+    }
+
+    /// <summary>Removes an evicted entry from its bucket (under the lock; lookups see the old or the new bucket).</summary>
+    private void Remove(Entry entry)
+    {
+        if (!_entries.TryGetValue(entry.Hash, out var bucket))
+        {
+            return;
+        }
+
+        var index = Array.IndexOf(bucket, entry);
+        if (index < 0)
+        {
+            return;
+        }
+
+        if (bucket.Length == 1)
+        {
+            _entries.TryRemove(entry.Hash, out _);
+        }
+        else
+        {
+            _entries[entry.Hash] = [.. bucket.AsSpan(0, index), .. bucket.AsSpan(index + 1)];
         }
     }
 
@@ -241,6 +303,7 @@ internal sealed class QueryShapeCache
         private const int SlotMark = 0x5A17;
         private LambdaExpression[] _lambdas = new LambdaExpression[8];
         private int _depth;
+        private MicroContext? _context;
 
         public List<Expression> Slots { get; } = [];
 
@@ -251,10 +314,15 @@ internal sealed class QueryShapeCache
             Slots.Clear();
             Array.Clear(_lambdas);
             _depth = 0;
+            _context = null;
             Unsupported = false;
         }
 
-        public NodeInfo Run(Expression node) => Visit(node);
+        public NodeInfo Run(Expression node, MicroContext context)
+        {
+            _context = context;
+            return Visit(node);
+        }
 
         private static int Combine(int hash, int value) => unchecked((hash * 397) ^ value);
 
@@ -286,7 +354,7 @@ internal sealed class QueryShapeCache
                     Child(ref info, unary.Operand);
                     break;
                 case ConstantExpression constant:
-                    info.Effective = Combine(info.Effective, constant.Value is null or System.Collections.IEnumerable and not string ? 0 : constant.Value.GetHashCode());
+                    info.Effective = Combine(info.Effective, constant.Value is null or System.Collections.IEnumerable and not string ? 0 : ConstantValueEquality.Hash(constant.Value));
                     break;
                 case ParameterExpression parameter:
                     info.MinRef = BindingDepth(parameter);
@@ -308,6 +376,13 @@ internal sealed class QueryShapeCache
                         Child(ref info, call.Arguments[0]);
                         Slots.Add(count);
                         Add(ref info, Combine(SlotMark, Combine((int)count.NodeType, count.Type.GetHashCode())));
+                    }
+                    else if (ParameterExtractor.IsTagWith(call, out var tag))
+                    {
+                        // ParameterExtractor.VisitMethodCall: the tag's text is a value (A-2), after the source's.
+                        Child(ref info, call.Arguments[0]);
+                        Slots.Add(tag);
+                        Add(ref info, Combine(SlotMark, Combine((int)tag.NodeType, tag.Type.GetHashCode())));
                     }
                     else
                     {
@@ -373,6 +448,10 @@ internal sealed class QueryShapeCache
                     break;
                 case DefaultExpression:
                     break;
+                case EntityQueryRootExpression { Context: { } owner } when !ReferenceEquals(owner, _context):
+                    // Another context instance's set: the regular path rejects the query (A-5).
+                    Unsupported = true;
+                    return info;
                 case EntityQueryRootExpression or QueryParameterExpression:
                     Add(ref info, node.GetHashCode());
                     info.Blocked = true;
@@ -644,7 +723,7 @@ internal sealed class QueryShapeCache
                 return ReferenceEquals(a, b);
             }
 
-            return a.Equals(b);
+            return ConstantValueEquality.Equal(a, b);
         }
 
         private bool CompareNew(NewExpression a, NewExpression b)
@@ -885,6 +964,6 @@ internal sealed class QueryShapeCache
             return node.Type.IsValueType ? Expression.Default(node.Type) : Expression.Constant(null, node.Type);
         }
 
-        protected override Expression VisitExtension(Expression node) => node;
+        protected override Expression VisitExtension(Expression node) => node is EntityQueryRootExpression root ? root.Unbound : node;
     }
 }

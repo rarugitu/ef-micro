@@ -1,4 +1,5 @@
 using System.Globalization;
+using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
 using Rarugitu.EfMicro.IntegrationTests.Spec.Domain;
 using Rarugitu.EfMicro.IntegrationTests.Spec.Infrastructure;
 
@@ -103,7 +104,7 @@ public abstract class WrtSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
     [Fact]
     [Trait("Requirement", "WRT-1")]
     [Trait("Requirement", "MAP-10")]
-    public async Task Client_generated_guid_keys_are_version_7_and_explicit_keys_are_kept()
+    public async Task Client_generated_guid_keys_are_generated_per_provider_and_explicit_keys_are_kept()
     {
         await using var db = Fixture.Write();
         var generated = new GuidThing { Name = Unique("guid") };
@@ -113,8 +114,7 @@ public abstract class WrtSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
         await db.GuidThings.InsertAsync(generated, Ct);
         await db.GuidThings.InsertAsync(preset, Ct);
 
-        Assert.NotEqual(Guid.Empty, generated.Id);
-        Assert.Equal(7, generated.Id.Version);
+        GeneratedGuids.AssertGenerated(Fixture.IsSqlServer, generated.Id);
         Assert.Equal(explicitId, preset.Id);
         Assert.Equal(generated.Name, (await db.GuidThings.SingleAsync(g => g.Id == generated.Id, Ct)).Name);
         Assert.Equal(preset.Name, (await db.GuidThings.SingleAsync(g => g.Id == explicitId, Ct)).Name);
@@ -172,7 +172,7 @@ public abstract class WrtSpecTests(SpecFixture fixture) : SpecTestBase(fixture)
 
         Assert.All(gadgets, g => Assert.Equal(("new", g.Price * 2), (g.Status, g.TotalValue)));
         Assert.Equal(60, gadgets.Select(g => g.Id).Distinct().Count());
-        Assert.All(things, t => Assert.Equal(7, t.Id.Version));
+        Assert.All(things, t => GeneratedGuids.AssertGenerated(Fixture.IsSqlServer, t.Id));
         Assert.Equal(60, things.Select(t => t.Id).Distinct().Count());
     }
 

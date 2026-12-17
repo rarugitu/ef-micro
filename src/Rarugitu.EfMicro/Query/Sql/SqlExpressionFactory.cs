@@ -148,6 +148,16 @@ public class SqlExpressionFactory
         return new SqlConstantExpression(value, type, typeMapping ?? TypeMappingSource.FindMapping(type));
     }
 
+    /// <summary>
+    /// A constant the translation itself adds (not a value of the query, such as the 0.5 of a rounding rule or a unit
+    /// name): always rendered as a literal, never sent as a parameter (S-5).
+    /// </summary>
+    protected internal SqlConstantExpression InlineConstant(object? value, Type? type = null, TypeMapping? typeMapping = null)
+    {
+        var constant = Constant(value, type, typeMapping);
+        return new SqlConstantExpression(constant.Value, constant.Type, constant.TypeMapping) { IsInline = true };
+    }
+
     public SqlParameterExpression Parameter(string name, Type type, TypeMapping? typeMapping = null, bool isNullable = true)
         => new(name, type, typeMapping, isNullable);
 
@@ -208,7 +218,8 @@ public class SqlExpressionFactory
         operand = ApplyDefaultTypeMapping(operand);
         var type = Nullable.GetUnderlyingType(resultType) ?? resultType;
         var sum = Function("SUM", [operand], resultType, operand.TypeMapping);
-        return Function("COALESCE", [sum, Constant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping)], resultType, operand.TypeMapping, isNullable: false);
+        var zero = InlineConstant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        return Function("COALESCE", [sum, zero], resultType, operand.TypeMapping, isNullable: false);
     }
 
     /// <summary><c>AVG</c> over a floating-point value (integers are cast first, as SQL averages them as integers).</summary>
@@ -233,12 +244,43 @@ public class SqlExpressionFactory
         return average;
     }
 
-    /// <summary><c>MIN(x)</c> or <c>MAX(x)</c>.</summary>
+    /// <summary><c>MIN(x)</c> or <c>MAX(x)</c>; booleans use <c>bool_and</c>/<c>bool_or</c> (PostgreSQL has no MIN/MAX of boolean).</summary>
     public virtual SqlExpression MinMax(string function, SqlExpression operand, Type resultType)
     {
         operand = ApplyDefaultTypeMapping(operand);
-        return Function(function, [operand], resultType, operand.TypeMapping);
+        return IsStoredBoolean(operand)
+            ? Function(function == "MIN" ? "bool_and" : "bool_or", [operand], resultType, operand.TypeMapping)
+            : Function(function, [operand], resultType, operand.TypeMapping);
     }
+
+    /// <summary>A <see cref="bool"/> value stored as the database's boolean type (not converted to a number or text).</summary>
+    protected static bool IsStoredBoolean(SqlExpression operand)
+        => (Nullable.GetUnderlyingType(operand.Type) ?? operand.Type) == typeof(bool)
+           && (operand.TypeMapping is null || operand.TypeMapping.Converter is null || operand.TypeMapping.ProviderClrType == typeof(bool));
+
+    // ------------------------------------------------------------ date and time (Q-11)
+
+    /// <summary>
+    /// <c>DateTime ± TimeSpan</c>, <c>DateTime - DateTime</c> or <c>TimeSpan ± TimeSpan</c> (and the DateTimeOffset forms),
+    /// each operand in its own store type and the result in the store type of <paramref name="resultType"/>. Returns
+    /// <see langword="null"/> when the database has no interval type. The default is PostgreSQL's interval arithmetic.
+    /// </summary>
+    public virtual SqlExpression? DateArithmetic(SqlBinaryOperator operatorType, SqlExpression left, SqlExpression right, Type resultType)
+    {
+        left = ApplyDefaultTypeMapping(left);
+        right = ApplyDefaultTypeMapping(right);
+        var resultUnderlying = Nullable.GetUnderlyingType(resultType) ?? resultType;
+        var mapping = resultUnderlying == (Nullable.GetUnderlyingType(left.Type) ?? left.Type) ? left.TypeMapping : TypeMappingSource.FindMapping(resultUnderlying);
+        return new SqlBinaryExpression(operatorType, left, right, resultType, mapping);
+    }
+
+    /// <summary>The seconds between two dates or date-times, as a double. The default is <c>date_part('epoch', later - earlier)</c>.</summary>
+    public virtual SqlExpression DateDifferenceSeconds(SqlExpression later, SqlExpression earlier)
+        => IntervalSeconds(DateArithmetic(SqlBinaryOperator.Subtract, later, earlier, typeof(TimeSpan))!);
+
+    /// <summary>The length of a TimeSpan value in seconds, as a double. The default is <c>date_part('epoch', x)</c>.</summary>
+    public virtual SqlExpression IntervalSeconds(SqlExpression interval)
+        => Function("date_part", [InlineConstant("epoch", typeof(string)), ApplyDefaultTypeMapping(interval)], typeof(double), TypeMappingSource.GetMapping(typeof(double)));
 
     // ------------------------------------------------------------ string matching (QRY-4)
 
@@ -276,6 +318,50 @@ public class SqlExpressionFactory
     /// <summary>Translates <c>instance.EndsWith(value)</c> when <paramref name="value"/> is a column or expression.</summary>
     public virtual SqlExpression StringEndsWith(SqlExpression instance, SqlExpression value)
         => Equal(Function("right", [instance, Function("length", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
+
+    /// <summary>The UTF-16 code of a one-character string: <c>(int)c</c> for a <c>char</c> stored as text. The default is <c>ascii(x)</c>.</summary>
+    public virtual SqlExpression CharCode(SqlExpression operand, Type type)
+        => Function("ascii", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
+
+    /// <summary>The character with the given code: <c>(char)n</c>. The default is <c>chr(x)</c>.</summary>
+    public virtual SqlExpression CharFromCode(SqlExpression code, Type type, TypeMapping charMapping)
+        => Function("chr", [code], type, charMapping);
+
+    /// <summary>Whether <c>CAST(x AS integer)</c> truncates a fraction as C# does (true on SQL Server; PostgreSQL rounds).</summary>
+    public virtual bool CastTruncatesFractions => false;
+
+    /// <summary>Removes the fraction: <c>trunc(x)</c>.</summary>
+    public virtual SqlExpression Truncate(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("trunc", [operand], operand.Type, operand.TypeMapping);
+    }
+
+    /// <summary>Rounds half away from zero to a whole number: <c>round(x)</c>.</summary>
+    public virtual SqlExpression RoundToWhole(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("round", [operand], operand.Type, operand.TypeMapping);
+    }
+
+    /// <summary>
+    /// Rounds to a whole number with ties to even, as <c>Convert.ToInt32(decimal)</c> does:
+    /// <c>CASE WHEN ABS(x - TRUNC(x)) = 0.5 THEN 2 * ROUND(x / 2) ELSE ROUND(x) END</c>.
+    /// </summary>
+    public SqlExpression RoundHalfToEven(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        var type = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        SqlExpression Number(double value) => InlineConstant(System.Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        var fraction = Function(
+            "ABS",
+            [MakeBinary(SqlBinaryOperator.Subtract, operand, Truncate(operand), operand.Type)],
+            operand.Type,
+            operand.TypeMapping);
+        var tie = Equal(fraction, Number(0.5));
+        var evenHalf = MakeBinary(SqlBinaryOperator.Multiply, Number(2), RoundToWhole(MakeBinary(SqlBinaryOperator.Divide, operand, Number(2), operand.Type)), operand.Type);
+        return Case([new CaseWhenClause(tie, evenHalf)], RoundToWhole(operand));
+    }
 
     /// <summary>Converts a value to text for string concatenation (<c>"#" + o.Id</c>).</summary>
     public virtual SqlExpression ToText(SqlExpression operand)

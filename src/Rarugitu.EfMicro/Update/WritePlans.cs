@@ -74,6 +74,12 @@ internal sealed class InsertPlan(
 
     /// <summary>Whether some property gets a client-generated value (a version 7 Guid, MAP-10).</summary>
     public bool HasClientGeneratedValues { get; } = values.Any(v => v.IsClientGenerated);
+
+    /// <summary>
+    /// Whether each INSERT without read-back is followed by a <c>SELECT</c> of its row count (SQL Server), read instead of
+    /// the ADO.NET rows-affected value (W-13).
+    /// </summary>
+    public bool SelectsRowCount { get; init; }
 }
 
 /// <summary>A parameter whose value is read from the entity.</summary>

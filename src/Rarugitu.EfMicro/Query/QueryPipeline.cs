@@ -16,17 +16,32 @@ internal sealed class QueryPipeline : IQueryPipeline
 {
     private readonly ContextServices services;
 
-    // Both plan caches are bounded (PlanCache.MaxEntries); the shape cache short-circuits parameter extraction on hits.
-    private readonly PlanCache<QueryPlan> _cache = new();
-    private readonly QueryShapeCache _shapes = new();
+    // The caches are bounded (A-2: PlanCache.MaxEntries, least recently used entries evicted); the shape cache
+    // short-circuits parameter extraction on hits.
+    private PlanCache<QueryPlan> _cache = null!;
+    private QueryShapeCache _shapes = null!;
     private readonly Func<Expression, QueryPlan> _compile;
-    private readonly PlanCache<WritePlan> _writeCache = new();
+    private PlanCache<WritePlan> _writeCache = null!;
     private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
 
     public QueryPipeline(ContextServices services)
     {
         this.services = services;
         _compile = Compile;
+        CreateCaches(PlanCache<QueryPlan>.MaxEntries);
+    }
+
+    /// <summary>Replaces the caches with empty ones holding at most <paramref name="capacity"/> entries each (tests only).</summary>
+    internal void CreateCaches(int capacity)
+    {
+        var context = services.ContextName;
+        var dbSystem = Diagnostics.MicroTelemetry.DbSystemName(services.Provider.Name);
+        _cache = new PlanCache<QueryPlan>(new QueryCacheInfo("query_plan", "query plan", context, dbSystem), capacity);
+        _shapes = new QueryShapeCache(new QueryCacheInfo("query_shape", "query shape", context, dbSystem), capacity);
+        _writeCache = new PlanCache<WritePlan>(new QueryCacheInfo("write_plan", "ExecuteUpdate/ExecuteDelete plan", context, dbSystem), capacity);
+        Diagnostics.MicroTelemetry.RegisterCache(_cache);
+        Diagnostics.MicroTelemetry.RegisterCache(_shapes);
+        Diagnostics.MicroTelemetry.RegisterCache(_writeCache);
     }
 
     /// <summary>Number of plans compiled so far (used by tests to verify plan caching, QRY-10).</summary>
@@ -34,6 +49,12 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     /// <summary>Number of query shapes cached in front of the plan cache (used by tests).</summary>
     internal int CachedShapeCount => _shapes.Count;
+
+    /// <summary>Number of query plans cached (used by tests).</summary>
+    internal int CachedPlanCount => _cache.Count;
+
+    /// <summary>Number of ExecuteUpdate/ExecuteDelete plans cached (used by tests).</summary>
+    internal int CachedWritePlanCount => _writeCache.Count;
 
     public IEnumerable<TResult> Enumerate<TResult>(MicroContext context, Expression query)
     {
@@ -122,7 +143,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         Expression command = setters is null ? new ExecuteDeleteExpression(query) : new ExecuteUpdateExpression(query, setters);
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(command, context, values);
-        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
+        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
         var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
         ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
         var builder = new StringBuilder();
@@ -134,7 +155,7 @@ internal sealed class QueryPipeline : IQueryPipeline
     {
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(command, context, values);
-        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite);
+        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
         var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
         ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
         return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
@@ -145,10 +166,15 @@ internal sealed class QueryPipeline : IQueryPipeline
         var compilationContext = new QueryCompilationContext(services);
         var preprocessed = new QueryPreprocessor(compilationContext).Process(command);
         var translator = new QueryTranslator(compilationContext);
-        var sqlCommand = translator.TranslateWrite(preprocessed);
+        var sqlCommand = translator.TranslateWrite(preprocessed, out var entityType);
+        compilationContext.ValidateIgnoredQueryFilters();
         sqlCommand = (SqlCommandExpression)new TypeMappingFinalizer(services.Provider.SqlExpressionFactory).Visit(sqlCommand)!;
         sqlCommand = WritePlan.PostProcess(sqlCommand, services.Provider);
-        return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray());
+        sqlCommand = (SqlCommandExpression)new ConstantParameterizer(compilationContext).Visit(sqlCommand);
+        return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray(), entityType)
+        {
+            Tags = TagPrefix.Create(compilationContext.TagParameters),
+        };
     }
 
     /// <summary>
@@ -176,23 +202,29 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
-        var analysis = QueryShapeCache.Analyze(query);
+        var shapes = _shapes;
+        var analysis = QueryShapeCache.Analyze(query, context);
         try
         {
-            if (analysis is { } shape && _shapes.Find(query, shape) is { } entry && TryEvaluate(entry, shape.Slots, context) is { } cached)
+            if (analysis is { } shape)
             {
-                var hit = new QueryContext(context, cached);
-                ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
-                return (entry.Plan, hit);
+                if (shapes.Find(query, shape) is { } entry && TryEvaluate(entry, shape.Slots, context) is { } cached)
+                {
+                    var hit = new QueryContext(context, cached);
+                    ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
+                    return (entry.Plan, hit);
+                }
+
+                shapes.RecordMiss();
             }
 
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             var sources = analysis is null ? null : new List<(Expression, Expression?)>();
             var parameterized = ParameterExtractor.Extract(query, context, values, sources);
-            var plan = _cache.GetOrAdd(parameterized, _compile);
+            var plan = _cache.GetOrAdd(parameterized, _compile, context.Options.Logger);
             if (analysis is { } added)
             {
-                _shapes.TryAdd(query, added, sources!, values.Keys, values.Count, plan);
+                shapes.TryAdd(query, added, sources!, values.Keys, values.Count, plan, context.Options.Logger);
             }
 
             var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
@@ -207,7 +239,8 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     /// <summary>
     /// The parameter values of a cached shape, evaluated from its slots as the extractor would; <see langword="null"/>
-    /// when a captured query no longer has the cached root, which changes the shape (the regular path runs then).
+    /// when a captured query no longer has the cached root, which changes the shape, or belongs to another context
+    /// instance (the regular path runs then, and rejects that, A-5).
     /// </summary>
     private static ParameterValues? TryEvaluate(QueryShapeCache.Entry entry, List<Expression> slots, MicroContext context)
     {
@@ -220,7 +253,10 @@ internal sealed class QueryPipeline : IQueryPipeline
             var inlines = value is IQueryable && typeof(IQueryable).IsAssignableFrom(slot.Type);
             if (entry.Kinds[i] == QueryShapeCache.SlotKind.InlinedRoot)
             {
-                if (!inlines || !entry.Inlined[i]!.Equals(((IQueryable)value!).Expression))
+                if (!inlines
+                    || ((IQueryable)value!).Expression is not EntityQueryRootExpression root
+                    || !entry.Inlined[i]!.Equals(root)
+                    || (root.Context is { } owner && !ReferenceEquals(owner, context)))
                 {
                     return null;
                 }
@@ -245,40 +281,96 @@ internal sealed class QueryPipeline : IQueryPipeline
         var preprocessed = new QueryPreprocessor(compilationContext).Process(query);
         var translator = new QueryTranslator(compilationContext);
         var shaped = translator.Translate(preprocessed);
-        return new PlanCompiler(translator).Compile(shaped);
+        var plan = new PlanCompiler(translator).Compile(shaped);
+
+        // After the plan: Include joins (built by the plan compiler) apply filters too.
+        compilationContext.ValidateIgnoredQueryFilters();
+        return plan;
     }
 }
 
 /// <summary>
-/// Caches compiled query and write plans by the structural shape of the parameterized expression (QRY-10). Bounded:
-/// past 10,000 shapes (queries built from unbounded inputs, e.g. dynamic expression trees) plans are compiled per
-/// execution instead of growing memory without limit.
+/// Caches compiled query and write plans by the structural shape of the parameterized expression (QRY-10). Bounded (A-2):
+/// past <see cref="Capacity"/> plans (queries built from unbounded inputs, e.g. dynamic expression trees) the least
+/// recently used plans are evicted (<see cref="ClockRing{T}"/>), a warning is logged once and misses are counted
+/// (<c>rarugitu.efmicro.query.cache.misses</c>). Hits take no lock.
 /// </summary>
-internal sealed class PlanCache<TPlan>
+internal sealed class PlanCache<TPlan> : IObservedQueryCache
     where TPlan : class
 {
     internal const int MaxEntries = 10_000;
-    private readonly ConcurrentDictionary<Expression, TPlan> _plans = new(ExpressionEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<Expression, Node> _plans = new(ExpressionEqualityComparer.Instance);
+    private readonly ClockRing<Node> _ring = new();
+    private readonly Lock _sync = new();
+    private readonly QueryCacheInfo _info;
     private int _compiled;
+
+    public PlanCache(QueryCacheInfo? info = null, int capacity = MaxEntries)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        _info = info ?? QueryCacheInfo.Unnamed("query_plan");
+        Capacity = capacity;
+    }
+
+    public int Capacity { get; }
 
     public int CompiledCount => _compiled;
 
     public int Count => _plans.Count;
 
-    public TPlan GetOrAdd(Expression query, Func<Expression, TPlan> compile)
+    string IObservedQueryCache.Kind => _info.Kind;
+
+    string IObservedQueryCache.ContextName => _info.ContextName;
+
+    string IObservedQueryCache.DbSystemName => _info.DbSystemName;
+
+    /// <summary>
+    /// The plan of <paramref name="query"/>, compiled on a miss. <paramref name="logger"/> receives the one-time warning when
+    /// the cache is full.
+    /// </summary>
+    public TPlan GetOrAdd(Expression query, Func<Expression, TPlan> compile, Diagnostics.MicroLogger? logger = null)
     {
-        if (_plans.TryGetValue(query, out var plan))
+        if (_plans.TryGetValue(query, out var node))
         {
-            return plan;
+            node.Touch();
+            return node.Plan;
         }
 
-        plan = compile(query);
+        Diagnostics.MicroTelemetry.RecordCacheMiss(this);
+        var plan = compile(query);
         Interlocked.Increment(ref _compiled);
-        if (_plans.Count < MaxEntries)
+        Node? evicted;
+        lock (_sync)
         {
-            _plans.TryAdd(query, plan);
+            if (_plans.TryGetValue(query, out var existing))
+            {
+                // Compiled concurrently by another thread: keep the cached plan.
+                existing.Touch();
+                return existing.Plan;
+            }
+
+            var added = new Node(query, plan);
+            evicted = _ring.Add(added, Capacity);
+            if (evicted is not null)
+            {
+                _plans.TryRemove(new KeyValuePair<Expression, Node>(evicted.Key, evicted));
+            }
+
+            _plans[query] = added;
+        }
+
+        if (evicted is not null)
+        {
+            _info.WarnFull(logger, Capacity);
         }
 
         return plan;
+    }
+
+    private sealed class Node(Expression key, TPlan plan) : CacheEntry
+    {
+        public Expression Key { get; } = key;
+
+        public TPlan Plan { get; } = plan;
     }
 }

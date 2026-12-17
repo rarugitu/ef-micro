@@ -21,6 +21,7 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
     where TEntity : class
 {
     private readonly MicroContext _context;
+    private EntityQueryRootExpression? _expression;
 
     // Keeps the operators expression trees look up by reflection available under NativeAOT (see ExpressionTreeSupport).
     [DynamicDependency(nameof(Internal.ExpressionTreeSupport.PreserveOperators), typeof(Internal.ExpressionTreeSupport))]
@@ -30,7 +31,7 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
     public Type ElementType => typeof(TEntity);
 
     /// <inheritdoc />
-    public Expression Expression => EntityQueryRootExpression.Create<TEntity>();
+    public Expression Expression => _expression ??= EntityQueryRootExpression.Create<TEntity>(_context);
 
     /// <inheritdoc />
     public IQueryProvider Provider => _context.QueryProvider;
@@ -48,12 +49,17 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
     }
 
     /// <summary>Finds an entity by primary key, or returns <see langword="null"/>.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="keyValues"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// The number of values does not match the key, a value is <see langword="null"/>, or a value has the wrong type.
+    /// </exception>
     public ValueTask<TEntity?> FindAsync(object?[]? keyValues, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(keyValues);
         var entityType = _context.Model.GetEntityType(typeof(TEntity));
         var key = entityType.PrimaryKey
                   ?? throw new InvalidOperationException($"EF Micro: FindAsync cannot be used on '{entityType.DisplayName}' because it is keyless.");
-        if (keyValues is null || keyValues.Length != key.Properties.Count)
+        if (keyValues.Length != key.Properties.Count)
         {
             throw new ArgumentException(
                 $"EF Micro: '{entityType.DisplayName}' has a key of {key.Properties.Count} part(s) ({string.Join(", ", key.Properties.Select(p => p.Name))}), but {keyValues?.Length ?? 0} value(s) were passed to FindAsync.",
@@ -65,8 +71,11 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
         for (var i = 0; i < keyValues.Length; i++)
         {
             var property = key.Properties[i];
-            var value = keyValues[i];
-            if (value is not null && ModelFinalizerTypes.Unwrap(value.GetType()) != ModelFinalizerTypes.Unwrap(property.ClrType))
+            var value = keyValues[i]
+                        ?? throw new ArgumentException(
+                            $"EF Micro: key value {i} for '{entityType.DisplayName}.{property.Name}' is null; FindAsync needs a value for every key part.",
+                            nameof(keyValues));
+            if (ModelFinalizerTypes.Unwrap(value.GetType()) != ModelFinalizerTypes.Unwrap(property.ClrType))
             {
                 throw new ArgumentException(
                     $"EF Micro: key value {i} for '{entityType.DisplayName}.{property.Name}' has type '{value.GetType().Name}', but the property is '{property.ClrType.Name}'.",

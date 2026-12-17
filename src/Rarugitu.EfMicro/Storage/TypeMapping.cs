@@ -110,9 +110,23 @@ public abstract class TypeMapping
         return Converter is null ? value : Converter.ConvertFromProvider(value);
     }
 
-    /// <summary>Converts a model value to the provider value (applies the converter).</summary>
+    /// <summary>
+    /// Converts a model value to the value sent to the database: applies the converter, then the store type's rules
+    /// (<see cref="NormalizeProviderValue"/>). Every sending path uses it: parameters, collection elements, literals and
+    /// <c>ToQueryString</c> declarations, so a value the store type cannot hold fails the same way everywhere.
+    /// </summary>
     public object? ToProviderValue(object? value)
-        => value is null || Converter is null ? value : Converter.ConvertToProvider(value);
+    {
+        var providerValue = value is null || Converter is null ? value : Converter.ConvertToProvider(value);
+        return providerValue is null ? null : NormalizeProviderValue(providerValue);
+    }
+
+    /// <summary>
+    /// Applies the store type's rules to a non-null provider value before it is sent (for example, PostgreSQL's
+    /// <c>timestamp with time zone</c> takes UTC date-times only). Throws <see cref="InvalidOperationException"/> when the
+    /// store type cannot hold the value. The default returns the value unchanged.
+    /// </summary>
+    protected virtual object NormalizeProviderValue(object providerValue) => providerValue;
 
     /// <summary>Converts a provider value to the model value (applies the converter).</summary>
     public object? FromProviderValue(object? value)

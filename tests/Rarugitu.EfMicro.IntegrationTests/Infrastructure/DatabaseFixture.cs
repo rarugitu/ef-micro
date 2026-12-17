@@ -1,7 +1,6 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Npgsql;
-using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Infrastructure;
@@ -76,16 +75,18 @@ public sealed class PostgreSqlFixture : IDatabaseFixture, IAsyncLifetime
 }
 
 /// <summary>
-/// SQL Server in Docker via Testcontainers, only when <c>EFMICRO_SQLSERVER=1</c> (the image is x64-only, so it is
-/// skipped on arm64 development machines). Otherwise every test using it is skipped with a clear reason.
+/// SQL Server, only when <c>EFMICRO_SQLSERVER=1</c> (Testcontainers; the image is x64-only) or when
+/// <c>EFMICRO_SQLSERVER_CONNECTION</c> names an existing server (see <see cref="SqlServerTestDatabase"/>). Otherwise
+/// every test using it is skipped with a clear reason.
 /// </summary>
 public sealed class SqlServerFixture : IDatabaseFixture, IAsyncLifetime
 {
-    public const string SkipReason = "SQL Server integration tests run only when EFMICRO_SQLSERVER=1 (the SQL Server image needs an x64 Docker host).";
+    public const string SkipReason = "SQL Server integration tests run only when EFMICRO_SQLSERVER=1 (the SQL Server image needs an x64 Docker host) or EFMICRO_SQLSERVER_CONNECTION names a server.";
 
-    private MsSqlContainer? _container;
+    private SqlServerTestDatabase? _database;
 
-    public static bool IsEnabled => Environment.GetEnvironmentVariable("EFMICRO_SQLSERVER") == "1";
+    public static bool IsEnabled =>
+        Environment.GetEnvironmentVariable("EFMICRO_SQLSERVER") == "1" || SqlServerTestDatabase.ExternalServer is not null;
 
     public ProviderKind Provider => ProviderKind.SqlServer;
 
@@ -96,9 +97,8 @@ public sealed class SqlServerFixture : IDatabaseFixture, IAsyncLifetime
             return;
         }
 
-        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-        await _container.StartAsync();
-        await using var connection = new SqlConnection(_container.GetConnectionString());
+        _database = await SqlServerTestDatabase.CreateAsync("EfMicroShop");
+        await using var connection = new SqlConnection(_database.ConnectionString);
         await connection.OpenAsync();
         await SchemaScript.RunAsync(connection, "SqlServer.sql");
     }
@@ -106,7 +106,7 @@ public sealed class SqlServerFixture : IDatabaseFixture, IAsyncLifetime
     public ShopContext CreateContext(Guid? tenantId = null, Action<MicroContextOptionsBuilder>? configure = null)
     {
         Assert.SkipUnless(IsEnabled, SkipReason);
-        var builder = new MicroContextOptionsBuilder<ShopContext>().UseSqlServer(_container!.GetConnectionString());
+        var builder = new MicroContextOptionsBuilder<ShopContext>().UseSqlServer(_database!.ConnectionString);
         configure?.Invoke(builder);
         return new(builder.Options, ProviderKind.SqlServer, tenantId ?? TestData.DefaultTenant);
     }
@@ -114,14 +114,14 @@ public sealed class SqlServerFixture : IDatabaseFixture, IAsyncLifetime
     public DbConnection CreateConnection()
     {
         Assert.SkipUnless(IsEnabled, SkipReason);
-        return new SqlConnection(_container!.GetConnectionString());
+        return new SqlConnection(_database!.ConnectionString);
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_container is not null)
+        if (_database is not null)
         {
-            await _container.DisposeAsync();
+            await _database.DisposeAsync();
         }
     }
 }

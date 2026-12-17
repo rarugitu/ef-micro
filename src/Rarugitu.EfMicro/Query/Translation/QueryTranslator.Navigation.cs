@@ -109,9 +109,15 @@ internal sealed partial class QueryTranslator
     }
 
     /// <summary>
-    /// Joins a reference navigation (REL-2): INNER JOIN when the relationship is required, LEFT JOIN when it is optional,
-    /// the source may be absent or the target has query filters (then the target is a filtered derived table).
-    /// Reference joins never change the number of rows, so they can be added to any query.
+    /// Joins a reference navigation (REL-2): INNER JOIN when the relationship is required, LEFT JOIN when it is optional
+    /// or the source may be absent. A target with query filters is joined as a filtered derived table; a required
+    /// navigation still uses an INNER JOIN, as in EF Core, so a dependent whose principal is filtered out is filtered
+    /// out too (it never shows a null required navigation). Apart from that case, reference joins never change the
+    /// number of rows, so they can be added to any query. The filtered INNER JOIN removes rows, so it must apply to the
+    /// query's result rows: a query that cannot take joins (paged, DISTINCT, set operation) is pushed down before the
+    /// navigation is bound (<see cref="UsesFilteredRequiredReference"/> in Select, <see cref="IncludesFilteredRequiredReference(Expression)"/>
+    /// for Include), as Join and SelectMany are (Q-1): the page is taken first, then rows with a hidden principal are
+    /// dropped, as in EF Core.
     /// </summary>
     internal EntityBinding BindReferenceNavigation(EntityBinding source, INavigation navigation)
     {
@@ -122,7 +128,7 @@ internal sealed partial class QueryTranslator
 
         var targetType = navigation.TargetEntityType;
         var filtered = _context.ActiveFilters(targetType).Any();
-        var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired || filtered;
+        var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired;
         TableExpressionBase table;
         IReadOnlyDictionary<IProperty, SqlExpression> columns;
         if (filtered)
@@ -149,6 +155,66 @@ internal sealed partial class QueryTranslator
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
         source.JoinedReferences[navigation] = target;
         return target;
+    }
+
+    /// <summary>Whether binding <paramref name="navigation"/> joins a filtered target with an INNER JOIN (which removes rows).</summary>
+    private bool IsFilteredRequiredReference(INavigation navigation)
+        => !navigation.IsCollection && navigation.IsOnDependent && navigation.ForeignKey.IsRequired
+           && _context.ActiveFilters(navigation.TargetEntityType).Any();
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> (a lambda body before binding) reads a required reference navigation to an
+    /// entity type with query filters (<c>r.Doc.Title</c>). Errs on the side of true: the result only decides a push-down.
+    /// </summary>
+    internal bool UsesFilteredRequiredReference(Expression expression)
+    {
+        var finder = new FilteredReferenceFinder(this);
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    /// <summary>Whether an entity in <paramref name="projection"/> includes a reference joined with a filtered INNER JOIN.</summary>
+    internal bool IncludesFilteredRequiredReference(Expression projection)
+    {
+        var finder = new FilteredReferenceFinder(this);
+        finder.Visit(projection);
+        return finder.Found;
+    }
+
+    private bool IncludesFilteredRequiredReference(IncludeNode node)
+        => node.Children.Any(child => !child.Navigation!.IsCollection
+                                      && (IsFilteredRequiredReference(child.Navigation) || IncludesFilteredRequiredReference(child)));
+
+    private sealed class FilteredReferenceFinder(QueryTranslator translator) : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        public override Expression? Visit(Expression? node) => Found ? node : base.Visit(node);
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression is not null
+                && translator._context.Model.FindEntityType(node.Expression.Type) is { } entityType
+                && entityType.FindNavigation(node.Member.Name) is { } navigation
+                && translator.IsFilteredRequiredReference(navigation))
+            {
+                Found = true;
+                return node;
+            }
+
+            return base.VisitMember(node);
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            // Included references of an entity in a translated projection are joined to the same query.
+            if (node is EntityBinding entity && translator.IncludesFilteredRequiredReference(entity.Includes))
+            {
+                Found = true;
+            }
+
+            return node;
+        }
     }
 
     // ------------------------------------------------------------------ Include
@@ -290,7 +356,34 @@ internal sealed partial class QueryTranslator
             };
         }
 
+        // Q-8: an element whose included required principal is filtered out is dropped by an INNER JOIN inside the
+        // collection's query (after its page), so single and split queries agree; in a single query the element is
+        // joined with a LEFT JOIN, where the reference join would only null the navigation. The collection's query
+        // projects the joined principal's columns too, and the plan compiler reads the included reference from them
+        // (the join is reused, not repeated: PlanCompiler.JoinCollection).
+        if (query.Projection is EntityBinding && IncludesFilteredRequiredReference(node))
+        {
+            if (!query.CanAddJoins)
+            {
+                // A principal the collection's own Where/OrderBy joined (before its page) is read from the page.
+                query = Pushdown(query, includedReferences: node);
+            }
+
+            BindFilteredRequiredReferences((EntityBinding)query.Projection, node);
+        }
+
         return query;
+    }
+
+    private void BindFilteredRequiredReferences(EntityBinding entity, IncludeNode node)
+    {
+        foreach (var child in node.Children)
+        {
+            if (!child.Navigation!.IsCollection && (IsFilteredRequiredReference(child.Navigation) || IncludesFilteredRequiredReference(child)))
+            {
+                BindFilteredRequiredReferences(BindReferenceNavigation(entity, child.Navigation), child);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ pushdown
@@ -300,7 +393,14 @@ internal sealed partial class QueryTranslator
     /// result rows (operators after Take/Skip/Distinct/GroupBy). Every SQL value the projection, the identifier, the
     /// orderings and correlated collection queries use is projected under a unique name and remapped.
     /// </summary>
-    internal ShapedQuery Pushdown(ShapedQuery query, bool keepOrderings = true)
+    /// <param name="query">The query to wrap.</param>
+    /// <param name="keepOrderings">Whether the outer query keeps the orderings.</param>
+    /// <param name="includedReferences">
+    /// For an included collection's query (its projection an entity): the Include node whose reference children already
+    /// joined inside the query (<see cref="EntityBinding.JoinedReferences"/>) stay readable from the derived table, so
+    /// they are not joined again (Q-8). Other joined references are dropped, as for any push-down.
+    /// </param>
+    internal ShapedQuery Pushdown(ShapedQuery query, bool keepOrderings = true, IncludeNode? includedReferences = null)
     {
         if (query.IsGrouping)
         {
@@ -322,6 +422,11 @@ internal sealed partial class QueryTranslator
 
         var remapper = new PushdownRemapper(this, alias, AliasesOf(select), outer);
         outer.Projection = remapper.Visit(query.Projection)!;
+        if (includedReferences is not null && query.Projection is EntityBinding source && outer.Projection is EntityBinding pushed)
+        {
+            CarryIncludedReferences(source, pushed, includedReferences, joined => (EntityBinding)remapper.Visit(joined)!);
+        }
+
         outer.Identifier = query.Identifier?.Select(e => (SqlExpression)remapper.Remap(e, null)).ToList();
         var paged = select.Limit is not null || select.Offset is not null;
         var orderings = keepOrderings
@@ -337,6 +442,25 @@ internal sealed partial class QueryTranslator
         var inner = select.WithProjections(projections).WithOrderings(paged ? select.Orderings : []).WithAlias(alias).WithTags([]);
         outer.Select = new SelectExpression([], [inner], orderings: orderings);
         return outer;
+    }
+
+    /// <summary>
+    /// Copies to <paramref name="target"/> (<paramref name="source"/> read through other SQL: a derived table, or the
+    /// nullable side of an outer join) the references of <paramref name="source"/> that <paramref name="node"/> includes
+    /// and that are already joined, each converted by <paramref name="map"/>, and theirs in turn. Binding such a
+    /// navigation on <paramref name="target"/> then reads the joined values instead of joining the table again.
+    /// </summary>
+    internal static void CarryIncludedReferences(EntityBinding source, EntityBinding target, IncludeNode node, Func<EntityBinding, EntityBinding> map)
+    {
+        foreach (var child in node.Children)
+        {
+            if (!child.Navigation!.IsCollection && source.JoinedReferences.TryGetValue(child.Navigation, out var joined))
+            {
+                var mapped = map(joined);
+                target.JoinedReferences[child.Navigation] = mapped;
+                CarryIncludedReferences(joined, mapped, child, map);
+            }
+        }
     }
 
     /// <summary>The aliases of the tables in a SELECT's FROM clause (including joined ones).</summary>

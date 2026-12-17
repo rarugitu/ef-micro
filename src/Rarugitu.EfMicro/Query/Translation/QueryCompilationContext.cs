@@ -3,6 +3,7 @@ using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.Query.Translation;
 
@@ -24,7 +25,9 @@ internal sealed class QueryCompilationContext(ContextServices services)
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<string> _filterNamesInQuery = new(StringComparer.Ordinal);
     private int _filterParameterCount;
+    private int _constantParameterCount;
 
     public ContextServices Services { get; } = services;
 
@@ -43,7 +46,14 @@ internal sealed class QueryCompilationContext(ContextServices services)
     /// <summary>Set by <c>AsSplitQuery()</c>/<c>AsSingleQuery()</c>; <see langword="null"/> means the default (single).</summary>
     public bool? SplitQuery { get; set; }
 
+    /// <summary>Literal <c>TagWith</c> texts, rendered into the plan's SQL.</summary>
     public List<string> Tags { get; } = [];
+
+    /// <summary>
+    /// The parameters holding <c>TagWith</c> texts, in call order (A-2): the extractor turns each tag into a value, so a
+    /// tag does not make a new plan; the plan renders the comments per execution (<c>TagPrefix</c>).
+    /// </summary>
+    public List<string> TagParameters { get; } = [];
 
     /// <summary>Parameters computed per execution, by name.</summary>
     public Dictionary<string, RuntimeParameter> RuntimeParameters { get; } = new(StringComparer.Ordinal);
@@ -64,9 +74,52 @@ internal sealed class QueryCompilationContext(ContextServices services)
 
     /// <summary>The query filters that apply to <paramref name="entityType"/> after IgnoreQueryFilters.</summary>
     public IEnumerable<IQueryFilter> ActiveFilters(IEntityType entityType)
-        => IgnoreAllQueryFilters
+    {
+        foreach (var filter in entityType.QueryFilters)
+        {
+            if (filter.Name is not null)
+            {
+                _filterNamesInQuery.Add(filter.Name);
+            }
+        }
+
+        return IgnoreAllQueryFilters
             ? []
             : entityType.QueryFilters.Where(f => f.Name is null || !IgnoredQueryFilters.Contains(f.Name));
+    }
+
+    /// <summary>
+    /// After translation: every name passed to <c>IgnoreQueryFilters(names)</c> must be the name of a filter of an
+    /// entity type in the query (a typo would otherwise silently keep the filter).
+    /// </summary>
+    public void ValidateIgnoredQueryFilters()
+    {
+        var unknown = IgnoredQueryFilters.Where(n => !_filterNamesInQuery.Contains(n)).Order(StringComparer.Ordinal).ToList();
+        if (unknown.Count == 0)
+        {
+            return;
+        }
+
+        var known = _filterNamesInQuery.Count == 0
+            ? "The entity types in this query have no named query filters."
+            : $"The named filters of the entity types in this query are: {string.Join(", ", _filterNamesInQuery.Order(StringComparer.Ordinal).Select(n => $"'{n}'"))}.";
+        throw new InvalidOperationException(
+            $"EF Micro: IgnoreQueryFilters names the query filter{(unknown.Count == 1 ? "" : "s")} {string.Join(", ", unknown.Select(n => $"'{n}'"))}, "
+            + $"but no entity type in this query has a filter with {(unknown.Count == 1 ? "that name" : "those names")}. {known}");
+    }
+
+    /// <summary>
+    /// Registers a parameter holding the value of a constant, or the values of a list of constants (S-5): <c>__0</c>,
+    /// <c>__1</c>, ... Other parameter names start with <c>__</c> and a letter or underscore (<c>__name_N</c>,
+    /// <c>__ef_filter_name_N</c>, and names derived from them such as list elements <c>__ids_0_3</c>), so these names, and
+    /// the element names derived from them (<c>__0_3</c>), never collide with them.
+    /// </summary>
+    public SqlParameterExpression AddConstantParameter(object value, Type type, TypeMapping? typeMapping)
+    {
+        var name = "__" + _constantParameterCount++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        RuntimeParameters.TryAdd(name, new RuntimeParameter(name, (_, _) => value));
+        return new SqlParameterExpression(name, type, typeMapping, isNullable: false);
+    }
 
     /// <summary>Registers a runtime parameter (once per name) and returns its SQL parameter.</summary>
     public SqlParameterExpression AddRuntimeParameter(string name, Type type, Func<MicroContext, IReadOnlyDictionary<string, object?>, object?> compute, bool isNullable = true)

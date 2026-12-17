@@ -5,13 +5,43 @@
     and a tag whose major is different fails the pack, so a version can never disagree with the target framework.
   -->
   <PropertyGroup Condition="'$(IsPackable)' == 'true'">
-    <_EfMicroDotNetMajor>$([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)', 1))</_EfMicroDotNetMajor>
+    <_EfMicroPackageTargetFramework>$(TargetFramework)</_EfMicroPackageTargetFramework>
+  </PropertyGroup>
+
+  <!--
+    A project shipped inside a package (the source generator, in Rarugitu.EfMicro) sets EfMicroPackageTargetFramework to
+    that package's target framework, so its assembly version and GeneratedCode stamp are the package's version (G-8).
+  -->
+  <PropertyGroup Condition="'$(IsPackable)' != 'true' and '$(EfMicroPackageTargetFramework)' != ''">
+    <_EfMicroPackageTargetFramework>$(EfMicroPackageTargetFramework)</_EfMicroPackageTargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_EfMicroPackageTargetFramework)' != ''">
+    <_EfMicroDotNetMajor>$([MSBuild]::GetTargetFrameworkVersion('$(_EfMicroPackageTargetFramework)', 1))</_EfMicroDotNetMajor>
     <MinVerMinimumMajorMinor>$(_EfMicroDotNetMajor).0</MinVerMinimumMajorMinor>
   </PropertyGroup>
 
-  <Target Name="CheckVersionMatchesDotNetMajor" AfterTargets="MinVer" Condition="'$(IsPackable)' == 'true'">
+  <Target Name="CheckVersionMatchesDotNetMajor" AfterTargets="MinVer" Condition="'$(_EfMicroPackageTargetFramework)' != ''">
     <Error Condition="'$(MinVerMajor)' != '$(_EfMicroDotNetMajor)'"
-           Text="EF Micro: version $(MinVerVersion) does not match $(TargetFramework). The major version must be $(_EfMicroDotNetMajor) (tag v$(_EfMicroDotNetMajor).x.y)." />
+           Text="EF Micro: version $(MinVerVersion) does not match $(_EfMicroPackageTargetFramework). The major version must be $(_EfMicroDotNetMajor) (tag v$(_EfMicroDotNetMajor).x.y)." />
+  </Target>
+
+  <!--
+    The package README is a copy of the repository README with relative links made absolute: nuget.org shows it without
+    the repository, where "[MIT](LICENSE)" would be a dead link (G-8).
+  -->
+  <Target Name="EfMicroPackageReadme" BeforeTargets="_GetPackageFiles;GenerateNuspec" Condition="'$(IsPackable)' == 'true'">
+    <PropertyGroup>
+      <_EfMicroReadmeSource>$(MSBuildThisFileDirectory)README.md</_EfMicroReadmeSource>
+      <_EfMicroReadmeCopy>$(IntermediateOutputPath)package/README.md</_EfMicroReadmeCopy>
+      <_EfMicroReadmeText>$([System.IO.File]::ReadAllText('$(_EfMicroReadmeSource)'))</_EfMicroReadmeText>
+      <_EfMicroReadmeText>$([System.Text.RegularExpressions.Regex]::Replace($(_EfMicroReadmeText), '\]\((?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/)([^)\s]+)\)', ']($(PackageProjectUrl)/blob/main/$1)'))</_EfMicroReadmeText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_EfMicroReadmeCopy)" Lines="$([MSBuild]::Escape('$(_EfMicroReadmeText)'))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <None Remove="$(_EfMicroReadmeSource)" />
+      <None Include="$(_EfMicroReadmeCopy)" Pack="true" PackagePath="/" Visible="false" />
+    </ItemGroup>
   </Target>
 
   <!--

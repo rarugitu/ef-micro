@@ -1,4 +1,3 @@
-using Npgsql;
 using Rarugitu.EfMicro.AotSample.Model;
 
 namespace Rarugitu.EfMicro.AotSample;
@@ -22,7 +21,7 @@ internal static class SampleData
 /// <summary>Creates a fresh schema (the library never creates schema; the sample uses ADO.NET for it).</summary>
 internal sealed class SchemaSection : ISampleSection
 {
-    private const string Sql = """
+    private const string PostgreSql = """
         DROP SCHEMA IF EXISTS aot_sample CASCADE;
         CREATE SCHEMA aot_sample;
         CREATE TABLE aot_sample.catalog_products (
@@ -82,16 +81,93 @@ internal sealed class SchemaSection : ISampleSection
             GROUP BY c.id;
         """;
 
+    /// <summary>T-SQL batches: CREATE SCHEMA and CREATE VIEW must each start a batch.</summary>
+    private static readonly string[] SqlServer =
+    [
+        """
+        DROP VIEW IF EXISTS aot_sample.customer_totals;
+        DROP TABLE IF EXISTS aot_sample.order_lines, aot_sample.orders, aot_sample.customers, aot_sample.product_tags,
+            aot_sample.catalog_products, aot_sample.tags, aot_sample.notes, aot_sample.documents, aot_sample.folders,
+            aot_sample.accounts, aot_sample.warehouses;
+        DROP SCHEMA IF EXISTS aot_sample;
+        """,
+        "CREATE SCHEMA aot_sample;",
+        """
+        CREATE TABLE aot_sample.catalog_products (
+            id int IDENTITY PRIMARY KEY,
+            name nvarchar(100) NOT NULL,
+            price decimal(10, 2) NOT NULL,
+            is_active bit NOT NULL,
+            status nvarchar(20) NOT NULL,
+            size_width int NOT NULL,
+            size_height int NOT NULL);
+        CREATE TABLE aot_sample.customers (
+            id int IDENTITY PRIMARY KEY,
+            name nvarchar(200) NOT NULL,
+            address_street nvarchar(200) NOT NULL,
+            address_city nvarchar(200) NOT NULL,
+            address_post_code nvarchar(20) NULL,
+            row_version rowversion NOT NULL);
+        CREATE TABLE aot_sample.orders (
+            id int IDENTITY PRIMARY KEY,
+            customer_id int NOT NULL REFERENCES aot_sample.customers (id),
+            total decimal(18, 2) NOT NULL,
+            placed_at datetimeoffset NOT NULL);
+        CREATE TABLE aot_sample.tags (id uniqueidentifier PRIMARY KEY, label nvarchar(200) NOT NULL);
+        CREATE TABLE aot_sample.notes (id int IDENTITY PRIMARY KEY, text nvarchar(200) NOT NULL);
+        CREATE TABLE aot_sample.product_tags (product_id int NOT NULL, tag_id uniqueidentifier NOT NULL, PRIMARY KEY (product_id, tag_id));
+        CREATE TABLE aot_sample.order_lines (
+            id int IDENTITY PRIMARY KEY,
+            order_id int NOT NULL REFERENCES aot_sample.orders (id) ON DELETE CASCADE,
+            sku nvarchar(50) NOT NULL,
+            quantity int NOT NULL,
+            unit_price decimal(10, 2) NOT NULL);
+        CREATE TABLE aot_sample.folders (id int IDENTITY PRIMARY KEY, name nvarchar(200) NOT NULL);
+        CREATE TABLE aot_sample.documents (
+            id int IDENTITY PRIMARY KEY,
+            folder_id int NOT NULL REFERENCES aot_sample.folders (id),
+            title nvarchar(200) NOT NULL,
+            is_deleted bit NOT NULL,
+            tenant_id int NOT NULL,
+            flags int NOT NULL,
+            created_at datetime2 NOT NULL);
+        CREATE TABLE aot_sample.accounts (
+            id int IDENTITY PRIMARY KEY,
+            owner nvarchar(200) NOT NULL,
+            balance decimal(12, 2) NOT NULL,
+            version int NOT NULL);
+        CREATE TABLE aot_sample.warehouses (
+            id int IDENTITY PRIMARY KEY,
+            name nvarchar(200) NOT NULL,
+            site_city nvarchar(200) NOT NULL,
+            site_location_lat float NOT NULL,
+            site_location_lng float NOT NULL,
+            manager_name nvarchar(200) NULL,
+            manager_phone nvarchar(50) NULL,
+            opened_on date NOT NULL);
+        """,
+        """
+        CREATE VIEW aot_sample.customer_totals AS
+            SELECT c.id AS customer_id, COUNT_BIG(o.id) AS order_count, COALESCE(SUM(o.total), 0) AS total_spent
+            FROM aot_sample.customers c LEFT JOIN aot_sample.orders o ON o.customer_id = c.id
+            GROUP BY c.id;
+        """,
+    ];
+
     public string Name => "Schema setup";
 
     public bool NeedsDatabase => true;
 
     public async Task RunAsync(SampleRunner runner)
     {
-        await using var connection = new NpgsqlConnection(runner.ConnectionString);
+        await using var connection = SampleDatabase.CreateConnection(runner.ConnectionString);
         await connection.OpenAsync();
-        await using var command = new NpgsqlCommand(Sql, connection);
-        await command.ExecuteNonQueryAsync();
+        foreach (var batch in SampleDatabase.IsSqlServer ? SqlServer : [PostgreSql])
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = batch;
+            await command.ExecuteNonQueryAsync();
+        }
     }
 }
 
@@ -113,7 +189,7 @@ internal sealed class InsertSection : ISampleSection
         var customer = new Customer { Name = "Ada", Address = new Address("1 Main St", "Oslo") { PostCode = "0150" } };
         await db.Customers.InsertAsync(customer);
         runner.Check(customer.Id.Value > 0, "identity read back through the strongly typed id converter");
-        runner.Check(customer.Version != 0, "xmin row version read back");
+        runner.Check(SampleDatabase.RowVersion(customer) is not null, "row version read back");
 
         var order = new Order { CustomerId = customer.Id, Total = 99.90m, PlacedAt = DateTimeOffset.UtcNow };
         await db.Orders.InsertAsync(order);
@@ -121,7 +197,7 @@ internal sealed class InsertSection : ISampleSection
 
         var tag = new Tag(Guid.Empty, "aot");
         await db.Tags.InsertAsync(tag);
-        runner.Check(tag.Id != Guid.Empty && tag.Id.Version == 7, "client-generated version 7 Guid set through an init accessor");
+        runner.Check(SampleDatabase.IsGeneratedGuidKey(tag.Id), "client-generated Guid key set through an init accessor");
 
         var note = new Note("hello from NativeAOT");
         await db.Notes.InsertAsync(note);
@@ -201,13 +277,8 @@ internal sealed class ConverterSection : ISampleSection
         await using var db = runner.CreateContext();
         runner.Equal(1, await db.Products.CountAsync(p => p.Status == ProductStatus.Active), "enum stored as text in a predicate");
 
-        await using (var connection = new NpgsqlConnection(runner.ConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = new NpgsqlCommand("SELECT status FROM aot_sample.catalog_products WHERE id = $1", connection);
-            command.Parameters.Add(new NpgsqlParameter { Value = SampleData.Product.Id });
-            runner.Equal("Active", (string?)await command.ExecuteScalarAsync(), "enum column holds the name");
-        }
+        var status = await SampleDatabase.ScalarAsync(runner.ConnectionString, "SELECT status FROM aot_sample.catalog_products WHERE id = @id", SampleData.Product.Id);
+        runner.Equal("Active", status as string, "enum column holds the name");
 
         var customerId = SampleData.Customer.Id;
         var order = await db.Orders.FirstOrDefaultAsync(o => o.CustomerId == customerId);
@@ -232,7 +303,7 @@ internal sealed class MemberAccessSection : ISampleSection
         runner.Equal(SampleData.Tag, tag, "positional record loaded through its constructor");
 
         var customer = await db.Customers.FirstAsync(c => c.Name == "Ada");
-        runner.Equal(SampleData.Customer.Version, customer.Version, "private-setter row version loaded");
+        runner.Equal(SampleDatabase.RowVersion(SampleData.Customer), SampleDatabase.RowVersion(customer), "private-setter row version loaded");
         runner.Equal(SampleData.Product.Id, (await db.Products.FirstAsync(p => p.Name == "AOT widget")).Id, "private-setter key loaded");
     }
 }

@@ -14,7 +14,9 @@ namespace Rarugitu.EfMicro.Generator
     /// properties and <c>Entity&lt;T&gt;()</c> calls (typed accessors with <c>[UnsafeAccessor]</c> for non-public members,
     /// constructor candidates, collection factories, nullability);</item>
     /// <item>a <c>GeneratedContextInfo&lt;TContext&gt;</c> with the sets, their initializers and the discovered
-    /// <c>IEntityTypeConfiguration&lt;T&gt;</c> classes for the types the context reaches.</item>
+    /// <c>IEntityTypeConfiguration&lt;T&gt;</c> classes for the types the context reaches;</item>
+    /// <item>one registration per value type that queries may project into collections (NativeAOT, see
+    /// <see cref="CollectionElementExtractor"/>).</item>
     /// </list>
     /// Everything registers with <c>Rarugitu.EfMicro.Internal.GeneratedCodeRegistry</c> from <c>[ModuleInitializer]</c>s.
     /// </summary>
@@ -55,12 +57,13 @@ namespace Rarugitu.EfMicro.Generator
                     .OrderBy(m => m.FullyQualifiedName, StringComparer.Ordinal)
                     .ToEquatableArray());
 
-            // One output per registrable context, with the configurations that apply to it.
+            // One output per context, with the configurations that apply to it. A context generated code cannot describe
+            // (generic, not nameable, or with a set of a type that is not) gets only its configurations registered.
             var contextOutputs = contexts
                 .Combine(configurations)
                 .SelectMany(static (pair, _) => pair.Left
-                    .Where(c => c.CanRegister)
                     .Select(c => new ContextOutput(c, SelectConfigurations(c, pair.Right)))
+                    .Where(o => o.Context.CanRegister || o.Configurations.Count > 0)
                     .ToImmutableArray())
                 .Combine(enabled);
 
@@ -85,15 +88,53 @@ namespace Rarugitu.EfMicro.Generator
                     spc.AddSource(SourceEmitter.EntityHintName(pair.Left), SourceEmitter.EmitEntity(pair.Left));
                 }
             });
+
+            // Value types that queries may project into collections, for NativeAOT (one output per assembly).
+            var collectionElements = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => CollectionElementExtractor.IsCandidate(node),
+                    static (syntaxContext, cancellationToken) => CollectionElementExtractor.Extract(syntaxContext, cancellationToken))
+                .Where(static model => model.Types.Count > 0)
+                .Collect()
+                .Select(static (found, _) => new CollectionElementsModel(
+                    found.SelectMany(m => m.Types).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray(),
+                    found.SelectMany(m => m.SuppressedDiagnostics).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray()))
+                .Combine(enabled);
+
+            context.RegisterSourceOutput(collectionElements, static (spc, pair) =>
+            {
+                if (pair.Right && pair.Left.Types.Count > 0)
+                {
+                    spc.AddSource(SourceEmitter.CollectionElementsHintName, SourceEmitter.EmitCollectionElements(pair.Left));
+                }
+            });
         }
 
-        private static EquatableArray<ConfigurationModel> SelectConfigurations(ContextModel context, EquatableArray<ConfigurationModel> configurations)
+        /// <summary>
+        /// The configuration classes applied to a context automatically (MAP-3, S-2): for each entity type the context reaches
+        /// and does not configure by hand with a configuration class, every applicable class for that type, in ordinal order
+        /// of the classes' full names (so the last one wins where they conflict; <c>OnModelCreating</c> runs after all of them).
+        /// </summary>
+        private static EquatableArray<AppliedConfiguration> SelectConfigurations(ContextModel context, EquatableArray<ConfigurationModel> configurations)
         {
             var reachable = new HashSet<string>(context.ReachableTypes, StringComparer.Ordinal);
-            var manual = new HashSet<string>(context.ManuallyAppliedConfigurations, StringComparer.Ordinal);
-            return configurations
-                .Where(c => c.CanApply && !manual.Contains(c.FullyQualifiedName) && c.EntityTypes.Any(reachable.Contains))
-                .ToEquatableArray();
+            var manual = new HashSet<string>(context.ManuallyConfiguredEntities, StringComparer.Ordinal);
+            var result = new List<AppliedConfiguration>();
+            foreach (var configuration in configurations)
+            {
+                if (!configuration.CanApply)
+                {
+                    continue;
+                }
+
+                var entityTypes = configuration.EntityTypes.Where(t => reachable.Contains(t) && !manual.Contains(t)).ToEquatableArray();
+                if (entityTypes.Count > 0)
+                {
+                    result.Add(new AppliedConfiguration(configuration, entityTypes));
+                }
+            }
+
+            return result.ToEquatableArray();
         }
 
         private static ImmutableArray<EntityModel> MergeEntities(EquatableArray<ContextModel> contexts)
@@ -110,6 +151,6 @@ namespace Rarugitu.EfMicro.Generator
             return result.Values.ToImmutableArray();
         }
 
-        private sealed record ContextOutput(ContextModel Context, EquatableArray<ConfigurationModel> Configurations);
+        private sealed record ContextOutput(ContextModel Context, EquatableArray<AppliedConfiguration> Configurations);
     }
 }

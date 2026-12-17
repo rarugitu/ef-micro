@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -100,11 +101,15 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    /// <summary>C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>.</summary>
+    /// <summary>
+    /// C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>. The predicate is typed
+    /// <c>bool?</c>, so as a value it keeps its NULL (it is not read as false like a <c>bool</c> predicate).
+    /// </summary>
     private SqlExpression LiftedNotEqual(SqlExpression left, SqlExpression right)
     {
         (left, right) = BooleanOperands(left, right);
-        return Sql.NotEqual(left, right);
+        var notEqual = Sql.NotEqual(left, right);
+        return new SqlBinaryExpression(notEqual.OperatorType, notEqual.Left, notEqual.Right, typeof(bool?), notEqual.TypeMapping);
     }
 
     private static bool IsEnumStoredAsText(SqlExpression sql)
@@ -113,6 +118,13 @@ internal sealed partial class QueryTranslator
            && converter.ProviderClrType == typeof(string);
 
     private static bool IsBooleanType(Type type) => type == typeof(bool) || type == typeof(bool?);
+
+    /// <summary>Whether <paramref name="sql"/> is a value-converted column or value stored as something other than an integer.</summary>
+    private static bool IsStoredAsNonInteger(SqlExpression sql)
+        => sql.TypeMapping?.Converter is { } converter
+           && (Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType) is var provider
+           && provider != typeof(int) && provider != typeof(long) && provider != typeof(short) && provider != typeof(byte)
+           && provider != typeof(sbyte) && provider != typeof(ushort) && provider != typeof(uint) && provider != typeof(ulong);
 
     private static bool IsConvertedBoolean(Storage.TypeMapping mapping) => mapping.Converter is not null && mapping.ProviderClrType != typeof(bool);
 
@@ -246,6 +258,19 @@ internal sealed partial class QueryTranslator
                     return new ComplexBinding(nested, complex.Columns, complex.IsNullable || nested.IsNullable);
                 }
 
+                // An optional struct (Size? Opt): Opt.HasValue is "some column is not NULL" (as Opt != null); Opt.Value
+                // is the struct, whose members read the same columns.
+                if (Nullable.GetUnderlyingType(complex.Type) is { } structType && member.DeclaringType == complex.Type)
+                {
+                    switch (member.Name)
+                    {
+                        case nameof(Nullable<int>.HasValue):
+                            return new ScalarBinding(Sql.Not(StructuralEquality(complex, Expression.Constant(null, complex.Type), origin)), typeof(bool));
+                        case nameof(Nullable<int>.Value):
+                            return new ComplexBinding(complex.ComplexProperty, complex.Columns, complex.IsNullable, structType);
+                    }
+                }
+
                 throw TranslationErrors.Untranslatable(origin, $"'{complex.ComplexType.DisplayName}.{member.Name}' is not a mapped property.");
             }
 
@@ -351,6 +376,11 @@ internal sealed partial class QueryTranslator
                 return TranslateSql(resolved);
             }
 
+            if (TranslateTimeSpanTotal(member) is { } total)
+            {
+                return total;
+            }
+
             var declaringType = member.Expression.Type;
             if (Nullable.GetUnderlyingType(declaringType) is not null)
             {
@@ -413,7 +443,7 @@ internal sealed partial class QueryTranslator
                 var left = TranslateSql(binary.Left);
                 var right = TranslateSql(binary.Right);
                 var mapping = left.TypeMapping ?? right.TypeMapping;
-                var (l, r) = (Sql.ApplyTypeMapping(left, mapping), Sql.ApplyTypeMapping(right, mapping));
+                var (l, r) = (Sql.ApplyTypeMapping(left, mapping), TypedLiteral(Sql.ApplyTypeMapping(right, mapping)));
                 return Sql.Function("COALESCE", [l, r], binary.Type, l.TypeMapping ?? r.TypeMapping, isNullable: SqlNullability.IsNullable(r));
             }
 
@@ -429,17 +459,51 @@ internal sealed partial class QueryTranslator
             case ExpressionType.OrElse or ExpressionType.Or when binary.Type == typeof(bool):
                 return Simplify(Sql.OrElse(AsCondition(TranslateSql(binary.Left)), AsCondition(TranslateSql(binary.Right))));
 
+            case ExpressionType.And or ExpressionType.Or when binary.Type == typeof(bool?):
+            {
+                // C#'s lifted bool? & and | are SQL's three-valued AND and OR (null & false is false, null | true is
+                // true, otherwise null): typed bool?, so as a value the predicate keeps its NULL.
+                var left = AsCondition(TranslateSql(binary.Left));
+                var right = AsCondition(TranslateSql(binary.Right));
+                var logical = binary.NodeType == ExpressionType.And ? Sql.AndAlso(left, right) : Sql.OrElse(left, right);
+                return new SqlBinaryExpression(logical.OperatorType, logical.Left, logical.Right, typeof(bool?), logical.TypeMapping);
+            }
+
             case ExpressionType.ArrayIndex:
                 throw TranslationErrors.Untranslatable(binary, "array indexing is not supported.");
         }
 
-        var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
-        var leftSql = TranslateSql(leftOperand);
-        var rightSql = TranslateSql(rightOperand);
+        SqlExpression leftSql, rightSql;
+        if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual)
+        {
+            (leftSql, rightSql) = TranslateComparisonOperands(binary.Left, binary.Right);
+        }
+        else
+        {
+            var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
+            leftSql = TranslateSql(leftOperand);
+            rightSql = TranslateSql(rightOperand);
+        }
 
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
         {
-            return Concat(leftSql, rightSql);
+            return Concat(leftSql, rightSql, binary);
+        }
+
+        if (binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked or ExpressionType.Subtract or ExpressionType.SubtractChecked
+            && IsDateArithmetic(binary))
+        {
+            return TranslateDateArithmetic(binary, leftSql, rightSql);
+        }
+
+        if (binary.NodeType is ExpressionType.And or ExpressionType.Or or ExpressionType.ExclusiveOr
+            && (IsStoredAsNonInteger(leftSql) || IsStoredAsNonInteger(rightSql)))
+        {
+            // M-12: e.g. (o.Flags & Flags.Gift) != 0 on flags stored as text would reach the database as text & text.
+            throw TranslationErrors.Untranslatable(
+                binary,
+                "a bitwise operator cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                "Store the flags as a number (the default for enums), or compare whole values with == or Contains.");
         }
 
         if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
@@ -471,32 +535,192 @@ internal sealed partial class QueryTranslator
         };
     }
 
-    /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>
-    private SqlExpression Concat(SqlExpression left, SqlExpression right)
+    /// <summary><c>DateTime ± TimeSpan</c>, <c>DateTime - DateTime</c>, <c>TimeSpan ± TimeSpan</c> (and the DateTimeOffset forms).</summary>
+    private static bool IsDateArithmetic(BinaryExpression binary)
     {
-        left = TextOperand(left);
-        right = TextOperand(right);
+        var left = Nullable.GetUnderlyingType(binary.Left.Type) ?? binary.Left.Type;
+        var right = Nullable.GetUnderlyingType(binary.Right.Type) ?? binary.Right.Type;
+        return (left == typeof(DateTime) || left == typeof(DateTimeOffset) || left == typeof(TimeSpan))
+               && (right == typeof(TimeSpan) || right == left);
+    }
+
+    /// <summary>Date and time arithmetic in the database's interval type (Q-11), or a translation error where there is none.</summary>
+    private SqlExpression TranslateDateArithmetic(BinaryExpression binary, SqlExpression left, SqlExpression right)
+    {
+        if (left.TypeMapping?.Converter is not null || right.TypeMapping?.Converter is not null)
+        {
+            throw TranslationErrors.Untranslatable(binary, "date and time arithmetic is not supported on value-converted properties.");
+        }
+
+        var operatorType = binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked ? SqlBinaryOperator.Add : SqlBinaryOperator.Subtract;
+        return Sql.DateArithmetic(operatorType, left, right, binary.Type)
+               ?? throw TranslationErrors.Untranslatable(
+                   binary,
+                   "the database has no interval type, so date and time arithmetic with TimeSpan values cannot be translated.",
+                   (Nullable.GetUnderlyingType(binary.Type) ?? binary.Type) == typeof(TimeSpan)
+                       ? "Use the difference in a unit instead: (a - b).TotalDays, TotalHours, TotalMinutes, TotalSeconds or TotalMilliseconds."
+                       : "Use AddDays, AddHours, AddMinutes or AddSeconds instead (e.g. e.At.AddDays(1)).");
+    }
+
+    /// <summary>
+    /// <c>span.TotalDays</c> (Hours, Minutes, Seconds, Milliseconds) as a double, for a TimeSpan value or a date difference
+    /// <c>(a - b).TotalDays</c>, which is computed without an interval on databases that have none (SQL Server).
+    /// </summary>
+    private SqlExpression? TranslateTimeSpanTotal(MemberExpression member)
+    {
+        if (member.Expression is null || (Nullable.GetUnderlyingType(member.Expression.Type) ?? member.Expression.Type) != typeof(TimeSpan))
+        {
+            return null;
+        }
+
+        double? unitSeconds = member.Member.Name switch
+        {
+            nameof(TimeSpan.TotalDays) => 86400,
+            nameof(TimeSpan.TotalHours) => 3600,
+            nameof(TimeSpan.TotalMinutes) => 60,
+            nameof(TimeSpan.TotalSeconds) => 1,
+            nameof(TimeSpan.TotalMilliseconds) => 0.001,
+            _ => null,
+        };
+        if (unitSeconds is not { } unit)
+        {
+            return null;
+        }
+
+        SqlExpression seconds;
+        if (member.Expression is BinaryExpression { NodeType: ExpressionType.Subtract or ExpressionType.SubtractChecked } difference
+            && (Nullable.GetUnderlyingType(difference.Left.Type) ?? difference.Left.Type) is var type && (type == typeof(DateTime) || type == typeof(DateTimeOffset))
+            && (Nullable.GetUnderlyingType(difference.Right.Type) ?? difference.Right.Type) == type)
+        {
+            var (later, earlier) = (TranslateSql(difference.Left), TranslateSql(difference.Right));
+            if (later.TypeMapping?.Converter is not null || earlier.TypeMapping?.Converter is not null)
+            {
+                throw TranslationErrors.Untranslatable(member, "date and time arithmetic is not supported on value-converted properties.");
+            }
+
+            seconds = Sql.DateDifferenceSeconds(later, earlier);
+        }
+        else
+        {
+            var span = TranslateSql(member.Expression);
+            if (span.TypeMapping?.Converter is not null)
+            {
+                throw TranslationErrors.Untranslatable(member, $"'{member.Member.Name}' is not supported on a value-converted TimeSpan.");
+            }
+
+            seconds = Sql.IntervalSeconds(span);
+        }
+
+        return unit == 1
+            ? seconds
+            : Sql.MakeBinary(unit < 1 ? SqlBinaryOperator.Multiply : SqlBinaryOperator.Divide, seconds, Sql.Constant(unit < 1 ? 1000d : unit, typeof(double)), typeof(double));
+    }
+
+    /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>
+    private SqlExpression Concat(SqlExpression left, SqlExpression right, Expression origin)
+    {
+        left = TextOperand(left, origin);
+        right = TextOperand(right, origin);
         var mapping = left.TypeMapping ?? right.TypeMapping;
         return Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string)) is var concat && concat.TypeMapping is null
             ? new SqlBinaryExpression(concat.OperatorType, concat.Left, concat.Right, typeof(string), mapping)
             : Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string));
     }
 
-    private SqlExpression TextOperand(SqlExpression operand)
+    private SqlExpression TextOperand(SqlExpression operand, Expression origin)
     {
-        if (operand.Type != typeof(string))
-        {
-            operand = Sql.ToText(operand);
-        }
-
         if (operand is SqlConstantExpression { Value: null })
         {
-            return new SqlConstantExpression(string.Empty, typeof(string), null);
+            return new SqlConstantExpression(string.Empty, typeof(string), null) { IsInline = true };
+        }
+
+        if (operand.Type != typeof(string))
+        {
+            operand = ToDisplayText(operand, origin);
         }
 
         return SqlNullability.IsNullable(operand)
-            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping)], typeof(string), operand.TypeMapping, isNullable: false)
+            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping) { IsInline = true }], typeof(string), operand.TypeMapping, isNullable: false)
             : operand;
+    }
+
+    /// <summary>
+    /// A value as C# writes it in string concatenation and <c>ToString()</c> (Q-12): an enum by name, a bool as
+    /// <c>True</c>/<c>False</c>, a char as itself; other values are cast to text. A null <c>bool?</c> or enum gives NULL.
+    /// </summary>
+    private SqlExpression ToDisplayText(SqlExpression operand, Expression origin)
+    {
+        if (operand is SqlConstantExpression { Value: { } value })
+        {
+            // A literal boxed to object (n.Name + '!'): format it by its own type.
+            var valueType = value.GetType();
+            if (valueType.IsEnum || valueType == typeof(bool) || valueType == typeof(char))
+            {
+                return new SqlConstantExpression(value.ToString(), typeof(string), null);
+            }
+
+            operand = operand.Type == valueType ? operand : new SqlConstantExpression(value, valueType, operand.TypeMapping);
+        }
+
+        var type = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        if (type.IsEnum)
+        {
+            return EnumName(operand, type, origin);
+        }
+
+        if (type == typeof(bool))
+        {
+            var condition = AsCondition(operand);
+            var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
+            var @true = new SqlConstantExpression("True", typeof(string), stringMapping) { IsInline = true };
+            var @false = new SqlConstantExpression("False", typeof(string), stringMapping) { IsInline = true };
+            return operand.Type == typeof(bool?)
+                ? Sql.Case([new CaseWhenClause(condition, @true), new CaseWhenClause(Sql.Not(condition), @false)], null)
+                : Sql.Case([new CaseWhenClause(condition, @true)], @false);
+        }
+
+        return Sql.ToText(operand);
+    }
+
+    /// <summary>
+    /// The name of an enum value: an enum stored as its name is the column itself; one stored as its number is a CASE
+    /// over the defined names (an undefined value gives its number, as in C#). [Flags] enums and other converters are
+    /// translation errors.
+    /// </summary>
+    private SqlExpression EnumName(SqlExpression operand, Type enumType, Expression origin)
+    {
+        var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
+        switch (operand.TypeMapping?.Converter)
+        {
+            case Metadata.Conventions.RuntimeConverters.EnumToStringConverter:
+                return Sql.Convert(operand, typeof(string), stringMapping);
+            case Metadata.Conventions.RuntimeConverters.EnumToUnderlyingConverter when !enumType.IsDefined(typeof(FlagsAttribute), inherit: false):
+            {
+                var clauses = new List<CaseWhenClause>();
+                var seen = new HashSet<object>();
+                foreach (var value in Enum.GetValuesAsUnderlyingType(enumType))
+                {
+                    if (seen.Add(value) && Enum.GetName(enumType, value) is { } name)
+                    {
+                        clauses.Add(new CaseWhenClause(
+                            new SqlConstantExpression(Enum.ToObject(enumType, value), enumType, operand.TypeMapping),
+                            new SqlConstantExpression(name, typeof(string), stringMapping) { IsInline = true }));
+                    }
+                }
+
+                return clauses.Count == 0
+                    ? Sql.ToText(operand)
+                    : new CaseExpression(operand, clauses, Sql.ToText(operand), typeof(string), stringMapping);
+            }
+
+            default:
+                throw TranslationErrors.Untranslatable(
+                    origin,
+                    enumType.IsDefined(typeof(FlagsAttribute), inherit: false)
+                        ? $"the [Flags] enum '{enumType.Name}' cannot be converted to its name in SQL."
+                        : $"the enum '{enumType.Name}' has a value converter, so its name cannot be computed in SQL.",
+                    "Compare enum values instead of their names, or convert to text after loading (in the final Select).");
+        }
     }
 
     /// <summary>
@@ -551,7 +775,21 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Not when unary.Type == typeof(bool?):
                 return Sql.Not(AsCondition(TranslateSql(unary.Operand)));
             case ExpressionType.Not:
-                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, TranslateSql(unary.Operand), unary.Type, null);
+            {
+                // ~x has the store type of x.
+                var operand = Sql.ApplyDefaultTypeMapping(TranslateSql(unary.Operand));
+                if (IsStoredAsNonInteger(operand))
+                {
+                    // M-12: as for & | ^, ~ on flags stored as text (or a value converted to decimal) would reach the
+                    // database as ~text.
+                    throw TranslationErrors.Untranslatable(
+                        unary,
+                        "the bitwise complement operator (~) cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                        "Store the value as a number (the default for enums), or compare whole values with == or Contains.");
+                }
+
+                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, operand, unary.Type, operand.TypeMapping);
+            }
             case ExpressionType.Negate or ExpressionType.NegateChecked:
                 return Sql.Negate(TranslateSql(unary.Operand));
             case ExpressionType.UnaryPlus or ExpressionType.Quote:
@@ -577,7 +815,21 @@ internal sealed partial class QueryTranslator
             return new SqlConstantExpression(Evaluate(convert), convert.Type, null);
         }
 
-        var operand = TranslateSql(convert.Operand);
+        var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        // A captured char widened to a number (n.I == c) is sent as its code.
+        if (convert.Operand is QueryParameterExpression parameter && from == typeof(char) && Metadata.Conventions.BuiltInConverterFactory.IsNumeric(to))
+        {
+            return DerivedParameter(parameter, "code", convert.Type, v => System.Convert.ChangeType((int)(char)v, to, CultureInfo.InvariantCulture));
+        }
+
+        return ConvertTranslated(convert, TranslateSql(convert.Operand));
+    }
+
+    /// <summary>The conversion <paramref name="convert"/> applied to its translated operand.</summary>
+    private SqlExpression ConvertTranslated(UnaryExpression convert, SqlExpression operand)
+    {
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
 
@@ -588,14 +840,157 @@ internal sealed partial class QueryTranslator
             return operand;
         }
 
-        if (operand.TypeMapping?.Converter is not null)
+        // (char)n: the character with that code (Q-12), not the number's text.
+        if (to == typeof(char) && IsIntegral(from)
+            && (operand.TypeMapping?.Converter is null
+                || operand.TypeMapping.Converter is Metadata.Conventions.RuntimeConverters.CastingConverter { ProviderClrType: var stored } && IsIntegral(stored)))
         {
+            return Sql.CharFromCode(operand, convert.Type, MappingFor(convert, typeof(char)));
+        }
+
+        // (int)decimal and (int)double truncate in C# (Q-12); PostgreSQL's CAST rounds.
+        if (IsIntegral(to) && (from == typeof(decimal) || from == typeof(double) || from == typeof(float)) && operand.TypeMapping?.Converter is null
+            && !Sql.CastTruncatesFractions)
+        {
+            operand = Sql.Truncate(operand);
+        }
+
+        if (operand.TypeMapping?.Converter is { } converter)
+        {
+            // M-1: a built-in casting converter stores the same value in another type: a byte in a smallint is cast
+            // like a number, a char in a one-character string converts to its code.
+            if (converter is Metadata.Conventions.RuntimeConverters.CastingConverter && Metadata.Conventions.BuiltInConverterFactory.IsNumeric(to))
+            {
+                if (Metadata.Conventions.BuiltInConverterFactory.IsNumeric(converter.ProviderClrType))
+                {
+                    return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+                }
+
+                if (converter.ModelClrType == typeof(char))
+                {
+                    var code = Sql.CharCode(operand, to == typeof(int) ? convert.Type : typeof(int));
+                    return to == typeof(int) ? code : Sql.Convert(code, convert.Type, MappingFor(convert, to));
+                }
+            }
+
             throw TranslationErrors.Untranslatable(convert, $"a value-converted property ('{from.Name}') cannot be cast to '{to.Name}' in SQL.");
         }
 
-        var mapping = _context.SqlFactory.TypeMappingSource.FindMapping(to)
-                      ?? throw TranslationErrors.Untranslatable(convert, $"there is no store type for '{to.Name}'.");
-        return Sql.Convert(operand, convert.Type, mapping);
+        return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+    }
+
+    private static bool IsIntegral(Type type)
+        => type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort)
+           || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong);
+
+    private Storage.TypeMapping MappingFor(Expression origin, Type type)
+        => _context.SqlFactory.TypeMappingSource.FindMapping(type)
+           ?? throw TranslationErrors.Untranslatable(origin, $"there is no store type for '{type.Name}'.");
+
+    /// <summary>
+    /// The operands of a comparison. C# widens small operands to int (<c>n.B &gt; 3</c> is <c>(int)n.B &gt; 3</c>,
+    /// <c>n.Grade == 'A'</c> is <c>(int)n.Grade == 65</c>); when the column stores its value through a built-in casting
+    /// converter (byte in a smallint, char in a one-character string) the comparison is made in the store type instead
+    /// (M-1): a numeric store is compared with the other side as a number; a char store with another char column, a
+    /// char parameter or a constant in the char range. Otherwise the conversion is translated as usual.
+    /// </summary>
+    private (SqlExpression Left, SqlExpression Right) TranslateComparisonOperands(Expression left, Expression right)
+    {
+        (left, right) = UnwrapEnumConversions(left, right);
+        var leftWidened = TranslateWidened(left);
+        var rightWidened = TranslateWidened(right);
+
+        if (leftWidened is { } l && InStoreType(l, rightWidened, right) is { } rightSql)
+        {
+            return (l.Operand, rightSql);
+        }
+
+        if (rightWidened is { } r && InStoreType(r, leftWidened, left) is { } leftSql)
+        {
+            return (leftSql, r.Operand);
+        }
+
+        return (
+            leftWidened is { } a ? ConvertTranslated(a.Convert, a.Operand) : TranslateSql(left),
+            rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right));
+    }
+
+    private enum StoredAs
+    {
+        Other,
+        Number,
+        CharText,
+    }
+
+    /// <summary>A widening numeric conversion of a translated (non-literal, non-parameter) operand.</summary>
+    private (UnaryExpression Convert, SqlExpression Operand, StoredAs Store)? TranslateWidened(Expression expression)
+    {
+        if (expression is not UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert
+            || IsLiteral(convert.Operand)
+            || convert.Operand is QueryParameterExpression
+            || !IsWidening(Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type, Nullable.GetUnderlyingType(convert.Type) ?? convert.Type))
+        {
+            return null;
+        }
+
+        var operand = TranslateSql(convert.Operand);
+        var store = operand.TypeMapping?.Converter is Metadata.Conventions.RuntimeConverters.CastingConverter converter
+            ? Metadata.Conventions.BuiltInConverterFactory.IsNumeric(converter.ProviderClrType) ? StoredAs.Number
+            : converter.ModelClrType == typeof(char) && converter.ProviderClrType == typeof(string) ? StoredAs.CharText
+            : StoredAs.Other
+            : StoredAs.Other;
+        return (convert, operand, store);
+    }
+
+    /// <summary>The other side of a comparison with <paramref name="widened"/>'s store value, or null when it cannot be compared in the store type.</summary>
+    private SqlExpression? InStoreType(
+        (UnaryExpression Convert, SqlExpression Operand, StoredAs Store) widened,
+        (UnaryExpression Convert, SqlExpression Operand, StoredAs Store)? otherWidened,
+        Expression other)
+    {
+        switch (widened.Store)
+        {
+            case StoredAs.Number:
+                // Numbers compare by value whatever their SQL types; the other side keeps its own type.
+                return otherWidened is { } o
+                    ? o.Store == StoredAs.Number ? o.Operand : ConvertTranslated(o.Convert, o.Operand)
+                    : Sql.ApplyDefaultTypeMapping(TranslateSql(other));
+            case StoredAs.CharText when otherWidened is { Store: StoredAs.CharText } otherChar:
+                return otherChar.Operand;
+            case StoredAs.CharText when other is UnaryExpression { NodeType: ExpressionType.Convert, Operand: QueryParameterExpression { } parameter }
+                                        && (Nullable.GetUnderlyingType(parameter.Type) ?? parameter.Type) == typeof(char):
+                return TranslateSql(parameter);
+            case StoredAs.CharText when otherWidened is null && IsLiteral(other) && Evaluate(other) is { } value
+                                        && System.Convert.ToInt64(value, CultureInfo.InvariantCulture) is >= char.MinValue and <= char.MaxValue and var code:
+                return new SqlConstantExpression((char)code, typeof(char), null);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>C#'s implicit numeric conversions (the ones it inserts to compare or compute with small types).</summary>
+    private static bool IsWidening(Type from, Type to)
+    {
+        if (from == to)
+        {
+            return false;
+        }
+
+        return Type.GetTypeCode(from) switch
+        {
+            TypeCode.SByte => to == typeof(short) || to == typeof(int) || to == typeof(long) || IsFloating(to),
+            TypeCode.Byte or TypeCode.Char => (to == typeof(short) && from == typeof(byte)) || to == typeof(ushort) || to == typeof(int) || to == typeof(uint)
+                                             || to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int16 => to == typeof(int) || to == typeof(long) || IsFloating(to),
+            TypeCode.UInt16 => to == typeof(int) || to == typeof(uint) || to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int32 => to == typeof(long) || IsFloating(to),
+            TypeCode.UInt32 => to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int64 or TypeCode.UInt64 => IsFloating(to),
+            TypeCode.Single => to == typeof(double),
+            _ => false,
+        };
+
+        static bool IsFloating(Type type) => type == typeof(float) || type == typeof(double) || type == typeof(decimal);
     }
 
     private SqlExpression TranslateConditional(ConditionalExpression conditional)
@@ -609,7 +1004,7 @@ internal sealed partial class QueryTranslator
         var ifTrue = AsValue(TranslateSql(conditional.IfTrue));
         var ifFalse = AsValue(TranslateSql(conditional.IfFalse));
         var mapping = ifTrue.TypeMapping ?? ifFalse.TypeMapping;
-        return Sql.Case([new CaseWhenClause(test, Sql.ApplyTypeMapping(ifTrue, mapping))], Sql.ApplyTypeMapping(ifFalse, mapping));
+        return Sql.Case([new CaseWhenClause(test, TypedLiteral(Sql.ApplyTypeMapping(ifTrue, mapping)!))], TypedLiteral(Sql.ApplyTypeMapping(ifFalse, mapping)!));
     }
 
     // ------------------------------------------------------------------ equality and null semantics (QRY-7)
@@ -627,8 +1022,8 @@ internal sealed partial class QueryTranslator
             return StructuralEquality(leftResolved, rightResolved, origin);
         }
 
-        var (leftOperand, rightOperand) = UnwrapEnumConversions(left, right);
-        return Equal(TranslateSql(leftOperand), TranslateSql(rightOperand));
+        var (leftSql, rightSql) = TranslateComparisonOperands(left, right);
+        return Equal(leftSql, rightSql);
     }
 
     private Expression ResolveOperand(Expression expression)
@@ -1073,11 +1468,45 @@ internal sealed partial class QueryTranslator
             return Sql.Like(match, pattern, escape is null ? null : Sql.ApplyTypeMapping(escape, match.TypeMapping));
         }
 
+        if (method.DeclaringType == typeof(string) && method.GetParameters().Any(p => p.ParameterType == typeof(StringComparison)))
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                "string methods with a StringComparison argument cannot be translated: the database compares text with the column's collation.",
+                "Remove the StringComparison argument (case sensitivity then follows the collation), or compare ToUpper()/ToLower() values.");
+        }
+
         if (method.DeclaringType == typeof(string) && !method.IsStatic && call.Object is not null && call.Arguments.Count == 1
-            && call.Arguments[0].Type == typeof(string)
+            && (call.Arguments[0].Type == typeof(string) || call.Arguments[0].Type == typeof(char))
             && method.Name is nameof(string.Contains) or nameof(string.StartsWith) or nameof(string.EndsWith))
         {
             return TranslateStringMatch(method.Name, TranslateSql(call.Object), call.Arguments[0]);
+        }
+
+        // string.Compare(a, b) and a.CompareTo(b): -1, 0 or 1 by the database collation.
+        if (method.DeclaringType == typeof(string) && method.ReturnType == typeof(int)
+            && ((method.Name == nameof(string.Compare) && method.IsStatic && call.Arguments.Count == 2)
+                || (method.Name == nameof(string.CompareTo) && !method.IsStatic && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(string))))
+        {
+            var (a, b) = method.IsStatic ? (call.Arguments[0], call.Arguments[1]) : (call.Object!, call.Arguments[0]);
+            return CompareStrings(TranslateSql(a), TranslateSql(b));
+        }
+
+        // s[i]: the one-character substring at i.
+        if (method.DeclaringType == typeof(string) && method.Name == "get_Chars" && call.Object is not null && call.Arguments.Count == 1)
+        {
+            var text = TranslateSql(call.Object);
+            var index = TranslateSql(call.Arguments[0]);
+            if (text.TypeMapping?.Converter is null && index.TypeMapping?.Converter is null)
+            {
+                foreach (var translator in _context.Provider.MethodTranslators)
+                {
+                    if (translator.Translate(text, SubstringMethod, [index, Sql.Constant(1, typeof(int))], Sql) is { } substring)
+                    {
+                        return Sql.Convert(substring, call.Type, MappingFor(call, typeof(char)));
+                    }
+                }
+            }
         }
 
         if (method.Name == nameof(object.Equals) && method.ReturnType == typeof(bool))
@@ -1095,11 +1524,33 @@ internal sealed partial class QueryTranslator
 
         if (method.Name == nameof(Nullable<int>.GetValueOrDefault) && call.Object is not null && Nullable.GetUnderlyingType(call.Object.Type) is not null)
         {
-            var value = TranslateSql(call.Object);
+            var value = Sql.ApplyDefaultTypeMapping(TranslateSql(call.Object));
             var fallback = call.Arguments.Count == 1
                 ? TranslateSql(call.Arguments[0])
-                : new SqlConstantExpression(DefaultValue(call.Type), call.Type, null);
-            return Sql.Function("COALESCE", [value, Sql.ApplyTypeMapping(fallback, value.TypeMapping)!], call.Type, value.TypeMapping, isNullable: false);
+                : DefaultLiteral(value, call);
+            return Sql.Function("COALESCE", [value, TypedLiteral(Sql.ApplyTypeMapping(fallback, value.TypeMapping)!)], call.Type, value.TypeMapping, isNullable: false);
+        }
+
+        // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
+        if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is not null
+            && UnwrapObjectConversion(call.Object) is var target
+            && (Nullable.GetUnderlyingType(target.Type) ?? target.Type) is var targetType
+            && (targetType.IsEnum || targetType == typeof(bool) || targetType == typeof(char)))
+        {
+            var text = ToDisplayText(TranslateSql(target), call);
+            return Nullable.GetUnderlyingType(target.Type) is null
+                ? text
+                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
+        }
+
+        // Trim/TrimStart/TrimEnd(params char[]) with characters written in the query (Q-14): the characters as one string,
+        // translated like Trim(char); no characters (an empty or null array) trim white space, as Trim() does.
+        if (method.DeclaringType == typeof(string) && !method.IsStatic && call.Object is not null
+            && method.Name is nameof(string.Trim) or nameof(string.TrimStart) or nameof(string.TrimEnd)
+            && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(char[])
+            && LiteralChars(call.Arguments[0]) is { } trimChars)
+        {
+            return TranslateTrimChars(call, TranslateSql(call.Object), trimChars);
         }
 
         var instance = call.Object is null ? null : TranslateSql(call.Object);
@@ -1107,6 +1558,19 @@ internal sealed partial class QueryTranslator
         for (var i = 0; i < arguments.Length; i++)
         {
             arguments[i] = TranslateSql(call.Arguments[i]);
+        }
+
+        // char overloads of string methods (IndexOf('a'), Replace('a', 'b'), Trim('a')): the char as a one-character string.
+        if (method.DeclaringType == typeof(string) && !method.IsStatic)
+        {
+            var parameters = method.GetParameters();
+            for (var i = 0; i < arguments.Length; i++)
+            {
+                if (parameters[i].ParameterType == typeof(char))
+                {
+                    arguments[i] = CharAsText(arguments[i], call.Arguments[i]);
+                }
+            }
         }
 
         if (instance?.TypeMapping?.Converter is null && arguments.All(a => a.TypeMapping?.Converter is null))
@@ -1126,10 +1590,150 @@ internal sealed partial class QueryTranslator
             "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
     }
 
-    private static object? DefaultValue(Type type)
-        => type == typeof(int) ? 0 : type == typeof(long) ? 0L : type == typeof(decimal) ? 0m : type == typeof(double) ? 0d
-            : type == typeof(bool) ? false : type == typeof(short) ? (short)0 : type == typeof(float) ? 0f : type == typeof(byte) ? (byte)0
-            : type == typeof(Guid) ? Guid.Empty : type == typeof(DateTime) ? default(DateTime) : null;
+    private static readonly MethodInfo SubstringMethod = typeof(string).GetMethod(nameof(string.Substring), [typeof(int), typeof(int)])!;
+
+    /// <summary>
+    /// The distinct characters of a <c>char[]</c> written in the query (<c>new[] { 'a', 'b' }</c>, or a constant array),
+    /// in order, as one string; <c>""</c> for <see langword="null"/>; <see langword="null"/> when the array is a captured
+    /// value (its contents, and so the translation, could change between executions of one plan).
+    /// </summary>
+    private static string? LiteralChars(Expression array)
+        => array switch
+        {
+            NewArrayExpression { NodeType: ExpressionType.NewArrayInit } init when init.Expressions.All(e => e is ConstantExpression { Value: char })
+                => string.Concat(init.Expressions.Select(e => (char)((ConstantExpression)e).Value!).Distinct()),
+            ConstantExpression { Value: char[] chars } => string.Concat(chars.Distinct()),
+            ConstantExpression { Value: null } => string.Empty,
+            _ => null,
+        };
+
+    /// <summary>
+    /// <c>x.Trim(chars)</c> (or <c>TrimStart</c>/<c>TrimEnd</c>) with the characters as one string: providers translate it
+    /// as they translate the one-character form, with the string as the character argument (sent as a parameter, S-5).
+    /// With no characters it is <c>x.Trim()</c>.
+    /// </summary>
+    private SqlExpression TranslateTrimChars(MethodCallExpression call, SqlExpression text, string chars)
+    {
+        if (text.TypeMapping?.Converter is null)
+        {
+            SqlExpression[] arguments = chars.Length == 0 ? [] : [new SqlConstantExpression(chars, typeof(string), null)];
+            foreach (var translator in _context.Provider.MethodTranslators)
+            {
+                if (translator.Translate(text, call.Method, arguments, Sql) is { } translated)
+                {
+                    return translated;
+                }
+            }
+        }
+
+        throw TranslationErrors.Untranslatable(
+            call,
+            $"the method 'String.{call.Method.Name}' with these characters has no SQL translation for this database.",
+            "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+    }
+
+    /// <summary>A char argument as a one-character string.</summary>
+    private SqlExpression CharAsText(SqlExpression value, Expression argument)
+        => value switch
+        {
+            SqlConstantExpression { Value: char c } => new SqlConstantExpression(c.ToString(), typeof(string), null),
+            SqlConstantExpression { Value: null } => new SqlConstantExpression(null, typeof(string), null),
+            _ when argument is QueryParameterExpression parameter => DerivedParameter(parameter, "text", typeof(string), v => v.ToString()),
+            _ => Sql.Convert(value, typeof(string), _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string))),
+        };
+
+    /// <summary>
+    /// <c>string.Compare(a, b)</c>: <c>CASE WHEN a = b THEN 0 WHEN a &lt; b THEN -1 ELSE 1 END</c> with C#'s nulls (null sorts
+    /// first). The order is the database collation's, as for the other string comparisons.
+    /// </summary>
+    private SqlExpression CompareStrings(SqlExpression left, SqlExpression right)
+    {
+        var mapping = left.TypeMapping ?? right.TypeMapping ?? _context.SqlFactory.TypeMappingSource.FindMapping(typeof(string));
+        left = Sql.ApplyTypeMapping(left, mapping)!;
+        right = Sql.ApplyTypeMapping(right, mapping)!;
+        var intMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(int));
+        SqlConstantExpression Number(int value) => new(value, typeof(int), intMapping);
+        var (leftNullable, rightNullable) = (SqlNullability.IsNullable(left), SqlNullability.IsNullable(right));
+        var clauses = new List<CaseWhenClause>();
+        if (leftNullable && rightNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.AndAlso(Sql.IsNull(left), Sql.IsNull(right)), Number(0)));
+        }
+
+        if (leftNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.IsNull(left), Number(-1)));
+        }
+
+        if (rightNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.IsNull(right), Number(1)));
+        }
+
+        clauses.Add(new CaseWhenClause(Sql.Equal(left, right), Number(0)));
+        clauses.Add(new CaseWhenClause(Sql.LessThan(left, right), Number(-1)));
+        return Sql.Case(clauses, Number(1));
+    }
+
+    private static Expression UnwrapObjectConversion(Expression expression)
+        => expression is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert && (convert.Type == typeof(object) || convert.Type == typeof(Enum))
+            ? convert.Operand
+            : expression;
+
+    /// <summary>
+    /// The literal of <c>default(T)</c> for <c>x.GetValueOrDefault()</c> (Q-6), written through the mapping of
+    /// <paramref name="value"/> (and its value converter), or a translation error when it cannot be written.
+    /// </summary>
+    private SqlConstantExpression DefaultLiteral(SqlExpression value, MethodCallExpression call)
+    {
+        var mapping = value.TypeMapping
+                      ?? throw TranslationErrors.Untranslatable(call, $"there is no store type for values of type '{call.Type.Name}'.");
+
+        // A default DateTime is sent as UTC (equal in C#, and the only kind PostgreSQL's timestamptz accepts).
+        var defaultValue = DefaultOf(call.Type);
+        if (defaultValue is DateTime dateTime)
+        {
+            defaultValue = DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
+        }
+
+        try
+        {
+            if (mapping.ToProviderValue(defaultValue) is string text && text.Contains('\0', StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("the default value contains a NUL character.");
+            }
+
+            _ = mapping.GenerateSqlLiteral(defaultValue);
+        }
+        catch (Exception e) when (e is InvalidOperationException or InvalidCastException or FormatException or OverflowException or ArgumentException or NotSupportedException)
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                $"the default value of '{call.Type.Name}' cannot be written in SQL for the store type '{mapping.StoreType}' ({e.Message.TrimEnd('.')}).",
+                "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
+        }
+
+        return new SqlConstantExpression(defaultValue, call.Type, mapping) { IsInline = true };
+    }
+
+    /// <summary>
+    /// A literal result of a COALESCE or CASE cast to its store type when the literal alone would be read as a wider
+    /// type: SQL Server types them by their highest-precedence argument, so <c>COALESCE(tinyint, 0)</c> is an
+    /// <c>int</c>, which the reader cannot read as a byte (likewise smallint and real). Other values keep their literal.
+    /// </summary>
+    private SqlExpression TypedLiteral(SqlExpression fallback)
+        => fallback is SqlConstantExpression { Value: not null, TypeMapping: { } mapping } constant
+           && (mapping.ProviderClrType == typeof(byte) || mapping.ProviderClrType == typeof(sbyte) || mapping.ProviderClrType == typeof(short)
+               || mapping.ProviderClrType == typeof(ushort) || mapping.ProviderClrType == typeof(float))
+            ? Sql.Convert(constant, constant.Type, mapping)
+            : fallback;
+
+    /// <summary><c>default(T)</c> of a value type: its zeroed instance (no constructor runs).</summary>
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2067",
+        Justification = "Only value types (the T of a Nullable<T> in the query) are passed: no constructor is called, and the type is used by the compiled program.")]
+    private static object DefaultOf(Type valueType) => RuntimeHelpers.GetUninitializedObject(valueType);
 
     private static Expression UnwrapSpan(Expression expression)
     {
@@ -1183,8 +1787,9 @@ internal sealed partial class QueryTranslator
         var factory = Sql;
         switch (value)
         {
-            case SqlConstantExpression { Value: string text }:
+            case SqlConstantExpression { Value: string or char } constant:
             {
+                var text = constant.Value.ToString()!;
                 var escaped = factory.EscapeLikePattern(text);
                 var pattern = Wrap(kind, escaped);
                 var escape = escaped != text ? factory.LikeEscapeCharacter : null;
@@ -1201,7 +1806,12 @@ internal sealed partial class QueryTranslator
                 var pattern = _context.AddRuntimeParameter(
                     name,
                     typeof(string),
-                    (_, values) => values.GetValueOrDefault(sourceName) is string s ? Wrap(kind, factory.EscapeLikePattern(s)) : null,
+                    (_, values) => values.GetValueOrDefault(sourceName) switch
+                    {
+                        string s => Wrap(kind, factory.EscapeLikePattern(s)),
+                        char c => Wrap(kind, factory.EscapeLikePattern(c.ToString())),
+                        _ => null,
+                    },
                     parameter.IsNullable);
                 var escape = factory.LikeEscapeCharacter;
                 return factory.Like(instance, pattern, escape is null ? null : factory.ApplyTypeMapping(escape, instance.TypeMapping));
@@ -1232,7 +1842,8 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// <c>collection.Contains(item)</c>: a local collection parameter becomes <c>IN</c> rendered per execution (QRY-9), a
-    /// literal array becomes <c>IN</c> with constants, a query becomes <c>IN (subquery)</c> or <c>EXISTS</c>.
+    /// literal array becomes <c>IN</c> with constants (sent as one collection parameter when they could carry user data,
+    /// S-5), a query becomes <c>IN (subquery)</c> or <c>EXISTS</c>.
     /// </summary>
     private SqlExpression TranslateContains(Expression source, Expression item, Expression origin)
     {
@@ -1393,7 +2004,13 @@ internal sealed partial class QueryTranslator
     private Expression TranslateSingleResultReference(MethodCallExpression call)
     {
         var query = TranslateSequence(call);
-        var owner = FindOwner(call.Arguments[0]) ?? throw TranslationErrors.Untranslatable(call, "this single-result subquery has no outer query to attach to.");
+        // A subquery over another set (db.Customers.First(c => c.Id == o.CustomerId)) attaches to the query of the
+        // outer row it is correlated with.
+        var owner = FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call)
+                    ?? throw TranslationErrors.Untranslatable(
+                        call,
+                        "this single-result subquery is not correlated with the outer query.",
+                        "Run it as a separate query before this one, or select the value in the subquery: db.X.Where(...).Select(x => x.Name).First().");
         if (query.Projection is ScalarBinding)
         {
             return new ScalarBinding(ToScalarSql(query, call), call.Type);
@@ -1425,6 +2042,14 @@ internal sealed partial class QueryTranslator
         }
     }
 
+    /// <summary>The one outer query whose entities <paramref name="expression"/> refers to; <see langword="null"/> when none or several.</summary>
+    private static ShapedQuery? FindCorrelatedOwner(Expression expression)
+    {
+        var finder = new OwnerFinder();
+        finder.Visit(expression);
+        return finder.Ambiguous ? null : finder.Owner;
+    }
+
     private static ShapedQuery? FindEntityOwner(Expression expression)
     {
         var finder = new OwnerFinder();
@@ -1436,11 +2061,15 @@ internal sealed partial class QueryTranslator
     {
         public ShapedQuery? Owner { get; private set; }
 
+        /// <summary>Entities of more than one query were found.</summary>
+        public bool Ambiguous { get; private set; }
+
         public override Expression? Visit(Expression? node)
         {
             if (node is EntityBinding entity)
             {
                 Owner ??= entity.Owner;
+                Ambiguous |= !ReferenceEquals(Owner, entity.Owner);
                 return node;
             }
 
@@ -1517,6 +2146,14 @@ internal sealed partial class QueryTranslator
                 {
                     var value = ElementValue(element, call);
                     count = Sql.Count(name == nameof(Enumerable.LongCount), predicate is null ? value : CaseWhen(predicate, value), distinct: true);
+                    if (SqlNullability.IsNullable(value))
+                    {
+                        // COUNT(DISTINCT x) skips NULL, but LINQ's Distinct().Count() counts it as one more value (Q-12).
+                        var isNull = predicate is null ? (SqlExpression)Sql.IsNull(value) : Sql.AndAlso(predicate, Sql.IsNull(value));
+                        var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+                        var nullSeen = Sql.Function("MAX", [Sql.Case([new CaseWhenClause(isNull, one)], Sql.ApplyDefaultTypeMapping(Sql.Constant(0)))], typeof(int), one.TypeMapping, isNullable: false);
+                        count = Sql.MakeBinary(SqlBinaryOperator.Add, count, nullSeen, count.Type);
+                    }
                 }
                 else
                 {
@@ -1526,6 +2163,21 @@ internal sealed partial class QueryTranslator
                 }
 
                 return name == nameof(Enumerable.Any) ? Sql.GreaterThan(count, Sql.Constant(0, typeof(int))) : count;
+            }
+
+            case nameof(Enumerable.All) when call.Arguments.Count == 2:
+            {
+                // No row of the group fails the condition: COUNT(CASE WHEN cond THEN NULL ELSE 1 END) = 0 (a NULL
+                // condition fails, as C# reads it as false).
+                var condition = TranslatePredicate(Bind(GetLambda(call, 1), element));
+                var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+                SqlExpression failing = Sql.Case([new CaseWhenClause(condition, new SqlConstantExpression(null, typeof(int), one.TypeMapping))], one);
+                if (predicate is not null)
+                {
+                    failing = CaseWhen(predicate, failing);
+                }
+
+                return Sql.Equal(Sql.Count(isLong: false, failing), Sql.Constant(0, typeof(int)));
             }
 
             case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average):
@@ -1549,7 +2201,7 @@ internal sealed partial class QueryTranslator
                 throw TranslationErrors.Untranslatable(
                     call,
                     $"'{name}' cannot be applied to the elements of a group.",
-                    "Use Count, LongCount, Sum, Min, Max, Average or Any on groups.");
+                    "Use Count, LongCount, Sum, Min, Max, Average, Any or All on groups.");
         }
     }
 

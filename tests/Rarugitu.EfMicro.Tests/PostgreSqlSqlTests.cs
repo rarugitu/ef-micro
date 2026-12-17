@@ -88,9 +88,11 @@ public class PostgreSqlSqlTests
     {
         Assert.Equal(
             """
+            -- @__0='5'
+
             SELECT COUNT(*)::int
             FROM "Products" AS "p"
-            WHERE "p"."Price" > 5.0
+            WHERE "p"."Price" > @__0
             """,
             _db.Products.Sql(q => q.Count(p => p.Price > 5)));
 
@@ -109,9 +111,11 @@ public class PostgreSqlSqlTests
 
         Assert.Equal(
             """
+            -- @__0='Oslo'
+
             SELECT "c"."id", "c"."name", "c"."email", "c"."address_city", "c"."address_post_code"
             FROM "customers" AS "c"
-            WHERE "c"."address_city" = 'Oslo'
+            WHERE "c"."address_city" = @__0
             """,
             db.Customers.Where(c => c.Address.City == "Oslo").ToQueryString());
     }

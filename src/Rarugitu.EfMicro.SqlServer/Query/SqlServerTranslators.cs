@@ -40,7 +40,16 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
         if (type == typeof(Convert) && arguments.Count == 1 && ConvertTarget(name) is { } target)
         {
-            return f.Convert(arguments[0], target);
+            // Convert.ToInt32(decimal/double) rounds half to even; a CAST truncates or rounds half away from zero.
+            var value = arguments[0];
+            var valueType = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
+            if ((target == typeof(int) || target == typeof(long) || target == typeof(short) || target == typeof(byte))
+                && (valueType == typeof(decimal) || valueType == typeof(double) || valueType == typeof(float)))
+            {
+                value = f.RoundHalfToEven(value);
+            }
+
+            return f.Convert(value, target);
         }
 
         if (name == nameof(ToString) && arguments.Count == 0 && instance is not null && instance.Type != typeof(string) && !instance.Type.IsEnum)
@@ -160,10 +169,13 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
         var mapping = instance.TypeMapping;
         switch (name)
         {
-            case nameof(string.ToUpper) when arguments.Count == 0:
+            case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
                 return f.Function("UPPER", [instance], typeof(string), mapping);
-            case nameof(string.ToLower) when arguments.Count == 0:
+            case nameof(string.ToLower) or nameof(string.ToLowerInvariant) when arguments.Count == 0:
                 return f.Function("LOWER", [instance], typeof(string), mapping);
+            case nameof(string.Trim) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                // TRIM(chars FROM x) (SQL Server 2017); TrimStart/TrimEnd(char) would need SQL Server 2022's LTRIM/RTRIM(x, chars).
+                return new SqlTemplateExpression("TRIM({0} FROM {1})", [f.ApplyTypeMapping(arguments[0], mapping)!, instance], typeof(string), mapping);
             case nameof(string.Trim) when arguments.Count == 0:
                 return f.Function("LTRIM", [f.Function("RTRIM", [instance], typeof(string), mapping)], typeof(string), mapping);
             case nameof(string.TrimStart) when arguments.Count == 0:
@@ -183,8 +195,23 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
                     return f.Constant(0, typeof(int));
                 }
 
-                var charIndex = f.Function("CHARINDEX", [f.ApplyTypeMapping(arguments[0], mapping)!, instance], typeof(int));
-                return f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
+                var value = f.ApplyTypeMapping(arguments[0], mapping)!;
+                SqlExpression charIndex = f.Function("CHARINDEX", [value, instance], typeof(int));
+                if (mapping is not { Size: > 0 })
+                {
+                    // CHARINDEX returns bigint when searching varchar(max)/nvarchar(max) (as EF Core, cast back to int).
+                    charIndex = f.Convert(charIndex, typeof(int));
+                }
+
+                var index = f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
+                if (arguments[0] is SqlConstantExpression)
+                {
+                    return index;
+                }
+
+                // IndexOf("") is 0, but CHARINDEX('', x) is 0 (not found). DATALENGTH, because '' = ' ' in T-SQL.
+                var empty = f.Equal(f.Function("DATALENGTH", [value], typeof(int)), f.Constant(0, typeof(int)));
+                return f.Case([new CaseWhenClause(empty, f.Constant(0, typeof(int)))], index);
             }
 
             default:

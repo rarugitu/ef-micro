@@ -46,8 +46,8 @@ public abstract class UpdateSqlGenerator
 
     /// <summary>
     /// Whether the rendered <paramref name="command"/> ends with a <c>SELECT</c> of the affected row count instead of
-    /// relying on the ADO.NET rows-affected value (SQL Server counts rows changed by triggers too, WRT-7). Only consulted
-    /// for commands without read-back columns.
+    /// relying on the ADO.NET rows-affected value (on SQL Server that value counts rows changed by triggers too and is -1
+    /// under <c>SET NOCOUNT ON</c>, WRT-7). Only consulted for commands without read-back columns.
     /// </summary>
     public virtual bool SelectsRowCount(SqlCommandExpression command) => false;
 

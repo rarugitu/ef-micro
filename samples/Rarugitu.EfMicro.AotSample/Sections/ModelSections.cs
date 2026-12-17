@@ -86,8 +86,11 @@ internal sealed class QueryStringSection : ISampleSection
         var minPrice = 10m;
         var sql = db.Products.Where(p => p.Price > minPrice && p.IsActive).OrderBy(p => p.Name).Skip(5).Take(10).ToQueryString();
         Console.WriteLine(sql);
-        runner.Check(sql.Contains("\"aot_sample\".\"catalog_products\"", StringComparison.Ordinal), "schema and configured table name");
-        runner.Check(sql.Contains("\"price\" >", StringComparison.Ordinal) && sql.Contains("LIMIT", StringComparison.Ordinal), "decimal predicate and paging");
+        var (table, price, paging) = SampleDatabase.IsSqlServer
+            ? ("[aot_sample].[catalog_products]", "[price] >", "FETCH NEXT")
+            : ("\"aot_sample\".\"catalog_products\"", "\"price\" >", "LIMIT");
+        runner.Check(sql.Contains(table, StringComparison.Ordinal), "schema and configured table name");
+        runner.Check(sql.Contains(price, StringComparison.Ordinal) && sql.Contains(paging, StringComparison.Ordinal), "decimal predicate and paging");
         return Task.CompletedTask;
     }
 }

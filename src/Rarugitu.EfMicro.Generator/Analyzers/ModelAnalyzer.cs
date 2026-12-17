@@ -16,6 +16,11 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
     /// calls and <c>IEntityTypeConfiguration&lt;T&gt;</c> classes; anything configured with the Fluent API in a way the analyzer
     /// cannot follow is skipped rather than guessed, so a warning here means the runtime model build would fail.
     /// </summary>
+    /// <remarks>
+    /// Configuration on a generic builder (<c>EntityTypeBuilder&lt;T&gt;</c> in a generic base configuration, extension or helper)
+    /// is followed to the type arguments the code passes for <c>T</c>; when a type parameter is never given a type argument the
+    /// analyzer can see (reflection, for example), the model checks are skipped (G-6).
+    /// </remarks>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class ModelAnalyzer : DiagnosticAnalyzer
     {
@@ -45,6 +50,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 var state = new State();
                 start.RegisterSymbolAction(symbolContext => state.CollectType((INamedTypeSymbol)symbolContext.Symbol), SymbolKind.NamedType);
                 start.RegisterOperationAction(operationContext => state.CollectInvocation((IInvocationOperation)operationContext.Operation), OperationKind.Invocation);
+                start.RegisterOperationAction(operationContext => state.CollectTypeArguments(operationContext.Operation), OperationKind.ObjectCreation, OperationKind.MethodReference, OperationKind.TypeOf);
                 start.RegisterCompilationEndAction(end => state.Report(end));
             });
         }
@@ -57,7 +63,32 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             private readonly ConcurrentDictionary<ITypeSymbol, byte> _ignoredTypes = new(SymbolEqualityComparer.Default);
             private readonly ConcurrentDictionary<ITypeSymbol, byte> _nonEntityTypes = new(SymbolEqualityComparer.Default);
             private readonly ConcurrentDictionary<(ITypeSymbol Type, string Member), byte> _ignoredMembers = new(new TypeMemberComparer());
-            private readonly ConcurrentBag<(IInvocationOperation Invocation, ITypeSymbol PropertyType)> _concurrencyTokens = new();
+            private readonly ConcurrentBag<(IInvocationOperation Invocation, ITypeSymbol PropertyType, (ITypeSymbol Type, string Member)? Property)> _concurrencyTokens = new();
+
+            // Properties made store-generated with IsRowVersion() or ValueGeneratedOnAddOrUpdate(), and the property types of
+            // builders the analyzer could not tie to a property (G-6).
+            private readonly ConcurrentDictionary<(ITypeSymbol Type, string Member), byte> _generatedMembers = new(new TypeMemberComparer());
+            private readonly ConcurrentDictionary<ITypeSymbol, byte> _unfollowedGeneratedTypes = new(SymbolEqualityComparer.Default);
+
+            // Fluent relationships: navigation -> the inverse navigation it was paired with (null: none), and the types of
+            // relationships the analyzer could not follow (G-6).
+            private readonly ConcurrentDictionary<(ITypeSymbol Type, string Member), string?> _configuredInverses = new(new TypeMemberComparer());
+            private readonly ConcurrentDictionary<ITypeSymbol, byte> _unfollowedRelationshipTypes = new(SymbolEqualityComparer.Default);
+
+            // Type parameters of generic builders' code in this assembly -> the type arguments passed for them (G-6).
+            private readonly ConcurrentDictionary<ITypeParameterSymbol, ConcurrentDictionary<ITypeSymbol, byte>> _bindings = new(SymbolEqualityComparer.Default);
+
+            // The configuration above with type parameters replaced by the types bound to them (Report).
+            private HashSet<ITypeSymbol> _keyed = new(SymbolEqualityComparer.Default);
+            private HashSet<ITypeSymbol> _foreignKeyed = new(SymbolEqualityComparer.Default);
+            private HashSet<ITypeSymbol> _ignored = new(SymbolEqualityComparer.Default);
+            private HashSet<ITypeSymbol> _nonEntities = new(SymbolEqualityComparer.Default);
+            private HashSet<(ITypeSymbol Type, string Member)> _ignoredProperties = new(new TypeMemberComparer());
+            private HashSet<(ITypeSymbol Type, string Member)> _generated = new(new TypeMemberComparer());
+            private HashSet<string> _generatedInAnyType = new(StringComparer.Ordinal);
+            private HashSet<ITypeSymbol> _unfollowedGenerated = new(SymbolEqualityComparer.Default);
+            private Dictionary<(ITypeSymbol Type, string Member), string?> _inverses = new(new TypeMemberComparer());
+            private HashSet<ITypeSymbol> _unfollowedRelationships = new(SymbolEqualityComparer.Default);
 
             public void CollectType(INamedTypeSymbol type)
             {
@@ -81,12 +112,36 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                     {
                         AddRoot(configured);
                     }
+
+                    Bind(@interface);
+                }
+
+                for (var baseType = type.BaseType; baseType is not null; baseType = baseType.BaseType)
+                {
+                    Bind(baseType);
+                }
+            }
+
+            public void CollectTypeArguments(IOperation operation)
+            {
+                switch (operation)
+                {
+                    case IObjectCreationOperation creation:
+                        Bind(creation.Type);
+                        break;
+                    case IMethodReferenceOperation reference:
+                        Bind(reference.Method);
+                        break;
+                    case ITypeOfOperation typeOf:
+                        Bind(typeOf.TypeOperand);
+                        break;
                 }
             }
 
             public void CollectInvocation(IInvocationOperation invocation)
             {
                 var method = invocation.TargetMethod;
+                Bind(method);
                 var containing = method.ContainingType;
                 if (containing?.ContainingNamespace?.ToDisplayString() != SymbolHelpers.CoreNamespace)
                 {
@@ -143,40 +198,333 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                     case "IsConcurrencyToken" when containing.Name == "PropertyBuilder" && containing.TypeArguments.Length == 1:
                         if (!(invocation.Arguments.Length == 1 && invocation.Arguments[0].Value.ConstantValue is { HasValue: true, Value: false }))
                         {
-                            _concurrencyTokens.Add((invocation, containing.TypeArguments[0]));
+                            _concurrencyTokens.Add((invocation, containing.TypeArguments[0], ConfiguredProperty(invocation)));
                         }
 
+                        break;
+
+                    case "IsRowVersion" or "ValueGeneratedOnAddOrUpdate" when containing.Name == "PropertyBuilder" && containing.TypeArguments.Length == 1:
+                        if (ConfiguredProperty(invocation) is { } generated)
+                        {
+                            _generatedMembers.TryAdd(generated, 0);
+                        }
+                        else
+                        {
+                            _unfollowedGeneratedTypes.TryAdd(Normalize(containing.TypeArguments[0]), 0);
+                        }
+
+                        break;
+
+                    case "WithOne" or "WithMany" when containing.Name is "CollectionNavigationBuilder" or "ReferenceNavigationBuilder" && containing.TypeArguments.Length == 2:
+                        CollectRelationship(invocation, Normalize(containing.TypeArguments[0]), Normalize(containing.TypeArguments[1]));
                         break;
                 }
             }
 
-            public void Report(CompilationAnalysisContext context)
+            /// <summary>Records a <c>HasOne/HasMany(...).WithOne/WithMany(...)</c> pair, or the types when the pair cannot be followed.</summary>
+            private void CollectRelationship(IInvocationOperation with, ITypeSymbol entity, ITypeSymbol related)
             {
-                var entities = _entityRoots.Keys
-                    .Where(t => !_ignoredTypes.ContainsKey(t))
-                    .OfType<INamedTypeSymbol>()
-                    .ToImmutableHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-
-                foreach (var entity in entities.OrderBy(e => e.ToDisplayString(), StringComparer.Ordinal))
+                if (FollowLocal(with.Instance) is IInvocationOperation { TargetMethod.Name: "HasOne" or "HasMany" } has
+                    && TryNavigationName(has, out var navigation)
+                    && TryNavigationName(with, out var inverse))
                 {
-                    context.CancellationToken.ThrowIfCancellationRequested();
-                    CheckKey(context, entity);
-                    CheckProperties(context, entity, entities);
+                    if (navigation is not null)
+                    {
+                        _configuredInverses[(entity, navigation)] = inverse;
+                    }
+
+                    if (inverse is not null)
+                    {
+                        _configuredInverses[(related, inverse)] = navigation;
+                    }
+
+                    return;
                 }
 
-                foreach (var (invocation, propertyType) in _concurrencyTokens)
+                _unfollowedRelationshipTypes.TryAdd(entity, 0);
+                _unfollowedRelationshipTypes.TryAdd(related, 0);
+            }
+
+            /// <summary>The navigation named by the optional first argument: <see langword="null"/> when there is none.</summary>
+            private static bool TryNavigationName(IInvocationOperation invocation, out string? name)
+            {
+                name = null;
+                if (invocation.Arguments.Length == 0)
                 {
-                    if (!IsVersionCounterType(propertyType) && !ChainConfiguresRowVersion(invocation))
+                    return true;
+                }
+
+                var value = SkipConversions(invocation.Arguments[0].Value);
+                if (value?.ConstantValue is { HasValue: true, Value: null })
+                {
+                    return true;
+                }
+
+                name = MemberName(invocation);
+                return name is not null;
+            }
+
+            /// <summary>
+            /// The (entity type, property) a <c>PropertyBuilder</c> call configures, following the fluent chain back to
+            /// <c>Property(...)</c>, through a local variable initialised with it; <see langword="null"/> when it cannot be followed.
+            /// </summary>
+            private static (ITypeSymbol Type, string Member)? ConfiguredProperty(IInvocationOperation invocation)
+            {
+                var current = FollowLocal(invocation.Instance);
+                for (var depth = 0; depth < 32 && current is IInvocationOperation inner; depth++)
+                {
+                    var builder = inner.TargetMethod.ContainingType;
+                    if (inner.TargetMethod.Name == "Property" && builder is { IsGenericType: true, Name: "EntityTypeBuilder" or "ComplexPropertyBuilder" })
                     {
-                        var location = invocation.Syntax is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access } ? access.Name.GetLocation() : invocation.Syntax.GetLocation();
-                        context.ReportDiagnostic(Diagnostic.Create(Diagnostics.UnsupportedConcurrencyToken, location, DescribeFluentProperty(invocation), propertyType.ToDisplayString()));
+                        return MemberName(inner) is { } name ? (Normalize(builder.TypeArguments[0]), name) : null;
+                    }
+
+                    if (builder is not { Name: "PropertyBuilder" })
+                    {
+                        return null;
+                    }
+
+                    current = FollowLocal(inner.Instance);
+                }
+
+                return null;
+            }
+
+            /// <summary>The operation without conversions; for a local variable, its initializer (G-6).</summary>
+            private static IOperation? FollowLocal(IOperation? operation)
+            {
+                operation = SkipConversions(operation);
+                if (operation is ILocalReferenceOperation { Local.DeclaringSyntaxReferences: { Length: 1 } references }
+                    && references[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } value }
+                    && operation.SemanticModel is { } model
+                    && model.SyntaxTree == value.SyntaxTree)
+                {
+                    return SkipConversions(model.GetOperation(value));
+                }
+
+                return operation;
+            }
+
+            private static IOperation? SkipConversions(IOperation? operation)
+            {
+                while (operation is IConversionOperation conversion)
+                {
+                    operation = conversion.Operand;
+                }
+
+                return operation;
+            }
+
+            /// <summary>Records the type arguments a constructed generic type passes for type parameters declared in source.</summary>
+            private void Bind(ITypeSymbol? type, int depth = 0)
+            {
+                if (depth > 8)
+                {
+                    return;
+                }
+
+                if (type is IArrayTypeSymbol array)
+                {
+                    Bind(array.ElementType, depth + 1);
+                    return;
+                }
+
+                for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
+                {
+                    if (current.IsGenericType && !SymbolEqualityComparer.Default.Equals(current, current.OriginalDefinition))
+                    {
+                        var parameters = current.OriginalDefinition.TypeParameters;
+                        for (var i = 0; i < parameters.Length && i < current.TypeArguments.Length; i++)
+                        {
+                            AddBinding(parameters[i], current.TypeArguments[i]);
+                            Bind(current.TypeArguments[i], depth + 1);
+                        }
                     }
                 }
             }
 
+            private void Bind(IMethodSymbol method)
+            {
+                if (method.ReducedFrom is not null && method.GetConstructedReducedFrom() is { } unreduced)
+                {
+                    method = unreduced;
+                }
+
+                if (method.IsGenericMethod)
+                {
+                    var parameters = method.OriginalDefinition.TypeParameters;
+                    for (var i = 0; i < parameters.Length && i < method.TypeArguments.Length; i++)
+                    {
+                        AddBinding(parameters[i], method.TypeArguments[i]);
+                        Bind(method.TypeArguments[i], 1);
+                    }
+                }
+
+                Bind(method.ContainingType);
+            }
+
+            private void AddBinding(ITypeParameterSymbol parameter, ITypeSymbol argument)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(parameter, argument) && parameter.Locations.Any(l => l.IsInSource))
+                {
+                    _bindings.GetOrAdd(parameter, _ => new ConcurrentDictionary<ITypeSymbol, byte>(SymbolEqualityComparer.Default)).TryAdd(Normalize(argument), 0);
+                }
+            }
+
+            /// <summary>
+            /// The types a configured type stands for: itself, or for a type parameter the types bound to it (transitively).
+            /// Sets <paramref name="unresolved"/> when a type parameter has no binding the analyzer can see.
+            /// </summary>
+            private List<ITypeSymbol> Resolve(ITypeSymbol type, ref bool unresolved)
+            {
+                var result = new List<ITypeSymbol>();
+                var pending = new Stack<ITypeSymbol>();
+                var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                pending.Push(type);
+                while (pending.Count > 0)
+                {
+                    var current = pending.Pop();
+                    if (!seen.Add(current))
+                    {
+                        continue;
+                    }
+
+                    if (current is not ITypeParameterSymbol parameter)
+                    {
+                        result.Add(current);
+                    }
+                    else if (_bindings.TryGetValue(parameter.OriginalDefinition as ITypeParameterSymbol ?? parameter, out var bound) && !bound.IsEmpty)
+                    {
+                        foreach (var argument in bound.Keys)
+                        {
+                            pending.Push(argument);
+                        }
+                    }
+                    else
+                    {
+                        unresolved = true;
+                    }
+                }
+
+                return result;
+            }
+
+            private HashSet<ITypeSymbol> ResolveAll(IEnumerable<ITypeSymbol> types, ref bool unresolved)
+            {
+                var result = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                foreach (var type in types)
+                {
+                    result.UnionWith(Resolve(type, ref unresolved));
+                }
+
+                return result;
+            }
+
+            private HashSet<(ITypeSymbol Type, string Member)> ResolveAll(IEnumerable<(ITypeSymbol Type, string Member)> members, ref bool unresolved)
+            {
+                var result = new HashSet<(ITypeSymbol Type, string Member)>(new TypeMemberComparer());
+                foreach (var (type, member) in members)
+                {
+                    foreach (var resolved in Resolve(type, ref unresolved))
+                    {
+                        result.Add((resolved, member));
+                    }
+                }
+
+                return result;
+            }
+
+            public void Report(CompilationAnalysisContext context)
+            {
+                // Model checks need every key and ignore the Fluent API configures, and relationship checks every foreign key and
+                // relationship: when one of them is on a type parameter no type argument is seen for, skip them rather than
+                // guess (G-6).
+                var unresolved = false;
+                _keyed = ResolveAll(_keyConfigured.Keys, ref unresolved);
+                _ignored = ResolveAll(_ignoredTypes.Keys, ref unresolved);
+                _ignoredProperties = ResolveAll(_ignoredMembers.Keys, ref unresolved);
+                var relationshipsUnresolved = false;
+                _foreignKeyed = ResolveAll(_foreignKeyConfigured.Keys, ref relationshipsUnresolved);
+                _nonEntities = ResolveAll(_nonEntityTypes.Keys, ref relationshipsUnresolved);
+                _unfollowedRelationships = ResolveAll(_unfollowedRelationshipTypes.Keys, ref relationshipsUnresolved);
+                _inverses = new Dictionary<(ITypeSymbol Type, string Member), string?>(new TypeMemberComparer());
+                foreach (var pair in _configuredInverses)
+                {
+                    foreach (var type in Resolve(pair.Key.Type, ref relationshipsUnresolved))
+                    {
+                        _inverses[(type, pair.Key.Member)] = pair.Value;
+                    }
+                }
+
+                var generatedUnresolved = false;
+                _unfollowedGenerated = ResolveAll(_unfollowedGeneratedTypes.Keys, ref generatedUnresolved);
+                _generated = new HashSet<(ITypeSymbol Type, string Member)>(new TypeMemberComparer());
+                _generatedInAnyType = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (type, member) in _generatedMembers.Keys)
+                {
+                    var memberUnresolved = false;
+                    foreach (var resolved in Resolve(type, ref memberUnresolved))
+                    {
+                        _generated.Add((resolved, member));
+                    }
+
+                    if (memberUnresolved)
+                    {
+                        _generatedInAnyType.Add(member);
+                    }
+                }
+
+                if (!unresolved)
+                {
+                    var entities = _entityRoots.Keys
+                        .Where(t => !_ignored.Contains(t))
+                        .OfType<INamedTypeSymbol>()
+                        .ToImmutableHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
+                    foreach (var entity in entities.OrderBy(e => e.ToDisplayString(), StringComparer.Ordinal))
+                    {
+                        context.CancellationToken.ThrowIfCancellationRequested();
+                        CheckKey(context, entity);
+                        CheckProperties(context, entity, entities, checkRelationships: !relationshipsUnresolved, checkConcurrency: !generatedUnresolved);
+                    }
+                }
+
+                foreach (var (invocation, propertyType, property) in _concurrencyTokens)
+                {
+                    if (property is not { } target
+                        || target.Type is ITypeParameterSymbol
+                        || IsVersionCounterType(propertyType)
+                        || ChainConfiguresRowVersion(invocation)
+                        || IsStoreGenerated(target.Type, target.Member))
+                    {
+                        continue; // a supported token, or a builder the analyzer cannot tie to one property (G-6)
+                    }
+
+                    var location = invocation.Syntax is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access } ? access.Name.GetLocation() : invocation.Syntax.GetLocation();
+                    context.ReportDiagnostic(Diagnostic.Create(Diagnostics.UnsupportedConcurrencyToken, location, $"{target.Type.Name}.{target.Member}", propertyType.ToDisplayString()));
+                }
+            }
+
+            /// <summary>Whether the property is made store-generated by an attribute or by Fluent configuration elsewhere.</summary>
+            private bool IsStoreGenerated(ITypeSymbol type, string member)
+            {
+                if (_generated.Contains((type, member)) || _generatedInAnyType.Contains(member))
+                {
+                    return true;
+                }
+
+                if (type is INamedTypeSymbol named
+                    && SymbolHelpers.GetMappableProperties(named).FirstOrDefault(p => p.Name == member) is { } property)
+                {
+                    return SymbolHelpers.HasAttribute(property, DataAnnotations, "TimestampAttribute") || IsComputed(property) || _unfollowedGenerated.Contains(Normalize(property.Type));
+                }
+
+                return false;
+            }
+
             private void CheckKey(CompilationAnalysisContext context, INamedTypeSymbol entity)
             {
-                if (_keyConfigured.ContainsKey(entity)
+                if (_keyed.Contains(entity)
                     || SymbolHelpers.HasAttribute(entity, SymbolHelpers.CoreNamespace, "KeylessAttribute")
                     || SymbolHelpers.HasAttribute(entity, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
                 {
@@ -199,19 +547,19 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 Report(context, Diagnostics.EntityWithoutKey, entity, null, entity.Name, entity.Name);
             }
 
-            private void CheckProperties(CompilationAnalysisContext context, INamedTypeSymbol entity, ImmutableHashSet<INamedTypeSymbol> entities)
+            private void CheckProperties(CompilationAnalysisContext context, INamedTypeSymbol entity, ImmutableHashSet<INamedTypeSymbol> entities, bool checkRelationships, bool checkConcurrency)
             {
                 foreach (var property in MappedProperties(entity))
                 {
-                    if (SymbolHelpers.HasAttribute(property, DataAnnotations, "ConcurrencyCheckAttribute")
-                        && !SymbolHelpers.HasAttribute(property, DataAnnotations, "TimestampAttribute")
-                        && !IsComputed(property)
-                        && !IsVersionCounterType(property.Type))
+                    if (checkConcurrency
+                        && SymbolHelpers.HasAttribute(property, DataAnnotations, "ConcurrencyCheckAttribute")
+                        && !IsVersionCounterType(property.Type)
+                        && !IsStoreGenerated(entity, property.Name))
                     {
                         Report(context, Diagnostics.UnsupportedConcurrencyToken, property, null, $"{entity.Name}.{property.Name}", property.Type.ToDisplayString());
                     }
 
-                    if (_foreignKeyConfigured.ContainsKey(entity))
+                    if (!checkRelationships || _foreignKeyed.Contains(entity) || _unfollowedRelationships.Contains(entity))
                     {
                         continue;
                     }
@@ -219,15 +567,16 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                     var kind = SymbolHelpers.GetCollectionKind(property.Type, out var element);
                     if (kind != CollectionKind.None)
                     {
-                        if (element is INamedTypeSymbol && Normalize(element) is INamedTypeSymbol dependent && entities.Contains(dependent) && !_nonEntityTypes.ContainsKey(dependent) && !_foreignKeyConfigured.ContainsKey(dependent))
+                        if (element is INamedTypeSymbol && Normalize(element) is INamedTypeSymbol dependent && entities.Contains(dependent) && !_nonEntities.Contains(dependent) && !_foreignKeyed.Contains(dependent) && !_unfollowedRelationships.Contains(dependent))
                         {
                             CheckCollection(context, entity, property, dependent);
                         }
                     }
                     else if (Normalize(SymbolHelpers.Unwrap(property.Type)) is INamedTypeSymbol principal
                              && entities.Contains(principal)
-                             && !_nonEntityTypes.ContainsKey(principal)
-                             && !_foreignKeyConfigured.ContainsKey(principal))
+                             && !_nonEntities.Contains(principal)
+                             && !_foreignKeyed.Contains(principal)
+                             && !_unfollowedRelationships.Contains(principal))
                     {
                         CheckReference(context, entity, property, principal);
                     }
@@ -284,10 +633,17 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
             private IPropertySymbol? FindInverse(INamedTypeSymbol target, INamedTypeSymbol source, IPropertySymbol navigation)
             {
+                // Paired with HasOne/HasMany(...).WithOne/WithMany(...): that inverse, or none (G-6).
+                if (_inverses.TryGetValue((source, navigation.Name), out var configured))
+                {
+                    return configured is null ? null : MappedProperties(target).FirstOrDefault(p => p.Name == configured);
+                }
+
                 var named = SymbolHelpers.GetAttribute(navigation, DataAnnotationsSchema, "InversePropertyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string;
                 foreach (var candidate in MappedProperties(target))
                 {
-                    if (named is not null && candidate.Name != named)
+                    if ((named is not null && candidate.Name != named)
+                        || (_inverses.TryGetValue((target, candidate.Name), out var paired) && paired != navigation.Name))
                     {
                         continue;
                     }
@@ -335,7 +691,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             /// <summary>The single-property primary key name, or <see langword="null"/> when composite, configured or unknown.</summary>
             private string? PrincipalKeyName(INamedTypeSymbol principal)
             {
-                if (_keyConfigured.ContainsKey(principal) || SymbolHelpers.HasAttribute(principal, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
+                if (_keyed.Contains(principal) || SymbolHelpers.HasAttribute(principal, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
                 {
                     return null;
                 }
@@ -359,8 +715,8 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 foreach (var property in SymbolHelpers.GetMappableProperties(type))
                 {
                     if (!SymbolHelpers.HasAttribute(property, DataAnnotationsSchema, "NotMappedAttribute")
-                        && !_ignoredMembers.ContainsKey((type, property.Name))
-                        && !_ignoredTypes.ContainsKey(Normalize(SymbolHelpers.Unwrap(property.Type))))
+                        && !_ignoredProperties.Contains((type, property.Name))
+                        && !_ignored.Contains(Normalize(SymbolHelpers.Unwrap(property.Type))))
                     {
                         yield return property;
                     }
@@ -394,21 +750,6 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 }
 
                 return false;
-            }
-
-            private static string DescribeFluentProperty(IInvocationOperation invocation)
-            {
-                for (IOperation? current = invocation.Instance; current is IInvocationOperation inner; current = inner.Instance)
-                {
-                    if (inner.TargetMethod.Name == "Property"
-                        && inner.TargetMethod.ContainingType is { IsGenericType: true } builder
-                        && MemberName(inner) is { } name)
-                    {
-                        return $"{builder.TypeArguments[0].Name}.{name}";
-                    }
-                }
-
-                return "the property";
             }
 
             /// <summary>The member named by <c>e =&gt; e.Member</c> or <c>"Member"</c> in the first argument.</summary>

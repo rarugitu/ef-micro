@@ -64,7 +64,7 @@ internal sealed class InsertRangeSection : ISampleSection
         ];
         await db.Customers.InsertRangeAsync(customers);
         runner.Check(customers.All(c => c.Id.Value > 0) && customers.Select(c => c.Id).Distinct().Count() == 3, "identities read back through the strongly typed id converter");
-        runner.Check(customers.All(c => c.Version != 0), "xmin row versions read back");
+        runner.Check(customers.All(c => SampleDatabase.RowVersion(c) is not null), "row versions read back");
         (SeedData.Bob, SeedData.Cy, SeedData.Dee) = (customers[0], customers[1], customers[2]);
 
         Order[] orders =
@@ -87,17 +87,22 @@ internal sealed class InsertRangeSection : ISampleSection
         await db.OrderLines.InsertRangeAsync(lines);
         runner.Check(lines.Select(l => l.Id).Distinct().Count() == 4 && lines.All(l => l.Id > 0), "line identities");
 
-        // More rows than one batch holds, with client-generated version 7 Guid keys (MAP-10).
+        // More rows than one batch holds, with client-generated Guid keys (MAP-10): version 7 on PostgreSQL,
+        // SQL Server-ordered on SQL Server, where they sort in insertion order.
         var bulk = Enumerable.Range(1, 1200).Select(i => new Tag(Guid.Empty, $"bulk-{i:D4}")).ToList();
         await db.Tags.InsertRangeAsync(bulk);
-        runner.Check(bulk.All(t => t.Id.Version == 7) && bulk.Select(t => t.Id).Distinct().Count() == 1200, "client-generated Guid keys for every row");
+        runner.Check(bulk.All(t => SampleDatabase.IsGeneratedGuidKey(t.Id)) && bulk.Select(t => t.Id).Distinct().Count() == 1200, "client-generated Guid keys for every row");
+        if (SampleDatabase.IsSqlServer)
+        {
+            runner.Check(SampleDatabase.InSqlServerOrder(bulk.Select(t => t.Id).ToList()), "Guid keys sort in insertion order in SQL Server");
+        }
         runner.Equal(1200, await db.Tags.CountAsync(t => t.Label.StartsWith("bulk-")), "every batch was written");
 
         // Atomic as a whole (TX-1): a duplicate key in the last row undoes the rows before it.
         var duplicate = Guid.CreateVersion7();
         Tag[] failing = [new(Guid.CreateVersion7(), "atomic-1"), new(duplicate, "atomic-2"), new(duplicate, "atomic-3")];
         var error = await runner.ThrowsAsync<MicroUpdateException>(() => db.Tags.InsertRangeAsync(failing), "a constraint violation is wrapped in MicroUpdateException");
-        runner.Check(error?.InnerException is Npgsql.PostgresException, "the provider exception is the inner exception");
+        runner.Check(SampleDatabase.IsProviderError(error?.InnerException), "the provider exception is the inner exception");
         runner.Equal(0, await db.Tags.CountAsync(t => t.Label.StartsWith("atomic-")), "a failed InsertRangeAsync leaves no rows");
 
         Folder[] folders = [new() { Name = "Inbox" }, new() { Name = "Archive" }];

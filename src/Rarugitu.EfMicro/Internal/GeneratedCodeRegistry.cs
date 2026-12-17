@@ -4,12 +4,13 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Execution;
 
 namespace Rarugitu.EfMicro.Internal;
 
 /// <summary>
 /// Registry of code emitted by the EF Micro source generator (ARCHITECTURE.md §8). Generated <c>[ModuleInitializer]</c>s
-/// call <see cref="RegisterEntity{T}"/> and <see cref="RegisterContext{TContext}"/>; the runtime always prefers registered
+/// call <see cref="RegisterEntity{T}"/>, <see cref="RegisterContext{TContext}"/> and <see cref="RegisterCollectionElement{T}"/>; the runtime always prefers registered
 /// information and falls back to trim-safe reflection otherwise. Not intended for direct use.
 /// </summary>
 /// <remarks>
@@ -22,6 +23,7 @@ public static class GeneratedCodeRegistry
 {
     private static readonly ConcurrentDictionary<Type, GeneratedEntityInfo> Entities = new();
     private static readonly ConcurrentDictionary<Type, GeneratedContextInfo> Contexts = new();
+    private static readonly ConcurrentDictionary<Type, Action<ModelBuilder>> ContextConfigurations = new();
 
     /// <summary>
     /// Registers generated information for <typeparamref name="T"/>. Information generated in the assembly that declares
@@ -41,6 +43,28 @@ public static class GeneratedCodeRegistry
         Contexts[typeof(TContext)] = info;
     }
 
+    /// <summary>
+    /// Registers <typeparamref name="T"/> as the element type of collections that queries may project (QRY-3). The generator
+    /// emits one call per value type it finds in query expressions, other than the common value types that are compiled in
+    /// (primitives, <c>decimal</c>, <c>Guid</c>, the date and time types and their nullable forms): NativeAOT compiles
+    /// generic code for value types only when it sees them statically, so <c>List&lt;T&gt;</c> could not be created at run
+    /// time otherwise.
+    /// </summary>
+    public static void RegisterCollectionElement<T>() => CollectionFactory.Register<T>();
+
+    /// <summary>
+    /// Registers the <c>IEntityTypeConfiguration&lt;T&gt;</c> classes the generator applies to a context it cannot describe
+    /// with <see cref="RegisterContext{TContext}"/>: a generic context (registered by its generic type definition, for every
+    /// construction), a context generated code cannot name, or a context with a set of such an entity type. The context's
+    /// sets are then discovered and initialized by reflection; only the configurations come from generated code (MAP-3).
+    /// </summary>
+    public static void RegisterContextConfigurations(Type contextType, Action<ModelBuilder> applyConfigurations)
+    {
+        ArgumentNullException.ThrowIfNull(contextType);
+        ArgumentNullException.ThrowIfNull(applyConfigurations);
+        ContextConfigurations[contextType] = applyConfigurations;
+    }
+
     public static bool TryGetEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>([NotNullWhen(true)] out GeneratedEntityInfo<T>? info)
     {
         info = Entities.TryGetValue(typeof(T), out var found) ? found as GeneratedEntityInfo<T> : null;
@@ -57,6 +81,20 @@ public static class GeneratedCodeRegistry
     internal static GeneratedEntityInfo? FindEntity(Type type) => Entities.GetValueOrDefault(type);
 
     internal static GeneratedContextInfo? FindContext(Type type) => Contexts.GetValueOrDefault(type);
+
+    /// <summary>Applies the configuration classes generated code registered for <paramref name="contextType"/>, if any.</summary>
+    internal static void ApplyConfigurations(Type contextType, ModelBuilder modelBuilder)
+    {
+        if (FindContext(contextType) is { } generated)
+        {
+            modelBuilder.ApplyGeneratedConfigurations(generated.ApplyConfigurations);
+        }
+        else if (ContextConfigurations.TryGetValue(contextType, out var apply)
+                 || (contextType.IsConstructedGenericType && ContextConfigurations.TryGetValue(contextType.GetGenericTypeDefinition(), out apply)))
+        {
+            modelBuilder.ApplyGeneratedConfigurations(apply);
+        }
+    }
 }
 
 /// <summary>Generated metadata for one entity or complex type.</summary>

@@ -7,7 +7,7 @@
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class ContextInfo_Blog_BlogDb_fe41ad52
     {
@@ -34,7 +34,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Blog_Post_d12e81fe
     {

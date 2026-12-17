@@ -1,6 +1,6 @@
 using System.Data.Common;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Query.Translation;
 
 namespace Rarugitu.EfMicro.Query.Execution;
@@ -19,7 +19,9 @@ internal static class QueryExecutor
         var shaper = plan.CreateShaperContext(queryContext);
         if (plan.Mode == ShapingMode.Split)
         {
-            foreach (var item in RunSplit(plan, queryContext, lease, shaper))
+            var results = RunSplit(plan, queryContext, lease, shaper);
+            lease.Complete();
+            foreach (var item in results)
             {
                 yield return (T)item!;
             }
@@ -29,8 +31,8 @@ internal static class QueryExecutor
 
         var statement = plan.Statements[0];
         using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-        var logger = context.Options.Logger;
-        var start = Stopwatch.GetTimestamp();
+        var interception = QueryCommandInterception.Executing(context, command);
+        var diagnostics = QueryCommandDiagnostics.Begin(context.Options.Logger, command, statement.Info);
         var rows = 0;
         DbDataReader reader;
         try
@@ -39,10 +41,22 @@ internal static class QueryExecutor
         }
         catch (Exception e)
         {
-            logger.CommandError(command, start, e);
+            diagnostics.Failed(e);
+            interception?.Failed(e);
+            if (lease.ExplainCommandError(e, "a query") is { } explained)
+            {
+                throw explained;
+            }
+
             throw;
         }
 
+        diagnostics.ReaderOpened();
+
+        // Whether the lease ends cleanly (W-2): every row was read, or the caller stopped enumerating while all rows so
+        // far were read successfully. Not when executing, reading, shaping or closing the reader threw.
+        var finished = false;
+        var suspended = false;
         try
         {
             if (plan.Mode == ShapingMode.Simple)
@@ -50,7 +64,10 @@ internal static class QueryExecutor
                 while (reader.Read())
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    suspended = true;
+                    yield return item;
+                    suspended = false;
                 }
             }
             else
@@ -61,20 +78,30 @@ internal static class QueryExecutor
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
                     {
+                        suspended = true;
                         yield return (T)completed!;
+                        suspended = false;
                     }
                 }
 
                 if (coordinator.TryComplete(out var last))
                 {
+                    suspended = true;
                     yield return (T)last!;
+                    suspended = false;
                 }
             }
+
+            finished = true;
         }
         finally
         {
-            reader.Dispose();
-            logger.CommandExecuted(command, start, rows);
+            diagnostics.Close(reader, rows);
+            interception?.Executed(rows);
+            if (finished || suspended)
+            {
+                lease.Complete();
+            }
         }
     }
 
@@ -87,6 +114,7 @@ internal static class QueryExecutor
         if (plan.Mode == ShapingMode.Split)
         {
             var results = await RunSplitAsync(plan, queryContext, lease, shaper, cancellationToken).ConfigureAwait(false);
+            lease.Complete();
             foreach (var item in results)
             {
                 yield return (T)item!;
@@ -97,8 +125,8 @@ internal static class QueryExecutor
 
         var statement = plan.Statements[0];
         await using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-        var logger = context.Options.Logger;
-        var start = Stopwatch.GetTimestamp();
+        var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
+        var diagnostics = QueryCommandDiagnostics.Begin(context.Options.Logger, command, statement.Info);
         var rows = 0;
         DbDataReader reader;
         try
@@ -107,10 +135,26 @@ internal static class QueryExecutor
         }
         catch (Exception e)
         {
-            logger.CommandError(command, start, e);
+            diagnostics.Failed(e);
+            if (interception is not null)
+            {
+                await interception.FailedAsync(e).ConfigureAwait(false);
+            }
+
+            if (lease.ExplainCommandError(e, "a query") is { } explained)
+            {
+                throw explained;
+            }
+
             throw;
         }
 
+        diagnostics.ReaderOpened();
+
+        // Whether the lease ends cleanly (W-2): every row was read, or the caller stopped enumerating while all rows so
+        // far were read successfully. Not when executing, reading, shaping or closing the reader threw.
+        var finished = false;
+        var suspended = false;
         try
         {
             if (plan.Mode == ShapingMode.Simple)
@@ -118,7 +162,10 @@ internal static class QueryExecutor
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    suspended = true;
+                    yield return item;
+                    suspended = false;
                 }
             }
             else
@@ -129,20 +176,35 @@ internal static class QueryExecutor
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
                     {
+                        suspended = true;
                         yield return (T)completed!;
+                        suspended = false;
                     }
                 }
 
                 if (coordinator.TryComplete(out var last))
                 {
+                    suspended = true;
                     yield return (T)last!;
+                    suspended = false;
                 }
             }
+
+            finished = true;
         }
         finally
         {
             await reader.DisposeAsync().ConfigureAwait(false);
-            logger.CommandExecuted(command, start, rows);
+            diagnostics.Completed(rows);
+            if (interception is not null)
+            {
+                await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (finished || suspended)
+            {
+                lease.Complete();
+            }
         }
     }
 
@@ -150,7 +212,7 @@ internal static class QueryExecutor
     {
         if (plan.WarnMultipleCollections)
         {
-            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText);
+            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText, plan.WarningLoggedBy);
         }
     }
 
@@ -163,8 +225,8 @@ internal static class QueryExecutor
         {
             var context = queryContext.Context;
             using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-            var logger = context.Options.Logger;
-            var start = Stopwatch.GetTimestamp();
+            var interception = QueryCommandInterception.Executing(context, command);
+            var diagnostics = QueryCommandDiagnostics.Begin(context.Options.Logger, command, plan.Statements[i].Info);
             var rows = 0;
             DbDataReader reader;
             try
@@ -173,10 +235,17 @@ internal static class QueryExecutor
             }
             catch (Exception e)
             {
-                logger.CommandError(command, start, e);
+                diagnostics.Failed(e);
+                interception?.Failed(e);
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
+                }
+
                 throw;
             }
 
+            diagnostics.ReaderOpened();
             try
             {
                 while (reader.Read())
@@ -194,8 +263,8 @@ internal static class QueryExecutor
             }
             finally
             {
-                reader.Dispose();
-                logger.CommandExecuted(command, start, rows);
+                diagnostics.Close(reader, rows);
+                interception?.Executed(rows);
             }
 
             if (i == 0 && results.Count == 0)
@@ -204,6 +273,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -214,8 +284,8 @@ internal static class QueryExecutor
         {
             var context = queryContext.Context;
             await using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-            var logger = context.Options.Logger;
-            var start = Stopwatch.GetTimestamp();
+            var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
+            var diagnostics = QueryCommandDiagnostics.Begin(context.Options.Logger, command, plan.Statements[i].Info);
             var rows = 0;
             DbDataReader reader;
             try
@@ -224,10 +294,21 @@ internal static class QueryExecutor
             }
             catch (Exception e)
             {
-                logger.CommandError(command, start, e);
+                diagnostics.Failed(e);
+                if (interception is not null)
+                {
+                    await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
+                }
+
                 throw;
             }
 
+            diagnostics.ReaderOpened();
             try
             {
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -246,7 +327,11 @@ internal static class QueryExecutor
             finally
             {
                 await reader.DisposeAsync().ConfigureAwait(false);
-                logger.CommandExecuted(command, start, rows);
+                diagnostics.Completed(rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (i == 0 && results.Count == 0)
@@ -255,6 +340,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -265,21 +351,46 @@ internal static class QueryExecutor
         var context = queryContext.Context;
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
         await using var command = plan.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-        var logger = context.Options.Logger;
-        var start = Stopwatch.GetTimestamp();
+
+        // Like entity writes: interceptors (DIA-4, A-3), a span that is current while the command runs, metrics and the log.
+        var scope = await CommandScope.StartAsync(context, command, new CommandInfo(plan.Operation, plan.TableName), cancellationToken).ConfigureAwait(false);
+        scope.Begin();
         int affected;
         try
         {
-            affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            affected = plan.SelectsRowCount
+                ? Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture)
+                : await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
-            logger.CommandError(command, start, e);
+            await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate") is { } explained)
+            {
+                throw explained;
+            }
+
+            if (WrapWriteError(e, plan, context, cancellationToken) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
             throw;
         }
 
-        logger.CommandExecuted(command, start, affected);
+        lease.Complete();
+        await scope.CompleteAsync(affected, cancellationToken).ConfigureAwait(false);
         return affected;
+    }
+
+    /// <summary>W-8: provider errors of ExecuteUpdate/ExecuteDelete become <see cref="MicroUpdateException"/>, as for entity writes.</summary>
+    private static Exception? WrapWriteError(Exception exception, WritePlan plan, MicroContext context, CancellationToken cancellationToken)
+    {
+        var verb = plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate";
+        var what = plan.EntityType is { } entityType
+            ? $"{verb} on '{entityType.DisplayName}' ('{plan.TableName}')"
+            : $"{verb} on '{plan.TableName}'";
+        return Update.WriteErrors.Wrap(exception, what, plan.EntityType?.ClrType, null, context.Options.IsSensitiveDataLoggingEnabled, cancellationToken);
     }
 
     // ------------------------------------------------------------------ single results
@@ -321,8 +432,8 @@ internal static class QueryExecutor
             await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
             var shaper = plan.CreateShaperContext(queryContext);
             await using var command = plan.Statements[0].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-            var logger = context.Options.Logger;
-            var start = Stopwatch.GetTimestamp();
+            var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
+            var diagnostics = QueryCommandDiagnostics.Begin(context.Options.Logger, command, plan.Statements[0].Info);
             var rows = 0;
             DbDataReader reader;
             try
@@ -331,16 +442,27 @@ internal static class QueryExecutor
             }
             catch (Exception e)
             {
-                logger.CommandError(command, start, e);
+                diagnostics.Failed(e);
+                if (interception is not null)
+                {
+                    await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
+                }
+
                 throw;
             }
 
+            diagnostics.ReaderOpened();
             try
             {
                 if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    first = plan.Shaper(shaper, reader);
+                    first = plan.Complete(shaper, plan.Shaper(shaper, reader));
                     found = true;
                     if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
                         && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -354,8 +476,14 @@ internal static class QueryExecutor
             finally
             {
                 await reader.DisposeAsync().ConfigureAwait(false);
-                logger.CommandExecuted(command, start, rows);
+                diagnostics.Completed(rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
+
+            lease.Complete();
         }
 
         return found ? Result<TResult>(plan, first) : Empty<TResult>(plan);
@@ -396,7 +524,8 @@ internal static class QueryExecutor
 
 /// <summary>
 /// Groups the rows of a single query with collection joins: rows arrive ordered by the root identifier, so a result is
-/// complete when the identifier changes (it is streamed then). Collections are filled from every row.
+/// complete when the identifier changes (it is streamed then). Collections are filled from every row; client code that
+/// reads them runs when the result is complete (QRY-8).
 /// </summary>
 internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shaper)
 {
@@ -408,12 +537,12 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
     {
         completed = null;
         var done = false;
-        var key = KeyReader.Read(reader, plan.RootKeyOrdinals) ?? throw new InvalidOperationException("EF Micro: a result row has a NULL identifier.");
+        var key = KeyReader.ReadIdentifier(reader, plan.RootKeyOrdinals);
         if (!_hasCurrent || !KeyComparer.Instance.Equals(key, _currentKey))
         {
             if (_hasCurrent)
             {
-                completed = _current;
+                completed = plan.Complete(shaper, _current);
                 done = true;
                 shaper.ClearNodeStates();
             }
@@ -429,7 +558,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
 
     public bool TryComplete(out object? last)
     {
-        last = _current;
+        last = _hasCurrent ? plan.Complete(shaper, _current) : null;
         return _hasCurrent;
     }
 }

@@ -21,13 +21,22 @@ namespace Rarugitu.EfMicro.Generator
         /// <summary>A fully qualified name usable in <c>typeof(...)</c> (no nullable reference annotations).</summary>
         public static string TypeOfName(ITypeSymbol type) => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
-        /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>DynamicDependency</c>.</summary>
-        public static string ReflectionName(INamedTypeSymbol type)
+        /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>Type.GetType</c>.</summary>
+        public static string ReflectionName(INamedTypeSymbol type) => MetadataPath(type, '+');
+
+        /// <summary>
+        /// The name <c>[DynamicDependency(memberTypes, typeName, assemblyName)]</c> resolves, e.g. <c>Shop.Outer.Inner</c>:
+        /// the trimmer and ILC read nested types separated by '.', not '+' (IL2036, G-3). File-local types keep their
+        /// metadata name (<c>&lt;File&gt;F…__Name</c>), which both resolve.
+        /// </summary>
+        public static string DynamicDependencyName(INamedTypeSymbol type) => MetadataPath(type, '.');
+
+        private static string MetadataPath(INamedTypeSymbol type, char nestedSeparator)
         {
             var builder = new StringBuilder(type.MetadataName);
             for (var containing = type.ContainingType; containing is not null; containing = containing.ContainingType)
             {
-                builder.Insert(0, containing.MetadataName + "+");
+                builder.Insert(0, containing.MetadataName + nestedSeparator);
             }
 
             if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)
@@ -36,6 +45,220 @@ namespace Rarugitu.EfMicro.Generator
             }
 
             return builder.ToString();
+        }
+
+        /// <summary>
+        /// The name of the generic type definition for <c>typeof</c>, e.g. <c>global::Shop.Db&lt;&gt;</c> or
+        /// <c>global::Shop.Outer&lt;&gt;.Db</c>.
+        /// </summary>
+        public static string UnboundTypeOfName(INamedTypeSymbol type)
+        {
+            var builder = new StringBuilder();
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                var part = Escape(current.Name) + (current.Arity > 0 ? "<" + new string(',', current.Arity - 1) + ">" : string.Empty);
+                builder.Insert(0, builder.Length == 0 ? part : part + ".");
+            }
+
+            var ns = type.ContainingNamespace is { IsGlobalNamespace: false } containing ? containing.ToDisplayString() + "." : string.Empty;
+            return "global::" + ns + builder;
+        }
+
+        /// <summary>
+        /// Whether generated code (another file of the same assembly) can name <paramref name="type"/>: it is accessible to the
+        /// assembly, no part of it is a <c>file</c>-local type (G-1), and no part is <c>[Obsolete(error: true)]</c>.
+        /// </summary>
+        /// <summary>Whether a type parameter appears anywhere in the type's name: its type arguments, element types, or containing types.</summary>
+        public static bool ContainsTypeParameter(ITypeSymbol type)
+            => type switch
+            {
+                ITypeParameterSymbol => true,
+                IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
+                IPointerTypeSymbol pointer => ContainsTypeParameter(pointer.PointedAtType),
+                INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is { } containing && ContainsTypeParameter(containing)),
+                _ => false,
+            };
+
+        /// <summary>Whether the type declares an instance constructor with parameters (a primary constructor included).</summary>
+        public static bool HasConstructorWithParameters(INamedTypeSymbol type)
+            => type.InstanceConstructors.Any(c => c.Parameters.Length > 0 && !c.IsImplicitlyDeclared);
+
+        public static bool CanBeNamed(ITypeSymbol type, Compilation compilation)
+            => compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) && !ContainsUnnameablePart(type);
+
+        private static bool ContainsUnnameablePart(ITypeSymbol type)
+        {
+            switch (type)
+            {
+                case IArrayTypeSymbol array:
+                    return ContainsUnnameablePart(array.ElementType);
+                case IPointerTypeSymbol pointer:
+                    return ContainsUnnameablePart(pointer.PointedAtType);
+                case INamedTypeSymbol named:
+                    if (named.IsFileLocal || IsObsoleteError(named))
+                    {
+                        return true;
+                    }
+
+                    foreach (var argument in named.TypeArguments)
+                    {
+                        if (ContainsUnnameablePart(argument))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return named.ContainingType is { } containing && ContainsUnnameablePart(containing);
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// <see cref="CollectSuppressions(ISymbol?, ISet{string})"/> for the base types of <paramref name="type"/>, which
+        /// generated accessors name as the declaring type of inherited members, and for the constraint types of generic base
+        /// classes, which generic accessor classes repeat (G-1, M-4).
+        /// </summary>
+        public static void CollectBaseTypeSuppressions(INamedTypeSymbol type, ISet<string> ids)
+        {
+            for (var baseType = type.BaseType; baseType is not null && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); baseType = baseType.BaseType)
+            {
+                CollectSuppressions(baseType, ids);
+                for (var current = baseType.OriginalDefinition; current is not null; current = current.ContainingType)
+                {
+                    foreach (var parameter in current.TypeParameters)
+                    {
+                        foreach (var constraint in parameter.ConstraintTypes)
+                        {
+                            CollectSuppressions(constraint, ids);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Adds the IDs of the diagnostics that using <paramref name="symbol"/> reports and that generated code suppresses:
+        /// <c>[Experimental("ID")]</c> and <c>[Obsolete(DiagnosticId = "ID")]</c> on the symbol, its accessors, the types it
+        /// mentions and their containing types and assemblies (G-1). Plain <c>[Obsolete]</c> (CS0612/CS0618) is always
+        /// suppressed; <c>[Obsolete(error: true)]</c> members are never referenced by name.
+        /// </summary>
+        public static void CollectSuppressions(ISymbol? symbol, ISet<string> ids)
+        {
+            switch (symbol)
+            {
+                case null:
+                    return;
+                case IArrayTypeSymbol array:
+                    CollectSuppressions(array.ElementType, ids);
+                    return;
+                case INamedTypeSymbol named:
+                    AddSuppressions(named, ids);
+                    foreach (var argument in named.TypeArguments)
+                    {
+                        CollectSuppressions(argument, ids);
+                    }
+
+                    if (named.ContainingType is { } containing)
+                    {
+                        CollectSuppressions(containing, ids);
+                    }
+                    else
+                    {
+                        AddSuppressions(named.ContainingModule, ids);
+                        AddSuppressions(named.ContainingAssembly, ids);
+                    }
+
+                    return;
+                case IPropertySymbol property:
+                    AddSuppressions(property, ids);
+                    AddSuppressions(property.GetMethod, ids);
+                    AddSuppressions(property.SetMethod, ids);
+                    CollectSuppressions(property.Type, ids);
+                    return;
+                case IMethodSymbol method:
+                    AddSuppressions(method, ids);
+                    foreach (var parameter in method.Parameters)
+                    {
+                        CollectSuppressions(parameter.Type, ids);
+                    }
+
+                    return;
+                default:
+                    AddSuppressions(symbol, ids);
+                    return;
+            }
+        }
+
+        private static void AddSuppressions(ISymbol? symbol, ISet<string> ids)
+        {
+            if (symbol is null)
+            {
+                return;
+            }
+
+            foreach (var attribute in symbol.GetAttributes())
+            {
+                var type = attribute.AttributeClass;
+                string? id = null;
+                if (type is { Name: "ExperimentalAttribute" } && type.ContainingNamespace?.ToDisplayString() == "System.Diagnostics.CodeAnalysis")
+                {
+                    id = attribute.ConstructorArguments.FirstOrDefault().Value as string;
+                }
+                else if (type is { Name: "ObsoleteAttribute" } && type.ContainingNamespace?.ToDisplayString() == "System")
+                {
+                    id = attribute.NamedArguments.FirstOrDefault(a => a.Key == "DiagnosticId").Value.Value as string;
+                }
+
+                if (id is { Length: > 0 } && SyntaxFacts.IsValidIdentifier(id))
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+
+        /// <summary>Whether the property is excluded from the model by <c>[NotMapped]</c>: no accessors are generated for it (G-1).</summary>
+        public static bool IsNotMapped(IPropertySymbol property)
+            => HasAttribute(property, "System.ComponentModel.DataAnnotations.Schema", "NotMappedAttribute");
+
+        /// <summary>Whether <paramref name="type"/> or a containing type is a <c>file</c>-local type.</summary>
+        public static bool IsFileLocal(INamedTypeSymbol type)
+        {
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                if (current.IsFileLocal)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether using <paramref name="symbol"/> is a compile error: <c>[Obsolete(..., error: true)]</c>.</summary>
+        public static bool IsObsoleteError(ISymbol symbol)
+            => GetAttribute(symbol, "System", "ObsoleteAttribute") is { ConstructorArguments.Length: 2 } obsolete && obsolete.ConstructorArguments[1].Value is true;
+
+        /// <summary>The entity types of the <c>IEntityTypeConfiguration&lt;T&gt;</c> interfaces <paramref name="type"/> is or implements.</summary>
+        public static IEnumerable<ITypeSymbol> ConfigurationEntityTypes(ITypeSymbol? type)
+        {
+            if (type is null)
+            {
+                yield break;
+            }
+
+            if (type is INamedTypeSymbol named && ConfigurationEntityType(named) is { } own)
+            {
+                yield return own;
+            }
+
+            foreach (var @interface in type.AllInterfaces)
+            {
+                if (ConfigurationEntityType(@interface) is { } entity)
+                {
+                    yield return entity;
+                }
+            }
         }
 
         public static bool IsCoreType(ITypeSymbol? type, string name)
@@ -229,10 +452,23 @@ namespace Rarugitu.EfMicro.Generator
         public static string Escape(string name)
             => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
-        /// <summary>A deterministic identifier derived from a fully qualified name.</summary>
+        /// <summary>The longest name part <see cref="SafeIdentifier"/> keeps; file names (hint names) must stay well under 255 bytes.</summary>
+        private const int MaxIdentifierNameLength = 80;
+
+        /// <summary>
+        /// A deterministic identifier derived from a fully qualified name, for generated class and file (hint) names. Long
+        /// names keep only their last <see cref="MaxIdentifierNameLength"/> characters (the type's own name), so files
+        /// written with <c>EmitCompilerGeneratedFiles</c> stay within file name limits (G-1); the hash of the full name
+        /// keeps them apart.
+        /// </summary>
         public static string SafeIdentifier(string fullyQualifiedName)
         {
             var name = fullyQualifiedName.StartsWith("global::", StringComparison.Ordinal) ? fullyQualifiedName.Substring(8) : fullyQualifiedName;
+            if (name.Length > MaxIdentifierNameLength)
+            {
+                name = name.Substring(name.Length - MaxIdentifierNameLength);
+            }
+
             var builder = new StringBuilder(name.Length + 9);
             foreach (var c in name)
             {

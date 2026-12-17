@@ -12,6 +12,11 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
     /// Call-site checks on LINQ queries (DIA-3): several collection Includes without a split/single choice (EFM1004, REL-5)
     /// and <c>MicroFunctions</c> called outside an expression tree (EFM1005).
     /// </summary>
+    /// <remarks>
+    /// EFM1004 looks only at a query that is built and run in one expression: a query stored in a variable, returned or
+    /// passed on as an <c>IQueryable</c> can still get <c>AsSplitQuery()</c>/<c>AsSingleQuery()</c> elsewhere, so it is not
+    /// reported (G-6).
+    /// </remarks>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class QueryAnalyzer : DiagnosticAnalyzer
     {
@@ -44,7 +49,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                         {
                             AnalyzeFunction(operationContext, invocation, expression);
                         }
-                        else if (IsQueryOperator(invocation, extensions, queryable) && IsChainTop(invocation, extensions, queryable))
+                        else if (IsQueryOperator(invocation, extensions, queryable) && IsChainTop(invocation, extensions, queryable) && RunsHere(invocation))
                         {
                             AnalyzeIncludes(operationContext, invocation, extensions, queryable);
                         }
@@ -71,6 +76,38 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                      && argument.Parent is IInvocationOperation outer
                      && IsQueryOperator(outer, extensions, queryable));
         }
+
+        /// <summary>
+        /// Whether the query ends in this expression: an operator that runs it (ToListAsync, Count, ...), a foreach, or an
+        /// argument that takes it as a plain sequence. A query left as an <c>IQueryable</c> can be changed further (G-6).
+        /// </summary>
+        private static bool RunsHere(IInvocationOperation top)
+        {
+            if (!IsQueryable(top.Type))
+            {
+                return true;
+            }
+
+            IOperation current = top;
+            while (current.Parent is IConversionOperation conversion)
+            {
+                current = conversion;
+            }
+
+            return current.Parent switch
+            {
+                IForEachLoopOperation => true,
+                IArgumentOperation { Parameter: { } parameter } => !IsQueryable(parameter.Type),
+                _ => false,
+            };
+        }
+
+        private static bool IsQueryable(ITypeSymbol? type)
+            => type is not null
+               && (IsQueryableInterface(type) || type.AllInterfaces.Any(IsQueryableInterface));
+
+        private static bool IsQueryableInterface(ITypeSymbol type)
+            => type is INamedTypeSymbol { Name: "IQueryable", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } };
 
         private static void AnalyzeIncludes(OperationAnalysisContext context, IInvocationOperation top, INamedTypeSymbol extensions, INamedTypeSymbol? queryable)
         {
@@ -122,10 +159,67 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             }
         }
 
+        /// <summary>
+        /// The navigation path of an Include lambda without its parameter, so <c>c =&gt; c.Orders</c> and
+        /// <c>x =&gt; x.Orders.Where(...)</c> are the same path (G-6).
+        /// </summary>
         private static string NavigationText(IOperation argument)
         {
             var syntax = argument.Syntax;
-            return syntax is LambdaExpressionSyntax lambda ? lambda.Body.ToString() : syntax.ToString();
+            if (syntax is not LambdaExpressionSyntax { Body: ExpressionSyntax body } lambda)
+            {
+                return syntax.ToString();
+            }
+
+            var parameter = lambda switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier.ValueText,
+                ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parenthesized => parenthesized.ParameterList.Parameters[0].Identifier.ValueText,
+                _ => null,
+            };
+
+            // A filtered Include: drop the operators applied to the collection.
+            while (Unwrap(body) is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax filter })
+            {
+                body = filter.Expression;
+            }
+
+            var names = new List<string>();
+            var current = Unwrap(body);
+            while (current is MemberAccessExpressionSyntax access)
+            {
+                names.Add(access.Name.Identifier.ValueText);
+                current = Unwrap(access.Expression);
+            }
+
+            if (names.Count == 0 || current is not IdentifierNameSyntax identifier || identifier.Identifier.ValueText != parameter)
+            {
+                return lambda.Body.ToString();
+            }
+
+            names.Reverse();
+            return string.Join(".", names);
+        }
+
+        private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
+        {
+            while (true)
+            {
+                switch (expression)
+                {
+                    case ParenthesizedExpressionSyntax parenthesized:
+                        expression = parenthesized.Expression;
+                        break;
+                    case CastExpressionSyntax cast:
+                        expression = cast.Expression;
+                        break;
+                    case PostfixUnaryExpressionSyntax { RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression } bang:
+                        expression = bang.Operand;
+                        break;
+                    default:
+                        return expression;
+                }
+            }
         }
 
         private static bool IsCollection(ITypeSymbol type)

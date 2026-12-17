@@ -33,9 +33,21 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     private bool _disposed;
 
     /// <summary>Creates a context with options built by DI or by hand.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// The options were built for another context type (<see cref="MicroContextOptions{TContext}"/> of a context this one
+    /// does not derive from). With several contexts registered, the non-generic <see cref="MicroContextOptions"/> resolves
+    /// to the first registration's options, so each context's constructor must take <c>MicroContextOptions&lt;TContext&gt;</c>.
+    /// </exception>
     protected MicroContext(MicroContextOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (!options.ContextType.IsAssignableFrom(GetType()))
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the options passed to the '{GetType().Name}' constructor were built for '{options.ContextType.Name}'. "
+                + $"When several contexts are registered, give each context a constructor that takes MicroContextOptions<{GetType().Name}> instead of the non-generic MicroContextOptions.");
+        }
+
         _suppliedOptions = options;
         InitializeSets();
     }
@@ -49,7 +61,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     /// <summary>The model for this context type (built on first use and shared).</summary>
     public IModel Model => Services.Model;
 
-    /// <summary>The transaction started with <see cref="BeginTransactionAsync"/>, if any.</summary>
+    /// <summary>
+    /// The transaction every operation uses, if any: the one started with <see cref="BeginTransactionAsync(CancellationToken)"/>, or a
+    /// wrapper of the external transaction passed to <see cref="UseTransaction"/> (committing or rolling back the wrapper
+    /// acts on the external transaction; disposing it only stops the context from using it).
+    /// </summary>
     public MicroTransaction? CurrentTransaction => _connections?.CurrentTransaction;
 
     internal MicroContextOptions Options => _options ??= ResolveOptions();
@@ -83,18 +99,35 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         return new MicroSet<TEntity>(this);
     }
 
-    /// <summary>Starts a transaction; every operation on this context uses it until it ends (TX-2).</summary>
-    public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel = IsolationLevel.Unspecified, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Starts a transaction with the database's default isolation level; every operation on this context uses it until it
+    /// ends (TX-2).
+    /// </summary>
+    public Task<MicroTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
+        => Connections.BeginTransactionAsync(IsolationLevel.Unspecified, cancellationToken);
+
+    /// <summary>
+    /// Starts a transaction with the given isolation level; every operation on this context uses it until it ends (TX-2).
+    /// </summary>
+    public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
         => Connections.BeginTransactionAsync(isolationLevel, cancellationToken);
 
-    /// <summary>Uses an external ADO.NET transaction (and its connection) for every operation; <see langword="null"/> stops (TX-4).</summary>
+    /// <summary>
+    /// Uses an external ADO.NET transaction (and its connection) for every operation, and exposes it as
+    /// <see cref="CurrentTransaction"/>; <see langword="null"/> stops (TX-4). The caller keeps owning the transaction:
+    /// disposing the context does not roll it back or dispose it.
+    /// </summary>
     public MicroContext UseTransaction(DbTransaction? transaction)
     {
         Connections.UseTransaction(transaction);
         return this;
     }
 
-    /// <summary>Disposes the context and rolls back a transaction it started that was not committed.</summary>
+    /// <summary>
+    /// Disposes the context and rolls back a transaction it started that was not committed. When an operation still runs
+    /// in that transaction (or a query in it is still being enumerated), this throws <see cref="InvalidOperationException"/>
+    /// instead of using the busy connection; the transaction is rolled back when that operation ends (TX-3).
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -103,8 +136,8 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         }
 
         _disposed = true;
-        _connections?.CurrentTransaction?.Dispose();
         GC.SuppressFinalize(this);
+        _connections?.CurrentTransaction?.Dispose();
     }
 
     /// <inheritdoc cref="Dispose"/>
@@ -116,12 +149,11 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         }
 
         _disposed = true;
+        GC.SuppressFinalize(this);
         if (_connections?.CurrentTransaction is { } transaction)
         {
             await transaction.DisposeAsync().ConfigureAwait(false);
         }
-
-        GC.SuppressFinalize(this);
     }
 
     internal void CheckDisposed()

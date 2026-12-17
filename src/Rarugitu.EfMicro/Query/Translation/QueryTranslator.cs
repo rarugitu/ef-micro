@@ -237,6 +237,18 @@ internal sealed partial class QueryTranslator
             return source;
         }
 
+        if (source.Select.IsDistinct)
+        {
+            // DISTINCT applies to the projected values: a new projection must not change which rows are distinct.
+            source = Pushdown(source);
+        }
+        else if (!source.CanAddJoins && !source.IsGrouping && UsesFilteredRequiredReference(selector.Body))
+        {
+            // A required navigation to a filtered entity is an INNER JOIN that drops rows (Q-8): after Skip/Take or a
+            // set operation it applies to the result rows, so the page is taken first (as Join does, Q-1).
+            source = Pushdown(source);
+        }
+
         source.Projection = TranslateProjection(Bind(selector, source.Projection));
         if (source.Projection is GroupingBinding && !source.IsGrouping)
         {
@@ -260,6 +272,14 @@ internal sealed partial class QueryTranslator
         var orderings = new List<OrderingExpression>();
         foreach (var key in FlattenKey(TranslateProjection(Bind(keySelector, source.Projection)), keySelector))
         {
+            if (IsEnumStoredAsText(key))
+            {
+                throw TranslationErrors.Untranslatable(
+                    keySelector,
+                    "the enum is stored as text, so the database would order by the names alphabetically, not by the enum values.",
+                    "Store the enum as a number, or order by an expression that maps each value to its rank.");
+            }
+
             orderings.Add(new OrderingExpression(key, ascending));
         }
 
@@ -453,6 +473,13 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(call, $"'{call.Method.Name}' needs a scalar value to aggregate.", "Select the value to aggregate, e.g. Sum(o => o.Total).");
         }
 
+        // SQL Server cannot aggregate a subquery (Msg 130): compute it in a derived table first.
+        if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(scalar.Sql))
+        {
+            source = Pushdown(source);
+            scalar = (ScalarBinding)source.Projection;
+        }
+
         var (sql, throwOnEmpty) = CreateAggregate(call.Method.Name, scalar.Sql, call.Type, call);
         var result = ScalarResult(sql, call.Type, source.Select.WithOrderings([]).WithProjections([]));
         result.ThrowOnEmptyScalar = throwOnEmpty;
@@ -466,6 +493,30 @@ internal sealed partial class QueryTranslator
         if (operand.TypeMapping?.Converter is not null && name != nameof(Queryable.Min) && name != nameof(Queryable.Max))
         {
             throw TranslationErrors.Untranslatable(origin, $"'{name}' cannot aggregate a value-converted property.");
+        }
+
+        var operandType = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        if (name is nameof(Queryable.Min) or nameof(Queryable.Max) && (operandType == typeof(Guid) || operandType == typeof(byte[])))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"'{name}' of '{operandType.Name}' values cannot be translated: the databases do not order them as .NET does (or at all).");
+        }
+
+        if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(operand))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the database cannot apply '{name}' to a value computed by a subquery here.",
+                "Aggregate the rows of the query instead of the groups (Select the value, then aggregate), or aggregate on the client (AsEnumerable()).");
+        }
+
+        if (IsEnumStoredAsText(operand))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the enum is stored as text, so '{name}' would compare the names alphabetically, not the enum values.",
+                "Store the enum as a number.");
         }
 
         var nullableResult = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) is not null;
@@ -498,7 +549,10 @@ internal sealed partial class QueryTranslator
         var innerKeySelector = GetLambda(call, 3);
         var resultSelector = GetLambda(call, 4);
 
-        if (joinType == JoinType.Right && (outer.Select.Predicate is not null || !outer.CanAddJoins || outer.Select.Tables.Count > 1))
+        // A join applies to the outer query's result rows: after paging, DISTINCT, GROUP BY or a set operation those
+        // rows only exist as a derived table (Q-1). RIGHT JOIN keeps every inner row, so it also needs the outer
+        // query's filters and joins inside the derived table.
+        if (!outer.CanAddJoins || (joinType == JoinType.Right && (outer.Select.Predicate is not null || outer.Select.Tables.Count > 1)))
         {
             outer = Pushdown(outer);
         }
@@ -605,6 +659,12 @@ internal sealed partial class QueryTranslator
 
     private ShapedQuery TranslateSelectMany(ShapedQuery outer, MethodCallExpression call)
     {
+        if (!outer.CanAddJoins)
+        {
+            // The inner rows are joined to the outer query's result rows (Q-1), see TranslateJoin.
+            outer = Pushdown(outer);
+        }
+
         var collectionSelector = GetLambda(call, 1);
         var body = Bind(collectionSelector, outer.Projection);
         var defaultIfEmpty = false;
@@ -671,7 +731,28 @@ internal sealed partial class QueryTranslator
                 continue;
             }
 
+            if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(sql))
+            {
+                throw TranslationErrors.Untranslatable(
+                    keySelector,
+                    "the database cannot group by a value computed by a subquery.",
+                    "Group by columns, or group on the client (AsEnumerable()).");
+            }
+
             groupBy.Add(sql);
+        }
+
+        if (groupBy.Count == 0)
+        {
+            // A key made only of constants or captured values (GroupBy(o => 1)) still makes no group for no rows, but an
+            // aggregate without GROUP BY returns a row (Q-9). A constant can't be grouped by (SQL Server rejects it,
+            // PostgreSQL reads an integer as a column position), so, as EF Core does, a derived table projects the key's
+            // values and the query groups by those columns.
+            var parts = Flatten(key, keySelector, forDistinct: true).Select(p => Sql.ApplyDefaultTypeMapping(p.Sql)).ToList();
+            var projectKey = parts.Count > 0 && parts.All(p => p.TypeMapping is not null);
+            source = PushdownWith(source, projectKey ? parts : [Sql.ApplyDefaultTypeMapping(Sql.Constant(1))], out var columns);
+            key = projectKey ? RemapFlattened(key, columns, source) : TranslateProjection(Bind(keySelector, source.Projection));
+            groupBy.AddRange(columns);
         }
 
         LambdaExpression? elementSelector = null;
@@ -704,6 +785,22 @@ internal sealed partial class QueryTranslator
         var groupingType = call.Type.GetGenericArguments()[0];
         source.Projection = new GroupingBinding(key, element, groupingType);
         return source;
+    }
+
+    /// <summary>
+    /// <see cref="Pushdown"/> that also projects <paramref name="values"/> from the derived table and returns their
+    /// columns (in the same order).
+    /// </summary>
+    private ShapedQuery PushdownWith(ShapedQuery query, IReadOnlyList<SqlExpression> values, out List<SqlExpression> columns)
+    {
+        // Pushdown remaps the identifier: the values ride along at its end.
+        var identifier = query.Identifier;
+        query.Identifier = [.. identifier ?? [], .. values];
+        var pushed = Pushdown(query);
+        var remapped = pushed.Identifier!;
+        columns = remapped[^values.Count..];
+        pushed.Identifier = identifier is null ? null : remapped[..^values.Count];
+        return pushed;
     }
 
     // ------------------------------------------------------------------ set operations
@@ -822,5 +919,24 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
+    }
+}
+
+/// <summary>Finds subqueries (scalar subqueries, EXISTS, IN (SELECT …)) in a SQL value.</summary>
+internal sealed class SubqueryFinder : SqlExpressionVisitor
+{
+    private bool _found;
+
+    public static bool Contains(SqlExpression expression)
+    {
+        var finder = new SubqueryFinder();
+        finder.Visit(expression);
+        return finder._found;
+    }
+
+    protected internal override SqlExpression VisitSelect(SelectExpression node)
+    {
+        _found = true;
+        return node;
     }
 }

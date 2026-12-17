@@ -24,7 +24,20 @@ internal sealed class CollectionNode
     /// <summary>Ordinals of the element's identifier (collection projections; Include elements dedupe by identity).</summary>
     public required int[] ChildKeyOrdinals { get; init; }
 
+    /// <summary>
+    /// Collection projections in a single query: the ordinal of a value that is NULL only when the row has no element
+    /// (the collection's LEFT JOIN / OUTER APPLY found nothing), as the identifier itself may contain NULLs; -1 when
+    /// every row has an element (split queries).
+    /// </summary>
+    public int MarkerOrdinal { get; init; } = -1;
+
     public Func<ShaperContext, DbDataReader, object?> Element { get; set; } = null!;
+
+    /// <summary>
+    /// The client code of the element projection when it reads collections of its own (QRY-8): <see cref="Element"/> then
+    /// returns the values read from the element's row, and this builds the element once the result is complete.
+    /// </summary>
+    public Func<ShaperContext, object?[], object?>? Finish { get; set; }
 
     /// <summary>The included navigation, or <see langword="null"/> for a collection projection.</summary>
     public INavigation? Navigation { get; init; }
@@ -33,17 +46,32 @@ internal sealed class CollectionNode
     public CollectionFactory.Accessor? Collection { get; init; }
 }
 
-/// <summary>The elements collected so far for one parent.</summary>
-internal sealed class CollectionState(object collection, CollectionFactory.Accessor accessor, object? owner)
+/// <summary>The elements collected so far for one parent: a collection projection or a collection navigation.</summary>
+internal abstract class CollectionState(object? owner)
+{
+    /// <summary>The entity whose collection navigation this is, or <see langword="null"/> for a projection.</summary>
+    public object? Owner { get; } = owner;
+
+    /// <summary>Adds a projected element once per element identifier (collection projections).</summary>
+    public virtual bool TryAdd(object key, Func<object?> element) => throw new InvalidOperationException("EF Micro: internal error: a navigation collection received a projected element.");
+
+    /// <summary>Adds an entity once (collection navigations; identity resolution makes the same row the same instance).</summary>
+    public virtual bool TryAddEntity(object entity) => throw new InvalidOperationException("EF Micro: internal error: a projected collection received an included entity.");
+}
+
+/// <summary>The collection of a collection projection (QRY-3).</summary>
+internal sealed class ProjectionCollectionState(object collection, CollectionFactory.Accessor accessor, bool deferred) : CollectionState(null)
 {
     private HashSet<object>? _seen;
+    private List<object?>? _pending;
 
     public object Collection { get; } = collection;
 
-    public object? Owner { get; } = owner;
-
-    /// <summary>Adds a projected element once per element identifier.</summary>
-    public bool TryAdd(object key, Func<object?> element)
+    /// <summary>
+    /// Adds a projected element once per element identifier. When the element's client code is deferred
+    /// (<see cref="CollectionNode.Finish"/>), the values read from its row are kept until <see cref="Finish"/>.
+    /// </summary>
+    public override bool TryAdd(object key, Func<object?> element)
     {
         _seen ??= new HashSet<object>(KeyComparer.Instance);
         if (!_seen.Add(key))
@@ -51,30 +79,132 @@ internal sealed class CollectionState(object collection, CollectionFactory.Acces
             return false;
         }
 
-        accessor.Add(Collection, element());
+        if (deferred)
+        {
+            (_pending ??= []).Add(element());
+        }
+        else
+        {
+            accessor.Add(Collection, element());
+        }
+
         return true;
     }
 
-    /// <summary>Adds an entity once (identity resolution makes the same row the same instance).</summary>
-    public bool TryAddEntity(object entity)
+    /// <summary>Builds the deferred elements, in row order, and adds them to the collection.</summary>
+    public void Finish(ShaperContext context, Func<ShaperContext, object?[], object?> finish)
     {
-        _seen ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+        if (_pending is not { } pending)
+        {
+            return;
+        }
+
+        _pending = null;
+        foreach (var values in pending)
+        {
+            accessor.Add(Collection, finish(context, (object?[])values!));
+        }
+    }
+}
+
+/// <summary>
+/// The collection navigation of one entity during fix-up (REL-3), for every shape the model accepts (M-2): entities are
+/// added to the existing collection when it can be added to; otherwise the collection is replaced by one of the declared
+/// shape holding the existing items and the new ones, through the setter or the backing field. Arrays are written when
+/// the result is complete (<see cref="ShaperContext.CompleteCollections"/>), so a result's rows do not copy them.
+/// </summary>
+internal sealed class NavigationCollectionState : CollectionState
+{
+    private readonly ShaperContext _context;
+    private readonly Internal.NavigationCollectionAccessor _accessor;
+    private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
+    private object? _collection;
+    private List<object>? _pending;
+
+    public NavigationCollectionState(ShaperContext context, object owner, Internal.NavigationCollectionAccessor accessor)
+        : base(owner)
+    {
+        _context = context;
+        _accessor = accessor;
+        var existing = accessor.Get(owner);
+        if (existing is null)
+        {
+            // Included collections are loaded even when empty: an empty collection, not null.
+            if (accessor.CreatesArray)
+            {
+                StartPending([]);
+            }
+            else
+            {
+                accessor.EnsureCanSet(null);
+                _collection = accessor.Create([]);
+                accessor.Set(owner, _collection);
+            }
+
+            return;
+        }
+
+        foreach (var item in (System.Collections.IEnumerable)existing)
+        {
+            _seen.Add(item);
+        }
+
+        _collection = existing;
+    }
+
+    public override bool TryAddEntity(object entity)
+    {
         if (!_seen.Add(entity))
         {
             return false;
         }
 
-        accessor.Add(Collection, entity);
+        if (_pending is not null)
+        {
+            _pending.Add(entity);
+            return true;
+        }
+
+        if (_accessor.TryAdd(_collection!, entity))
+        {
+            return true;
+        }
+
+        // An array or a read-only collection: replace it with one holding its items and the new entity.
+        List<object> items = [.. ((System.Collections.IEnumerable)_collection!).Cast<object>(), entity];
+        if (_accessor.CreatesArray)
+        {
+            StartPending(items);
+        }
+        else
+        {
+            _accessor.EnsureCanSet(_collection);
+            _collection = _accessor.Create(items);
+            _accessor.Set(Owner!, _collection);
+        }
+
         return true;
     }
 
-    public void MarkPresent(IEnumerable<object> existing)
+    /// <summary>Writes the pending array.</summary>
+    public void Flush()
     {
-        _seen ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
-        foreach (var item in existing)
+        if (_pending is not { } pending)
         {
-            _seen.Add(item);
+            return;
         }
+
+        _pending = null;
+        _collection = _accessor.Create(pending);
+        _accessor.Set(Owner!, _collection);
+    }
+
+    private void StartPending(List<object> items)
+    {
+        _accessor.EnsureCanSet(_collection);
+        _collection = null;
+        _pending = items;
+        _context.AddPendingNavigation(this);
     }
 }
 
@@ -85,7 +215,8 @@ internal sealed class CollectionState(object collection, CollectionFactory.Acces
 internal sealed class ShaperContext
 {
     private Dictionary<IEntityType, Dictionary<object, object>>? _identityMaps;
-    private Dictionary<(object Owner, INavigation Navigation), CollectionState>? _navigationStates;
+    private Dictionary<(object Owner, INavigation Navigation), NavigationCollectionState>? _navigationStates;
+    private List<NavigationCollectionState>? _pendingNavigations;
 
     public ShaperContext(QueryContext queryContext, int nodeCount)
     {
@@ -109,6 +240,40 @@ internal sealed class ShaperContext
 
     /// <summary>Per collection node: the state of each parent, keyed by the parent's row identifier.</summary>
     public Dictionary<object, CollectionState>[] NodeStates { get; }
+
+    /// <summary>
+    /// Completes the collections of the results read so far: writes pending navigation arrays (M-2), then runs the deferred
+    /// client code of collection elements (QRY-8), deepest collections first (a nested collection's node comes after its
+    /// parent's), so element code sees complete nested collections.
+    /// </summary>
+    public void CompleteCollections()
+    {
+        if (_pendingNavigations is { Count: > 0 } pending)
+        {
+            foreach (var state in pending)
+            {
+                state.Flush();
+            }
+
+            pending.Clear();
+        }
+
+        for (var i = Nodes.Length - 1; i >= 0; i--)
+        {
+            if (Nodes[i].Finish is not { } finish)
+            {
+                continue;
+            }
+
+            foreach (var state in NodeStates[i].Values)
+            {
+                ((ProjectionCollectionState)state).Finish(this, finish);
+            }
+        }
+    }
+
+    /// <summary>Registers a navigation whose new collection is written by <see cref="CompleteCollections"/>.</summary>
+    public void AddPendingNavigation(NavigationCollectionState state) => (_pendingNavigations ??= []).Add(state);
 
     public void ClearNodeStates()
     {
@@ -139,23 +304,10 @@ internal sealed class ShaperContext
     /// <summary>The state of an entity's collection navigation (created, and assigned to the entity, on first use).</summary>
     public CollectionState GetNavigationState(object owner, INavigation navigation)
     {
-        _navigationStates ??= new Dictionary<(object Owner, INavigation Navigation), CollectionState>(OwnerNavigationComparer.Instance);
+        _navigationStates ??= new Dictionary<(object Owner, INavigation Navigation), NavigationCollectionState>(OwnerNavigationComparer.Instance);
         if (!_navigationStates.TryGetValue((owner, navigation), out var state))
         {
-            var accessor = CollectionFactory.For(navigation.ClrType, navigation.TargetEntityType.ClrType);
-            var collection = navigation.Accessor.GetValue(owner);
-            if (collection is null)
-            {
-                collection = accessor.Create();
-                navigation.Accessor.SetValue(owner, collection);
-            }
-
-            state = new CollectionState(collection, accessor, owner);
-            if (collection is System.Collections.IEnumerable existing)
-            {
-                state.MarkPresent(existing.Cast<object>());
-            }
-
+            state = new NavigationCollectionState(this, owner, Internal.NavigationCollectionAccessor.For(navigation));
             _navigationStates[(owner, navigation)] = state;
         }
 
@@ -184,6 +336,8 @@ internal static class ShaperRuntime
     public static readonly MethodInfo StartCollectionMethod = typeof(ShaperRuntime).GetMethod(nameof(StartCollection))!;
     public static readonly MethodInfo ParameterMethod = typeof(ShaperRuntime).GetMethod(nameof(Parameter))!;
     public static readonly MethodInfo NullResultMethod = typeof(ShaperRuntime).GetMethod(nameof(NullResult))!;
+    public static readonly MethodInfo NewValuesMethod = typeof(ShaperRuntime).GetMethod(nameof(NewValues))!;
+    public static readonly MethodInfo ToArrayMethod = typeof(ShaperRuntime).GetMethod(nameof(ToArray))!;
     public static readonly MethodInfo IsDBNullMethod = typeof(DbDataReader).GetMethod(nameof(DbDataReader.IsDBNull), [typeof(int)])!;
 
     /// <summary>The typed <see cref="DbDataReader"/> getters, by the CLR type they return.</summary>
@@ -223,6 +377,9 @@ internal static class ShaperRuntime
         };
         return model == targetType && TypedGetters.TryGetValue(mapping.ProviderClrType, out var getter) ? getter : null;
     }
+
+    /// <summary>The array a deferred shaper reads the values of a row into (an expression cannot create arrays without dynamic code).</summary>
+    public static object?[] NewValues(int count) => new object?[count];
 
     /// <summary>The error for a NULL read into a non-nullable result (see <see cref="ReadNotNull"/>).</summary>
     public static Exception NullResult(string description, Type targetType)
@@ -287,12 +444,7 @@ internal static class ShaperRuntime
         foreach (var (navigation, nodeIndex) in info.Collections)
         {
             var node = context.Nodes[nodeIndex];
-            var parentKey = KeyReader.Read(reader, node.RegisterKeyOrdinals);
-            var state = context.GetNavigationState(entity, navigation);
-            if (parentKey is not null)
-            {
-                context.NodeStates[nodeIndex][parentKey] = state;
-            }
+            context.NodeStates[nodeIndex][KeyReader.ReadIdentifier(reader, node.RegisterKeyOrdinals)] = context.GetNavigationState(entity, navigation);
         }
     }
 
@@ -317,23 +469,38 @@ internal static class ShaperRuntime
     public static object? Complex(DbDataReader reader, EntityMaterializer materializer) => materializer.Materialize(reader);
 
     /// <summary>Reads a value converted to the model type (null for NULL).</summary>
-    public static object? Read(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType)
-    {
-        var value = mapping.ReadValue(reader, ordinal);
-        return value is null ? null : Coerce(value, targetType);
-    }
+    public static object? Read(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
+        => ReadConverted(reader, ordinal, mapping, targetType, description);
 
     /// <summary>Reads a value for a non-nullable result, with a clear error for NULL.</summary>
     public static object ReadNotNull(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
-    {
-        var value = mapping.ReadValue(reader, ordinal);
-        if (value is null)
-        {
-            throw NullResult(description, targetType);
-        }
+        => ReadConverted(reader, ordinal, mapping, targetType, description) ?? throw NullResult(description, targetType);
 
-        return Coerce(value, targetType);
+    /// <summary>
+    /// Reads a value through the mapping (and its converter) and converts it to the result type. Conversion failures (a
+    /// text that is not an enum name or a stored boolean, an overflow, a value of an unexpected type) name the column or
+    /// the projected member, as entity reads do (M-12); the value itself is left to the inner exception.
+    /// </summary>
+    private static object? ReadConverted(DbDataReader reader, int ordinal, TypeMapping mapping, Type targetType, string description)
+    {
+        try
+        {
+            var value = mapping.ReadValue(reader, ordinal);
+            return value is null ? null : Coerce(value, targetType);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or InvalidCastException or ArgumentException)
+        {
+            throw ReadFailed(description, mapping, targetType, e);
+        }
     }
+
+    /// <summary>The error for a value of a scalar result that could not be read or converted (see <see cref="ReadConverted"/>).</summary>
+    private static InvalidOperationException ReadFailed(string description, TypeMapping mapping, Type targetType, Exception exception)
+        => new(
+            $"EF Micro: the value of {description} could not be read as '{Metadata.Building.ModelFinalizer.TypeName(targetType)}' from the store type '{mapping.StoreType}'"
+            + (mapping.Converter is not null ? " through its value converter" : string.Empty)
+            + $" ({exception.GetType().Name}). See the inner exception.",
+            exception);
 
     /// <summary>Converts between numeric representations the database may return (e.g. bigint for int aggregates).</summary>
     private static object Coerce(object value, Type targetType)
@@ -361,14 +528,17 @@ internal static class ShaperRuntime
     {
         var node = context.Nodes[nodeIndex];
         var collection = node.Collection!.Create();
-        var state = new CollectionState(collection, node.Collection, owner: null);
-        if (KeyReader.Read(reader, node.RegisterKeyOrdinals) is { } key)
-        {
-            context.NodeStates[nodeIndex][key] = state;
-        }
+        var state = new ProjectionCollectionState(collection, node.Collection, deferred: node.Finish is not null);
+        context.NodeStates[nodeIndex][KeyReader.ReadIdentifier(reader, node.RegisterKeyOrdinals)] = state;
 
         return collection;
     }
+
+    /// <summary>
+    /// The array of a <c>ToArray()</c> collection projection: the elements of its list (<paramref name="list"/>, as
+    /// <see cref="StartCollection"/> returned it), called by deferred client code once the result is complete (QRY-8).
+    /// </summary>
+    public static object ToArray(object list, CollectionFactory.Accessor accessor) => accessor.ToArray(list);
 
     public static object? Parameter(ShaperContext context, string name) => context.QueryContext.ParameterValues.GetValueOrDefault(name);
 
@@ -382,8 +552,7 @@ internal static class ShaperRuntime
                 continue;
             }
 
-            if (KeyReader.Read(reader, node.LookupKeyOrdinals) is not { } parentKey
-                || !context.NodeStates[node.Index].TryGetValue(parentKey, out var state))
+            if (!context.NodeStates[node.Index].TryGetValue(KeyReader.ReadIdentifier(reader, node.LookupKeyOrdinals), out var state))
             {
                 continue;
             }
@@ -395,105 +564,10 @@ internal static class ShaperRuntime
                     FixupInverse(context, navigation.Inverse is null ? navigation : navigation, state.Owner!, element);
                 }
             }
-            else if (KeyReader.Read(reader, node.ChildKeyOrdinals) is { } childKey)
+            else if (node.MarkerOrdinal < 0 || !reader.IsDBNull(node.MarkerOrdinal))
             {
-                state.TryAdd(childKey, () => node.Element(context, reader));
+                state.TryAdd(KeyReader.ReadIdentifier(reader, node.ChildKeyOrdinals), () => node.Element(context, reader));
             }
         }
     }
-}
-
-/// <summary>Creates the collection objects of collection projections and navigations.</summary>
-internal static class CollectionFactory
-{
-    /// <summary>Creates a collection and adds elements to it.</summary>
-    internal sealed class Accessor(Func<object> create, Action<object, object?> add)
-    {
-        public Func<object> Create { get; } = create;
-
-        public Action<object, object?> Add { get; } = add;
-    }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Type, bool), Accessor> Cache = new();
-
-    /// <summary>
-    /// An accessor for <paramref name="collectionType"/> (a list type, a set type, or an interface they implement) with
-    /// elements of <paramref name="elementType"/>.
-    /// </summary>
-    public static Accessor For(Type collectionType, Type elementType)
-    {
-        var set = collectionType.IsGenericType && collectionType.GetGenericTypeDefinition() is var definition
-                  && (definition == typeof(HashSet<>) || definition == typeof(ISet<>) || definition == typeof(IReadOnlySet<>));
-        if (collectionType.IsArray)
-        {
-            throw new InvalidOperationException($"EF Micro: collections of type '{collectionType.Name}' are not supported; use List<T> or HashSet<T>.");
-        }
-
-        return Cache.GetOrAdd((elementType, set), static key => Create(key.Item1, key.Item2));
-    }
-
-    private static Accessor Create(Type elementType, bool set)
-    {
-        if (elementType == typeof(int))
-        {
-            return Make<int>(set);
-        }
-
-        if (elementType == typeof(long))
-        {
-            return Make<long>(set);
-        }
-
-        if (elementType == typeof(string))
-        {
-            return Make<string>(set);
-        }
-
-        if (elementType == typeof(Guid))
-        {
-            return Make<Guid>(set);
-        }
-
-        if (elementType == typeof(decimal))
-        {
-            return Make<decimal>(set);
-        }
-
-        if (elementType == typeof(DateTime))
-        {
-            return Make<DateTime>(set);
-        }
-
-        if (elementType == typeof(bool))
-        {
-            return Make<bool>(set);
-        }
-
-        if (elementType == typeof(double))
-        {
-            return Make<double>(set);
-        }
-
-        if (elementType == typeof(int?))
-        {
-            return Make<int?>(set);
-        }
-
-        return MakeReflective(elementType, set);
-    }
-
-    [UnconditionalSuppressMessage(
-        "AotAnalysis",
-        "IL3050",
-        Justification = "Element types are entity, anonymous or DTO types from the user's query (reference types, whose shared canonical code always exists) or common primitives handled above.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "Make<T> is referenced statically and only creates List<T>/HashSet<T>.")]
-    private static Accessor MakeReflective(Type elementType, bool set)
-        => (Accessor)typeof(CollectionFactory).GetMethod(nameof(Make), BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(elementType)
-            .Invoke(null, [set])!;
-
-    private static Accessor Make<T>(bool set)
-        => set
-            ? new Accessor(static () => new HashSet<T>(), static (c, v) => ((ICollection<T>)c).Add((T)v!))
-            : new Accessor(static () => new List<T>(), static (c, v) => ((ICollection<T>)c).Add((T)v!));
 }

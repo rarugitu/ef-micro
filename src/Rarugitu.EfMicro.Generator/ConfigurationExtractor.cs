@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -31,22 +32,38 @@ namespace Rarugitu.EfMicro.Generator
 
         public static ConfigurationModel? Extract(INamedTypeSymbol symbol, Compilation compilation)
         {
-            var entityTypes = symbol.AllInterfaces
+            var entitySymbols = symbol.AllInterfaces
                 .Select(SymbolHelpers.ConfigurationEntityType)
                 .Where(t => t is not null && !SymbolHelpers.ContainsErrorType(t))
-                .Select(t => SymbolHelpers.FullName(t!.WithNullableAnnotation(NullableAnnotation.None)))
-                .Distinct()
-                .OrderBy(n => n, System.StringComparer.Ordinal)
-                .ToEquatableArray();
-            if (entityTypes.Count == 0)
+                .Select(t => t!.WithNullableAnnotation(NullableAnnotation.None))
+                .ToList();
+            if (entitySymbols.Count == 0)
             {
                 return null;
             }
 
+            // Entity types generated code cannot name (file-local, private nested) cannot be passed to ApplyConfiguration<T>.
+            var entityTypes = entitySymbols
+                .Where(t => SymbolHelpers.CanBeNamed(t, compilation))
+                .Select(SymbolHelpers.FullName)
+                .Distinct()
+                .OrderBy(n => n, System.StringComparer.Ordinal)
+                .ToEquatableArray();
+
+            var suppressions = new SortedSet<string>(System.StringComparer.Ordinal);
+            SymbolHelpers.CollectSuppressions(symbol, suppressions);
+            foreach (var entity in entitySymbols)
+            {
+                SymbolHelpers.CollectSuppressions(entity, suppressions);
+            }
+
+            // A class with a constructor that takes parameters is meant to be created by the application (S-2).
             var canApply = !symbol.IsAbstract
                            && !symbol.IsGenericType
                            && !symbol.IsStatic
-                           && compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly)
+                           && !SymbolHelpers.HasConstructorWithParameters(symbol)
+                           && entityTypes.Count > 0
+                           && SymbolHelpers.CanBeNamed(symbol, compilation)
                            && symbol.ContainingType?.IsGenericType != true;
             var useUnsafe = false;
             if (canApply)
@@ -56,14 +73,20 @@ namespace Rarugitu.EfMicro.Generator
                 {
                     canApply = false;
                 }
-                else if (constructor is not null && !(constructor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                else if (constructor is not null
+                         && (!(constructor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal) || SymbolHelpers.IsObsoleteError(constructor)))
                 {
                     useUnsafe = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.UnsafeAccessorAttribute") is not null;
                     canApply = useUnsafe;
                 }
             }
 
-            return new ConfigurationModel(SymbolHelpers.FullName(symbol), entityTypes, canApply, useUnsafe);
+            if (canApply && symbol.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } used)
+            {
+                SymbolHelpers.CollectSuppressions(used, suppressions);
+            }
+
+            return new ConfigurationModel(SymbolHelpers.FullName(symbol), entityTypes, canApply, useUnsafe, suppressions.ToEquatableArray());
         }
     }
 }

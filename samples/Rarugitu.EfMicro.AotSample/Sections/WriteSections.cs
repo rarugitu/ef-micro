@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using Npgsql;
 using Rarugitu.EfMicro.AotSample.Model;
 
 namespace Rarugitu.EfMicro.AotSample;
@@ -34,15 +33,15 @@ internal sealed class UpdateDeleteSection : ISampleSection
         await db.OrderLines.UpdateAsync(line, l => l.UnitPrice);
         runner.Equal(1m, (await db.OrderLines.SingleAsync(l => l.Id == line.Id)).UnitPrice, "partial UpdateAsync with a single member");
 
-        // Partial update of a complex member and of a whole complex property on an entity with an xmin token.
+        // Partial update of a complex member and of a whole complex property on an entity with a row version.
         var dee = await db.Customers.SingleAsync(c => c.Id == SeedData.Dee.Id);
-        var version = dee.Version;
+        var version = SampleDatabase.RowVersion(dee);
         dee.Address = dee.Address with { City = "Bergen", PostCode = "5003" };
         dee.Name = "not written";
         await db.Customers.UpdateAsync(dee, c => c.Address.City);
         var deeStored = await db.Customers.SingleAsync(c => c.Id == SeedData.Dee.Id);
         runner.Check(deeStored is { Name: "Dee", Address: { City: "Bergen", PostCode: null } }, "partial UpdateAsync of a complex member");
-        runner.Check(dee.Version != version && dee.Version == deeStored.Version, "the new row version is read back");
+        runner.Check(SampleDatabase.RowVersion(dee) != version && SampleDatabase.RowVersion(dee) == SampleDatabase.RowVersion(deeStored), "the new row version is read back");
         await db.Customers.UpdateAsync(dee, c => c.Address);
         runner.Equal("5003", (await db.Customers.SingleAsync(c => c.Id == SeedData.Dee.Id)).Address.PostCode, "partial UpdateAsync of a whole complex property");
 
@@ -64,10 +63,10 @@ internal sealed class UpdateDeleteSection : ISampleSection
     }
 }
 
-/// <summary>PostgreSQL xmin row versions and application-managed version counters (CON-1..CON-3).</summary>
+/// <summary>Row versions (PostgreSQL xmin, SQL Server rowversion) and application-managed version counters (CON-1..CON-3).</summary>
 internal sealed class ConcurrencySection : ISampleSection
 {
-    public string Name => "Optimistic concurrency (xmin + version counter)";
+    public string Name => "Optimistic concurrency (row version + version counter)";
 
     public bool NeedsDatabase => true;
 
@@ -75,16 +74,16 @@ internal sealed class ConcurrencySection : ISampleSection
     {
         await using var db = runner.CreateContext();
 
-        // CON-1: xmin.
+        // CON-1: the row version (xmin or rowversion).
         var first = await db.Customers.SingleAsync(c => c.Id == SeedData.Cy.Id);
         var second = await db.Customers.SingleAsync(c => c.Id == SeedData.Cy.Id);
         first.Name = "Cy (edited)";
         await db.Customers.UpdateAsync(first);
-        runner.Check(first.Version != second.Version, "UpdateAsync reads the new xmin back");
+        runner.Check(SampleDatabase.RowVersion(first) != SampleDatabase.RowVersion(second), "UpdateAsync reads the new row version back");
         second.Name = "Cy (stale)";
-        var conflict = await runner.ThrowsAsync<MicroConcurrencyException>(() => db.Customers.UpdateAsync(second), "a stale xmin fails the update");
+        var conflict = await runner.ThrowsAsync<MicroConcurrencyException>(() => db.Customers.UpdateAsync(second), "a stale row version fails the update");
         runner.Check(conflict?.EntityType == typeof(Customer) && conflict.KeyValues.SequenceEqual([(object?)SeedData.Cy.Id]), "the exception carries entity type and strongly typed key");
-        await runner.ThrowsAsync<MicroConcurrencyException>(() => db.Customers.DeleteAsync(second), "a stale xmin fails the delete");
+        await runner.ThrowsAsync<MicroConcurrencyException>(() => db.Customers.DeleteAsync(second), "a stale row version fails the delete");
         runner.Equal("Cy (edited)", (await db.Customers.SingleAsync(c => c.Id == SeedData.Cy.Id)).Name, "the first writer wins");
         first.Name = "Cy";
         await db.Customers.UpdateAsync(first);
@@ -183,12 +182,7 @@ internal sealed class NestedComplexTypeSection : ISampleSection
         await db.Warehouses.UpdateAsync(north, w => w.Manager);
         runner.Check((await db.Warehouses.SingleAsync(w => w.Id == north.Id)).Manager is null, "an optional complex type is cleared");
 
-        await using (var connection = new NpgsqlConnection(runner.ConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var command = new NpgsqlCommand("SELECT site_location_lat FROM aot_sample.warehouses WHERE id = $1", connection);
-            command.Parameters.Add(new NpgsqlParameter { Value = south.Id });
-            runner.Equal(41.89, (double?)await command.ExecuteScalarAsync(), "nested column naming (site_location_lat)");
-        }
+        var lat = await SampleDatabase.ScalarAsync(runner.ConnectionString, "SELECT site_location_lat FROM aot_sample.warehouses WHERE id = @id", south.Id);
+        runner.Equal(41.89, lat as double?, "nested column naming (site_location_lat)");
     }
 }

@@ -83,6 +83,7 @@ internal sealed class QueryWriteFilter : Update.WriteFilter
         }
 
         predicate = new TypeMappingFinalizer(services.Provider.SqlExpressionFactory).Visit(predicate)!;
+        predicate = new ConstantParameterizer(context, collections: false).Visit(predicate);
         return new QueryWriteFilter(predicate, context.RuntimeParameters.Values.ToArray());
     }
 

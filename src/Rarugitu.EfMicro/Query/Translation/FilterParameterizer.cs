@@ -7,7 +7,10 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// Turns the values a global query filter captures into runtime parameters (FLT-3). A filter written in
 /// <c>OnModelCreating</c> as <c>e =&gt; e.TenantId == TenantId</c> captures the context that built the model; each
 /// captured subtree becomes a parameter computed from the <em>executing</em> context, so one cached plan serves every
-/// context instance with that instance's values.
+/// context instance with that instance's values. Filters that reach the building context another way (a configuration
+/// class's constructor parameter, a static helper's parameter, a local copy of <c>this</c>) were rewritten by
+/// <see cref="FilterContextBinder"/> at model build so that they too hold it as a constant, and captured EF Micro
+/// queries were inlined there, so they are translated as subqueries rather than becoming parameter values.
 /// </summary>
 internal sealed class FilterParameterizer : ExpressionVisitor
 {

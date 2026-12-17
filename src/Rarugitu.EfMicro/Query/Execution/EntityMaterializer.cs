@@ -17,8 +17,13 @@ namespace Rarugitu.EfMicro.Query.Execution;
 /// The checked path is the reference behavior: it reads every column through <see cref="TypeMapping.ReadValue"/>
 /// (NULL-tested, converted), then builds complex values bottom-up, calls the bound constructor and sets the remaining
 /// members (MAP-5/MAP-6). Optional complex values use it (all columns NULL means no value), and a row the fast path can't
-/// read (a NULL in a column whose property is not nullable) is re-read with it, so errors and NULL handling are unchanged.
-/// After such a row the fast path tests every nullable-typed column for NULL.
+/// read (the provider's typed getter refused a column: a NULL in a column whose property is not nullable, or a value of
+/// another type) is re-read with it, so the error names the column and the property. Only those read errors are retried:
+/// an exception from a constructor, a setter or a converter is not, so user code does not run twice for a row (M-12).
+/// </para>
+/// <para>
+/// A NULL in the column of a property that is not nullable is an error, also for reference types (a <c>string</c>
+/// declared non-nullable, or configured with <c>IsRequired()</c>), as in EF Core (M-12).
 /// </para>
 /// </summary>
 internal sealed class EntityMaterializer
@@ -39,7 +44,7 @@ internal sealed class EntityMaterializer
         _isOptional = isOptional;
         if (!isOptional)
         {
-            _fast = new FastPlan(type, OrdinalMap(), checkAllNulls: false);
+            _fast = new FastPlan(type, OrdinalMap());
         }
     }
 
@@ -52,14 +57,11 @@ internal sealed class EntityMaterializer
             {
                 return fast.Create(reader);
             }
-            catch (Exception)
+            catch (Exception e) when (e is InvalidCastException or OverflowException or System.Data.SqlTypes.SqlNullValueException)
             {
-                // A column the fast path read without a NULL test was NULL (or a setter failed): re-read the row with the
-                // checked path, which produces the reference result or error. Later rows test every nullable column.
-                if (!fast.ChecksAllNulls)
-                {
-                    _fast = new FastPlan(_type, OrdinalMap(), checkAllNulls: true);
-                }
+                // The provider's typed getter refused a column (Npgsql throws InvalidCastException for NULL, SqlClient
+                // SqlNullValueException; a column of another type can overflow): re-read the row with the checked path,
+                // which reports the column and the property.
             }
         }
 
@@ -72,7 +74,7 @@ internal sealed class EntityMaterializer
         var values = new object?[_properties.Length];
         for (var i = 0; i < values.Length; i++)
         {
-            values[i] = _properties[i].TypeMapping.ReadValue(reader, _ordinals[i]);
+            values[i] = ReadProperty(_properties[i], reader, _ordinals[i]);
         }
 
         return plan.Create(values, _isOptional);
@@ -100,10 +102,31 @@ internal sealed class EntityMaterializer
         return ordinals;
     }
 
-    /// <summary>The non-nullable value check of the checked path.</summary>
+    /// <summary>
+    /// Reads a column through the property's mapping (and converter). Conversion failures (a text that is not an enum
+    /// name or a stored boolean, an overflow, a value of an unexpected type) name the column and the property (M-8,
+    /// M-12); the value itself is left to the inner exception.
+    /// </summary>
+    internal static object? ReadProperty(IProperty property, DbDataReader reader, int ordinal)
+    {
+        try
+        {
+            return property.TypeMapping.ReadValue(reader, ordinal);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or InvalidCastException or ArgumentException)
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the value of the column '{property.ColumnName}' could not be read into the property '{property.DeclaringType.DisplayName}.{property.Name}' of type '{Metadata.Building.ModelFinalizer.TypeName(property.ClrType)}'"
+                + (property.TypeMapping.Converter is not null ? " through its value converter" : string.Empty)
+                + $" ({e.GetType().Name}). See the inner exception.",
+                e);
+        }
+    }
+
+    /// <summary>The NULL check of the checked path: NULL is an error for a property that is not nullable (M-12).</summary>
     internal static object? CheckNotNull(IProperty property, object? value)
     {
-        if (value is null && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) is null)
+        if (value is null && (!property.IsNullable || (property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) is null)))
         {
             throw new InvalidOperationException(
                 $"EF Micro: the column '{property.ColumnName}' returned NULL for the non-nullable property '{property.DeclaringType.DisplayName}.{property.Name}' of type '{property.ClrType.Name}'. "
@@ -121,9 +144,8 @@ internal sealed class EntityMaterializer
         private readonly ColumnSetter[] _setters;
         private readonly (PropertyAccessor Accessor, EntityMaterializer Materializer)[] _complex;
 
-        public FastPlan(ITypeBase type, Dictionary<IProperty, int> ordinals, bool checkAllNulls)
+        public FastPlan(ITypeBase type, Dictionary<IProperty, int> ordinals)
         {
-            ChecksAllNulls = checkAllNulls;
             _binding = type.ConstructorBinding;
             var bound = new HashSet<string>(_binding.Parameters.Select(p => p.MemberName), StringComparer.Ordinal);
             _arguments = new Argument[_binding.Parameters.Count];
@@ -137,7 +159,7 @@ internal sealed class EntityMaterializer
                 else
                 {
                     var complex = parameter.ComplexProperty!;
-                    _arguments[i] = new Argument(null, -1, Nested(complex, ordinals, checkAllNulls) ?? throw Missing(type, parameter.MemberName));
+                    _arguments[i] = new Argument(null, -1, Nested(complex, ordinals) ?? throw Missing(type, parameter.MemberName));
                 }
             }
 
@@ -147,7 +169,7 @@ internal sealed class EntityMaterializer
                 if (!bound.Contains(property.Name))
                 {
                     var ordinal = ordinals.TryGetValue(property, out var o) ? o : throw Missing(type, property.Name);
-                    setters.Add(ColumnSetter.Create(property, ordinal, checkAllNulls || property.IsNullable));
+                    setters.Add(ColumnSetter.Create(property, ordinal, property.IsNullable));
                 }
             }
 
@@ -157,16 +179,14 @@ internal sealed class EntityMaterializer
             {
                 if (!bound.Contains(complex.Name))
                 {
-                    complexSetters.Add((complex.Accessor, Nested(complex, ordinals, checkAllNulls) ?? throw Missing(type, complex.Name)));
+                    complexSetters.Add((complex.Accessor, Nested(complex, ordinals) ?? throw Missing(type, complex.Name)));
                 }
             }
 
             _complex = complexSetters.ToArray();
         }
 
-        public bool ChecksAllNulls { get; }
-
-        private static EntityMaterializer? Nested(IComplexProperty complex, Dictionary<IProperty, int> ordinals, bool checkAllNulls)
+        private static EntityMaterializer? Nested(IComplexProperty complex, Dictionary<IProperty, int> ordinals)
         {
             var properties = Translation.QueryTranslator.AllProperties(complex.ComplexType).ToList();
             var columns = new int[properties.Count];
@@ -178,13 +198,7 @@ internal sealed class EntityMaterializer
                 }
             }
 
-            var nested = new EntityMaterializer(complex.ComplexType, properties, columns, complex.IsNullable);
-            if (checkAllNulls && nested._fast is not null)
-            {
-                nested._fast = new FastPlan(complex.ComplexType, nested.OrdinalMap(), checkAllNulls: true);
-            }
-
-            return nested;
+            return new EntityMaterializer(complex.ComplexType, properties, columns, complex.IsNullable);
         }
 
         private static InvalidOperationException Missing(ITypeBase type, string name) => new($"EF Micro: '{name}' is not part of '{type.DisplayName}'.");
@@ -203,7 +217,7 @@ internal sealed class EntityMaterializer
                 {
                     var argument = _arguments[i];
                     values[i] = argument.Property is { } property
-                        ? CheckNotNull(property, property.TypeMapping.ReadValue(reader, argument.Ordinal))
+                        ? CheckNotNull(property, ReadProperty(property, reader, argument.Ordinal))
                         : argument.Complex!.Materialize(reader);
                 }
 
@@ -319,17 +333,7 @@ internal sealed class EntityMaterializer
             return true;
         }
 
-        private object? Check(IProperty property, object? value)
-        {
-            if (value is null && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) is null)
-            {
-                throw new InvalidOperationException(
-                    $"EF Micro: the column '{property.ColumnName}' returned NULL for the non-nullable property '{_type.DisplayName}.{property.Name}' of type '{property.ClrType.Name}'. "
-                    + "Make the property nullable or fix the data.");
-            }
-
-            return value;
-        }
+        private static object? Check(IProperty property, object? value) => CheckNotNull(property, value);
     }
 }
 
@@ -383,6 +387,32 @@ internal static class KeyReader
             }
 
             values[i] = reader.GetValue(ordinals[i]);
+        }
+
+        return new CompositeKey(values);
+    }
+
+    /// <summary>
+    /// The identifier of a result row (the root, a collection's parent or element): like <see cref="Read"/>, but a NULL
+    /// part is a value (Distinct, GroupBy and set-operation columns, the optional side of a left join), read as
+    /// <see cref="DBNull.Value"/>. Never <see langword="null"/>.
+    /// </summary>
+    public static object ReadIdentifier(DbDataReader reader, int[] ordinals)
+    {
+        if (ordinals.Length == 1)
+        {
+            return reader.IsDBNull(ordinals[0]) ? DBNull.Value : reader.GetValue(ordinals[0]);
+        }
+
+        if (ordinals.Length == 0)
+        {
+            return CompositeKey.Empty;
+        }
+
+        var values = new object[ordinals.Length];
+        for (var i = 0; i < ordinals.Length; i++)
+        {
+            values[i] = reader.IsDBNull(ordinals[i]) ? DBNull.Value : reader.GetValue(ordinals[i]);
         }
 
         return new CompositeKey(values);

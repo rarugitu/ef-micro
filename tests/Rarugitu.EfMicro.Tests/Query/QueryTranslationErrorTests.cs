@@ -57,7 +57,7 @@ public sealed class QueryTranslationErrorTests
         var local = new DateTime(2020, 6, 1, 12, 0, 0, DateTimeKind.Local);
         var utc = local.ToUniversalTime();
 
-        // Literals, not parameters: build the predicate with a constant node.
+        // Constant nodes: their values are sent as parameters (S-5), with the same Kind rules.
         var b = Expression.Parameter(typeof(Book), "b");
         Expression<Func<Book, bool>> After(DateTime value)
             => Expression.Lambda<Func<Book, bool>>(Expression.GreaterThan(Expression.Property(b, nameof(Book.PublishedAt)), Expression.Constant(value)), b);
@@ -65,7 +65,8 @@ public sealed class QueryTranslationErrorTests
         var sql = db.Books.Where(After(local)).Select(x => x.Id).ToQueryString();
         var error = Assert.Throws<InvalidOperationException>(() => db.Books.Where(After(new DateTime(2020, 6, 1))).Select(x => x.Id).ToQueryString());
 
-        Assert.EndsWith($"\"b\".\"PublishedAt\" > TIMESTAMPTZ '{utc:yyyy-MM-dd HH:mm:ss}Z'", sql);
+        Assert.Contains($"-- @__0='{utc:yyyy-MM-ddTHH:mm:ss}Z'", sql);
+        Assert.EndsWith("\"b\".\"PublishedAt\" > @__0", sql);
         Assert.Contains("Kind=Unspecified", error.Message);
     }
 
@@ -81,16 +82,21 @@ public sealed class QueryTranslationErrorTests
             return new object();
         }
 
-        for (var i = 0; i < PlanCache<object>.MaxEntries + 10; i++)
+        for (var i = 0; i < PlanCache<object>.MaxEntries; i++)
         {
             _ = cache.GetOrAdd(Expression.Constant(i), Compile);
         }
 
-        // A cached shape is reused; a shape past the bound is compiled again.
+        // A-2: past the bound the least recently used plans make room (they used to stop caching): 0 was used again, so
+        // the next unused one (1) is evicted for the new plan, which stays cached.
         _ = cache.GetOrAdd(Expression.Constant(0), Compile);
-        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries + 5), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(PlanCache<object>.MaxEntries), Compile);
+        _ = cache.GetOrAdd(Expression.Constant(0), Compile);
+        Assert.Equal(PlanCache<object>.MaxEntries + 1, compiled);
 
+        _ = cache.GetOrAdd(Expression.Constant(1), Compile);
+        Assert.Equal(PlanCache<object>.MaxEntries + 2, compiled);
         Assert.Equal(PlanCache<object>.MaxEntries, cache.Count);
-        Assert.Equal(PlanCache<object>.MaxEntries + 11, compiled);
     }
 }

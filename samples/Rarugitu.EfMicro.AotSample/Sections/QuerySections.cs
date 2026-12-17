@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using Rarugitu.EfMicro.AotSample.Model;
 
 namespace Rarugitu.EfMicro.AotSample;
@@ -239,6 +240,68 @@ internal sealed class SetOperationSection : ISampleSection
         runner.Sequence(["Ada:99.90[]", "Bob:10.00[A-1]25.50[B-1,B-2]", "Cy:40.00[C-1]", "Dee:"],
             nested.Select(c => c.Name + ":" + string.Concat(c.Orders.Select(o => $"{o.Total}[{string.Join(",", o.Skus)}]"))),
             "nested collection projections, including empty ones");
+    }
+}
+
+/// <summary>
+/// Collection projections of value types (QRY-3): NativeAOT has no generic code for a value-type <c>List&lt;T&gt;</c>
+/// unless it is compiled ahead of time, which the source generator arranges for the types it sees in queries (G-2).
+/// </summary>
+internal sealed class ValueTypeCollectionSection : ISampleSection
+{
+    public string Name => "Collections of enums, short, long? and DateOnly";
+
+    public bool NeedsDatabase => true;
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode", Justification = AotJustification.ProjectionTrees)]
+    public async Task RunAsync(SampleRunner runner)
+    {
+        await using var db = runner.CreateContext();
+
+        var flags = await db.Folders
+            .Where(f => f.Id == SeedData.Inbox.Id || f.Id == SeedData.Archive.Id)
+            .OrderBy(f => f.Name)
+            .Select(f => new { f.Name, Flags = f.Documents.OrderBy(d => d.Title).Select(d => d.Flags).ToList() })
+            .ToListAsync();
+        runner.Sequence(["Archive:Pinned, Shared", "Inbox:Pinned"], flags.Select(f => f.Name + ":" + string.Join(";", f.Flags)), "a list of an enum");
+
+        var quantities = await db.Orders
+            .Where(o => o.Lines.Any())
+            .OrderBy(o => o.Total)
+            .Select(o => new
+            {
+                o.Total,
+                Small = o.Lines.OrderBy(l => l.Sku).Select(l => (short)l.Quantity).ToList(),
+                Large = o.Lines.OrderBy(l => l.Sku).Select(l => l.Quantity > 1 ? (long?)l.Quantity : null).ToList(),
+            })
+            .AsSplitQuery()
+            .ToListAsync();
+        runner.Sequence(["10.00:1|null", "25.50:2,1|2,null", "40.00:4|4"],
+            quantities.Select(o => $"{o.Total}:{string.Join(",", o.Small)}|{string.Join(",", o.Large.Select(v => v?.ToString() ?? "null"))}"),
+            "lists of short and long? (split query)");
+
+        var opened = await db.Customers
+            .Where(c => c.Address.City == "Oslo")
+            .OrderBy(c => c.Name)
+            .Select(c => new { c.Name, Days = db.Warehouses.Where(w => w.Site.City == c.Address.City).Select(w => w.OpenedOn).ToHashSet() })
+            .ToListAsync();
+        runner.Sequence(["Ada:2020-04-01", "Dee:2020-04-01"], opened.Select(c => c.Name + ":" + string.Join(",", c.Days.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))), "a set of DateOnly");
+
+        // ToArray (Q-14): filled as a list, copied to the array once the result is complete; the enum's registration covers both.
+        var arrays = await db.Folders
+            .Where(f => f.Id == SeedData.Inbox.Id || f.Id == SeedData.Archive.Id)
+            .OrderBy(f => f.Name)
+            .Select(f => new
+            {
+                f.Name,
+                Flags = f.Documents.OrderBy(d => d.Title).Select(d => d.Flags).ToArray(),
+                Titles = f.Documents.OrderBy(d => d.Title).Select(d => d.Title).ToArray(),
+            })
+            .ToListAsync();
+        runner.Sequence(
+            ["Archive:Pinned, Shared:1", "Inbox:Pinned:1"],
+            arrays.Select(f => f.Name + ":" + string.Join(";", f.Flags) + ":" + f.Titles.Length),
+            "arrays of an enum and of strings");
     }
 }
 

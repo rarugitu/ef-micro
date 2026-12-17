@@ -37,7 +37,16 @@ internal sealed class QueryPreprocessor(QueryCompilationContext context) : Expre
                 return Visit(node.Arguments[0]);
 
             case nameof(MicroQueryableExtensions.TagWith):
-                context.Tags.Insert(0, (string)GetConstant(node.Arguments[1])!);
+                if (node.Arguments[1] is QueryParameterExpression tag)
+                {
+                    // A-2: the tag's text is a value of the execution (ParameterExtractor), not part of the plan.
+                    context.TagParameters.Insert(0, tag.Name);
+                }
+                else
+                {
+                    context.Tags.Insert(0, (string)GetConstant(node.Arguments[1])!);
+                }
+
                 return Visit(node.Arguments[0]);
 
             case nameof(MicroQueryableExtensions.AsSplitQuery):
