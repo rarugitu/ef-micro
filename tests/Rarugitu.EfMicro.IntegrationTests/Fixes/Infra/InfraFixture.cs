@@ -31,6 +31,17 @@ public class InfraItem
     public int Rank { get; set; }
 }
 
+/// <summary>
+/// A <see cref="DateTime"/> column: <c>timestamp with time zone</c> on PostgreSQL (instants, UTC only, D-23), <c>datetime2</c>
+/// on SQL Server (wall-clock values, Kind ignored).
+/// </summary>
+public class InfraStamp
+{
+    public int Id { get; set; }
+
+    public DateTime At { get; set; }
+}
+
 /// <summary>Mapped to a table that does not exist: its queries fail in the database.</summary>
 public class InfraGhost
 {
@@ -54,6 +65,12 @@ public sealed class InfraEvictionDb(MicroContextOptions<InfraEvictionDb> options
     public MicroSet<InfraItem> InfraItems { get; set; } = null!;
 }
 
+/// <summary>The stamps, for the constant cache key tests (S-5, A-2): its pipeline's caches are reset per scenario.</summary>
+public sealed class InfraStampDb(MicroContextOptions<InfraStampDb> options) : MicroContext(options)
+{
+    public MicroSet<InfraStamp> InfraStamps { get; set; } = null!;
+}
+
 /// <summary>The rows of the infra tables, for LINQ to Objects comparisons.</summary>
 public static class InfraSeed
 {
@@ -61,6 +78,10 @@ public static class InfraSeed
 
     public static readonly IReadOnlyList<InfraItem> Items =
         [.. Enumerable.Range(1, 30).Select(i => new InfraItem { Id = i, GroupId = 1 + (i % 3), Name = $"item{i}", Rank = i * 7 % 11 })];
+
+    /// <summary>Ten stamps an hour apart, from 2026-03-01 00:00 UTC.</summary>
+    public static readonly IReadOnlyList<InfraStamp> Stamps =
+        [.. Enumerable.Range(1, 10).Select(i => new InfraStamp { Id = i, At = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc).AddHours(i - 1) })];
 }
 
 /// <summary>
@@ -113,6 +134,12 @@ public abstract class InfraFixture : IAsyncLifetime
         sql.AppendLine($"CREATE TABLE {Q("InfraGroups")} ({Q("Id")} int PRIMARY KEY, {Q("Name")} {text} NOT NULL);");
         sql.AppendLine($"CREATE TABLE {Q("InfraItems")} ({Q("Id")} int PRIMARY KEY, {Q("GroupId")} int NOT NULL REFERENCES {Q("InfraGroups")}, "
                        + $"{Q("Name")} {text} NOT NULL, {Q("Rank")} int NOT NULL);");
+        sql.AppendLine($"CREATE TABLE {Q("InfraStamps")} ({Q("Id")} int PRIMARY KEY, {Q("At")} {(IsSqlServer ? "datetime2" : "timestamp with time zone")} NOT NULL);");
+        foreach (var s in InfraSeed.Stamps)
+        {
+            sql.AppendLine($"INSERT INTO {Q("InfraStamps")} VALUES ({s.Id}, '{s.At:yyyy-MM-dd HH:mm:ss}{(IsSqlServer ? "" : "+00")}');");
+        }
+
         foreach (var g in InfraSeed.Groups)
         {
             sql.AppendLine($"INSERT INTO {Q("InfraGroups")} VALUES ({g.Id}, '{g.Name}');");

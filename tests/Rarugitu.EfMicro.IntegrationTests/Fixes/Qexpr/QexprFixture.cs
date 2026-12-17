@@ -52,7 +52,7 @@ public abstract class QexprFixture : IAsyncLifetime
 
         foreach (var r in QexprSeed.DocRefs)
         {
-            yield return $"INSERT INTO {Q("QxDocRefs")} VALUES ({Literal(r.Id)}, {Literal(r.DocId)})";
+            yield return $"INSERT INTO {Q("QxDocRefs")} VALUES ({Literal(r.Id)}, {Literal(r.DocId)}, {Literal(r.NumId)})";
         }
     }
 
@@ -83,7 +83,7 @@ public abstract class QexprFixture : IAsyncLifetime
             "SB" smallint NOT NULL, "US" integer NOT NULL, "Grade" character varying(1) NOT NULL, "G" uuid NULL,
             "Opt_W" integer NULL, "Opt_H" integer NULL, "OptS" smallint NULL, "OptF" real NULL);
         CREATE TABLE "QxDocs" ("Id" integer PRIMARY KEY, "Title" text NOT NULL, "IsDeleted" boolean NOT NULL);
-        CREATE TABLE "QxDocRefs" ("Id" integer PRIMARY KEY, "DocId" integer NOT NULL REFERENCES "QxDocs" ("Id"))
+        CREATE TABLE "QxDocRefs" ("Id" integer PRIMARY KEY, "DocId" integer NOT NULL REFERENCES "QxDocs" ("Id"), "NumId" integer NOT NULL REFERENCES "QxNums" ("Id"))
         """;
 
     private const string SqlServerSchema = """
@@ -96,7 +96,7 @@ public abstract class QexprFixture : IAsyncLifetime
             [SB] smallint NOT NULL, [US] int NOT NULL, [Grade] nvarchar(1) NOT NULL, [G] uniqueidentifier NULL,
             [Opt_W] int NULL, [Opt_H] int NULL, [OptS] smallint NULL, [OptF] real NULL);
         CREATE TABLE [QxDocs] ([Id] int PRIMARY KEY, [Title] nvarchar(max) NOT NULL, [IsDeleted] bit NOT NULL);
-        CREATE TABLE [QxDocRefs] ([Id] int PRIMARY KEY, [DocId] int NOT NULL REFERENCES [QxDocs] ([Id]))
+        CREATE TABLE [QxDocRefs] ([Id] int PRIMARY KEY, [DocId] int NOT NULL REFERENCES [QxDocs] ([Id]), [NumId] int NOT NULL REFERENCES [QxNums] ([Id]))
         """;
 }
 

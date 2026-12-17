@@ -74,12 +74,12 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
         public static readonly DiagnosticDescriptor ConfigurationNotApplied = new(
             "EFM1007",
-            "Entity type configuration cannot be applied automatically",
-            "The configuration class '{0}' cannot be applied automatically ({1}), and this assembly does not apply it. Apply it in OnModelCreating with modelBuilder.ApplyConfiguration(...).",
+            "Entity type configuration is not applied automatically",
+            "The configuration class '{0}' is not applied automatically ({1}), and this assembly does not apply it. Apply it in OnModelCreating with modelBuilder.ApplyConfiguration(...).",
             Category,
             DiagnosticSeverity.Info,
             isEnabledByDefault: true,
-            description: "The source generator applies IEntityTypeConfiguration<T> classes it can instantiate: non-abstract, non-generic, accessible to the assembly, with a parameterless constructor (MAP-3). Classes the assembly creates or applies itself are not reported.",
+            description: "The source generator applies IEntityTypeConfiguration<T> classes it can instantiate on its own: non-abstract, non-generic, accessible to the assembly, with a parameterless constructor and no constructor with parameters (a class with one is meant to be created by the application) (MAP-3). Classes the assembly creates or applies itself are not reported.",
             helpLinkUri: HelpBase + "efm1007",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 

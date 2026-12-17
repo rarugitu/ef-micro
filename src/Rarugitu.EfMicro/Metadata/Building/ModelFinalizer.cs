@@ -1251,14 +1251,14 @@ internal sealed class ModelFinalizer
 
                 // FLT-3: every reference to the context that built the model becomes that context's constant, which
                 // the query pipeline replaces with the executing context (closure.db, config.db, a helper's parameter).
-                filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable);
+                filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable, out var hint);
                 if (unbindable is not null)
                 {
                     _errors.Add(
                         $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200)}', "
                         + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
-                        + "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
-                        + "not through a method, property getter or delegate of another object that holds it.");
+                        + (hint ?? "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
+                           + "not through a method, property getter or delegate of another object that holds it."));
                 }
             }
         }

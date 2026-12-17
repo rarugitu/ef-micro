@@ -82,6 +82,9 @@ public class QxNum
     public Guid? G { get; set; }
 
     public QxSize? Opt { get; set; }
+
+    /// <summary>References to documents (some soft-deleted) for Q-8 collection Include tests.</summary>
+    public List<QxDocRef> Refs { get; set; } = [];
 }
 
 public class QxDoc
@@ -98,6 +101,8 @@ public class QxDocRef
     public int Id { get; set; }
 
     public int DocId { get; set; }
+
+    public int NumId { get; set; }
 
     public QxDoc Doc { get; set; } = null!;
 }
@@ -119,6 +124,7 @@ public sealed class QexprContext(MicroContextOptions options) : MicroContext(opt
             num.Property(n => n.Dec).HasPrecision(18, 4);
             num.Property(n => n.TextTier).HasConversion<string>().HasMaxLength(20);
             num.ComplexProperty(n => n.Opt);
+            num.HasMany(n => n.Refs).WithOne().HasForeignKey(r => r.NumId);
         });
 
         modelBuilder.Entity<QxDoc>(doc =>
@@ -197,10 +203,10 @@ public static class QexprSeed
 
     public static readonly QxDocRef[] DocRefs =
     [
-        new() { Id = 1, DocId = 1 },
-        new() { Id = 2, DocId = 2 },
-        new() { Id = 3, DocId = 3 },
-        new() { Id = 4, DocId = 2 },
+        new() { Id = 1, DocId = 1, NumId = 1 },
+        new() { Id = 2, DocId = 2, NumId = 1 },
+        new() { Id = 3, DocId = 3, NumId = 2 },
+        new() { Id = 4, DocId = 2, NumId = 2 },
     ];
 
     private static DateTime Utc(int year, int month, int day, int hour, int minute, int second) => new(year, month, day, hour, minute, second, DateTimeKind.Utc);

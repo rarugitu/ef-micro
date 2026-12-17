@@ -3,7 +3,8 @@ using System.Linq.Expressions;
 namespace Rarugitu.EfMicro.Query;
 
 /// <summary>
-/// Structural equality for parameterized query expressions, the plan cache key (QRY-10). Constants compare by value,
+/// Structural equality for parameterized query expressions, the plan cache key (QRY-10). Constants compare by value
+/// (<see cref="ConstantValueEquality"/>: also by a DateTime's Kind, a DateTimeOffset's offset and a decimal's scale),
 /// lambda parameters by position in their lambda, and extension nodes by their own <c>Equals</c>.
 /// </summary>
 internal sealed class ExpressionEqualityComparer : IEqualityComparer<Expression>
@@ -41,7 +42,7 @@ internal sealed class ExpressionEqualityComparer : IEqualityComparer<Expression>
                 hash.Add(u.Method);
                 break;
             case ConstantExpression c:
-                hash.Add(c.Value is null or System.Collections.IEnumerable and not string ? 0 : c.Value.GetHashCode());
+                hash.Add(c.Value is null or System.Collections.IEnumerable and not string ? 0 : ConstantValueEquality.Hash(c.Value));
                 break;
             case ParameterExpression:
                 // Parameters compare by position within their lambda, so only the type (already added) is hashed.
@@ -163,7 +164,7 @@ internal sealed class ExpressionEqualityComparer : IEqualityComparer<Expression>
                 return ReferenceEquals(a, b);
             }
 
-            return a.Equals(b);
+            return ConstantValueEquality.Equal(a, b);
         }
 
         private bool CompareParameters(ParameterExpression a, ParameterExpression b)

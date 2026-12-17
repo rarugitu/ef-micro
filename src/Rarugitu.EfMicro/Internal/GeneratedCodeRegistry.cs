@@ -87,12 +87,12 @@ public static class GeneratedCodeRegistry
     {
         if (FindContext(contextType) is { } generated)
         {
-            generated.ApplyConfigurations(modelBuilder);
+            modelBuilder.ApplyGeneratedConfigurations(generated.ApplyConfigurations);
         }
         else if (ContextConfigurations.TryGetValue(contextType, out var apply)
                  || (contextType.IsConstructedGenericType && ContextConfigurations.TryGetValue(contextType.GetGenericTypeDefinition(), out apply)))
         {
-            apply(modelBuilder);
+            modelBuilder.ApplyGeneratedConfigurations(apply);
         }
     }
 }

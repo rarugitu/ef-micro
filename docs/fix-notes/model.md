@@ -238,3 +238,40 @@ Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4 and a postgres:15 container, unless
   materialization errors (NULL in a non-nullable property, conversion errors naming column and property).
   `ARCHITECTURE.md` (materializer section): the fast path retries only provider read errors and no longer switches to
   "check all NULLs"; the provider section: `DatabaseProvider.IdentifierComparer`.
+
+## S-1 follow-up (review): captured queries and deep object graphs in query filters
+
+- **Captured query in a filter (HIGH, cross-tenant).** `var allowed = Memberships.Where(m => m.UserId == UserId)
+  .Select(m => m.TenantId); HasQueryFilter(o => allowed.Contains(o.TenantId))`: `FilterContextBinder` treated any
+  `IQueryable` as a leaf, and `FilterParameterizer` made the captured query a list parameter, evaluated through the
+  query's own provider, i.e. the context that built the model (other users saw that user's tenants; after that context
+  was disposed every query threw `ObjectDisposedException`). Write filters (`applyToWrites`) used the same path.
+  **Fix:** the binder inlines captured EF Micro queries at model build: a field/property chain of an `IQueryable` type
+  whose value is a query of `MicroQueryProvider` (a closure's `allowed`, or the context's own `Memberships` set) is
+  replaced by the query's expression, which is then bound like the rest of the filter (context references inside it
+  become the context constant). The filter is translated with a subquery (`"TenantId" IN (SELECT ... WHERE "UserId" =
+  @__ef_filter_...)`, or `EXISTS` for `Memberships.Any(...)`) whose values come from the executing context, for
+  reads, `ExecuteUpdate/ExecuteDelete` and single-row `UpdateAsync/DeleteAsync`. This is how regular queries treat a
+  captured queryable (`ParameterExtractor`), and as in EF Core the query's shape is taken once, at model build (values
+  a query captured as plain locals, e.g. `var id = UserId; ... m.UserId == id`, are fixed, like any captured local).
+  A captured query typed as a sequence (`IEnumerable<int> allowed = ...`) cannot be inlined; it is now reported as a
+  filter that cannot be rebound, with the advice to declare it `IQueryable<T>`. Queries of other providers
+  (`AsQueryable()` over a list) are left as values, as before.
+- **Context deep in a captured object graph (LOW-MEDIUM).** The search for the context behind a value passed to a
+  getter, method or delegate went one level into user objects (`ReferenceScanDepth = 1`), so `o => o.TenantId ==
+  h.Tenant` with `h -> H1 -> H2 -> H3 -> db` and `Tenant` a getter froze the first instance silently. **Fix:** a
+  breadth-first search over every object reachable through instance fields (queries and their providers included),
+  with a visited set, so depth and cycles do not matter. Not searched: strings, primitives, enums, arrays (so the
+  elements of collections), reflection objects, other context instances; delegates are searched through their
+  targets. A guard stops after 100 000 objects (a value reaching a whole service container); past it the value is
+  treated as not holding the context. Field-only chains (`h.Next.Next.Next.Db.TenantId`) are still rebound per
+  instance.
+- **Tests:** `Fixes/Model/QueryFilterCapturedQueryTests.cs` (unit: subquery and per-instance values on both
+  providers with the building context disposed, a context set in a filter, a query typed as a sequence, deep getter
+  graph error, deep field chain rebound, cyclic graph) and `Fixes/Model/CapturedQueryFilterTests.cs` (integration,
+  PostgreSQL and SQL Server: two users' tenants for reads, `UpdateAsync` of another user's row rejected,
+  `ExecuteDeleteAsync`, queries after the building context is disposed).
+- **Docs:** FLT-3 (`docs/PRD.md`, and the filters section of `docs/ARCHITECTURE.md`): a filter may use a query captured
+  in `OnModelCreating` (or the context's sets); it is inlined as a subquery run with the executing context's values.
+  A captured query must be typed `IQueryable<T>`. The model error for unbindable filters also covers a context
+  reached through a getter anywhere in a captured object graph.

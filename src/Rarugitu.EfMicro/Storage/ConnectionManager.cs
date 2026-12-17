@@ -69,7 +69,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: ambient is not null);
+            EnterGuard(inTransaction: ambient is not null && WillBeEnlisted(provider, userConnection));
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -84,7 +84,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                     enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment, ambient: ambient);
             }
             catch
             {
@@ -93,15 +93,12 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        if (ambient is not null)
-        {
-            EnterAmbientGuard(ambient);
-        }
-
         DbConnection? connection = null;
+        System.Transactions.Transaction? guarded = null;
         try
         {
             connection = CreateConnection(provider);
+            guarded = EnterAmbientGuardIfEnlisting(provider, connection, ambient);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -111,11 +108,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 await connection.DisposeAsync().ConfigureAwait(false);
             }
 
-            ExitAmbientGuard(ambient);
+            ExitAmbientGuard(guarded);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded, ambient: ambient);
     }
 
     public ConnectionLease Lease()
@@ -135,7 +132,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: ambient is not null);
+            EnterGuard(inTransaction: ambient is not null && WillBeEnlisted(provider, userConnection));
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -150,7 +147,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                     enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment, ambient: ambient);
             }
             catch
             {
@@ -159,25 +156,22 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        if (ambient is not null)
-        {
-            EnterAmbientGuard(ambient);
-        }
-
         DbConnection? connection = null;
+        System.Transactions.Transaction? guarded = null;
         try
         {
             connection = CreateConnection(provider);
+            guarded = EnterAmbientGuardIfEnlisting(provider, connection, ambient);
             connection.Open();
         }
         catch
         {
             connection?.Dispose();
-            ExitAmbientGuard(ambient);
+            ExitAmbientGuard(guarded);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded, ambient: ambient);
     }
 
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
@@ -430,6 +424,29 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         "A second operation was started on this context instance while a transaction is active. Operations in a transaction share one connection, so await each operation before starting the next one (TX-3).";
 
     /// <summary>
+    /// Takes the per-scope guard (W-6) for a new connection that will enlist in <paramref name="ambient"/> when opened,
+    /// and returns the transaction to release it for. A connection that does not enlist (<c>Enlist=false</c>) runs
+    /// outside the scope, as without one, so operations on such connections may overlap (CTX-4).
+    /// </summary>
+    private System.Transactions.Transaction? EnterAmbientGuardIfEnlisting(
+        Providers.DatabaseProvider provider,
+        DbConnection connection,
+        System.Transactions.Transaction? ambient)
+    {
+        if (ambient is null || !provider.EnlistsInAmbientTransaction(connection))
+        {
+            return null;
+        }
+
+        EnterAmbientGuard(ambient);
+        return ambient;
+    }
+
+    /// <summary>Whether a user connection runs in the ambient transaction: an open one is enlisted explicitly, a closed one when it opens.</summary>
+    private static bool WillBeEnlisted(Providers.DatabaseProvider provider, DbConnection connection)
+        => connection.State == ConnectionState.Open || provider.EnlistsInAmbientTransaction(connection);
+
+    /// <summary>
     /// W-6: operations in one ambient transaction must not overlap. Each opens its own connection, so a second one
     /// would not see the first one's uncommitted rows, could wait on its locks, or make the transaction distributed.
     /// Operations in other ambient transactions, or in none, are not affected (CTX-4).
@@ -484,6 +501,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     private readonly AmbientEnlistment _enlistment;
     private readonly System.Transactions.Transaction? _guardedAmbientTransaction;
     private readonly MicroTransaction? _owner;
+    private readonly System.Transactions.Transaction? _ambient;
     private bool _released;
     private bool _clean;
 
@@ -494,7 +512,8 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         LeaseKind kind,
         AmbientEnlistment enlistment,
         System.Transactions.Transaction? guardedAmbientTransaction = null,
-        MicroTransaction? owner = null)
+        MicroTransaction? owner = null,
+        System.Transactions.Transaction? ambient = null)
     {
         _manager = manager;
         Connection = connection;
@@ -503,6 +522,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         _enlistment = enlistment;
         _guardedAmbientTransaction = guardedAmbientTransaction;
         _owner = owner;
+        _ambient = ambient;
     }
 
     public DbConnection Connection { get; }
@@ -519,9 +539,11 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
     /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
     /// so a failure undoes only this write and leaves the user's transaction usable. When the connection is enlisted in
-    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) the scope already provides atomicity; a
-    /// connection that did not enlist (<c>Enlist=false</c>) gets an implicit transaction like outside a scope.
-    /// Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
+    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) a savepoint is used too where the provider can
+    /// send savepoint statements (PostgreSQL, where a failed statement would otherwise abort the scope's transaction);
+    /// elsewhere the scope's transaction is relied on (SQL Server: a failed statement does not abort it, but the rows of
+    /// earlier statements of the range stay in it). A connection that did not enlist (<c>Enlist=false</c>) gets an
+    /// implicit transaction like outside a scope. Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
     /// </summary>
     public async ValueTask<AtomicWrite> BeginAtomicWriteAsync(CancellationToken cancellationToken)
     {
@@ -532,7 +554,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         if (IsEnlistedInAmbientTransaction())
         {
-            return AtomicWrite.None;
+            return Provider.SupportsSavepointStatements
+                ? await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false)
+                : AtomicWrite.None;
         }
 
         DbTransaction implicitTransaction;
@@ -557,14 +581,20 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Protects a single-statement write inside the user's transaction with a savepoint, so a failure undoes only that
     /// write and the transaction stays usable: on PostgreSQL a failed statement otherwise aborts the whole transaction.
     /// Where the provider allows it the savepoint statements travel in the write's own command
-    /// (<see cref="AtomicWrite.Wrap"/>), so a successful write costs no extra round trip. Outside a transaction nothing
-    /// is needed: one statement is atomic on its own.
+    /// (<see cref="AtomicWrite.Wrap"/>), so a successful write costs no extra round trip. The same applies to a connection
+    /// enlisted in an ambient <see cref="System.Transactions.TransactionScope"/>; there, without a
+    /// <see cref="DbTransaction"/>, only providers that send savepoint statements can protect the write (SQL Server does
+    /// not need it: a failed statement does not abort its transaction). Outside a transaction nothing is needed: one
+    /// statement is atomic on its own.
     /// </summary>
     public ValueTask<AtomicWrite> BeginStatementSavepointAsync(CancellationToken cancellationToken)
     {
         if (Transaction is not { } transaction)
         {
-            return new ValueTask<AtomicWrite>(AtomicWrite.None);
+            return new ValueTask<AtomicWrite>(
+                Provider.SupportsSavepointStatements && IsEnlistedInAmbientTransaction()
+                    ? new AtomicWrite(this, null, AtomicWriteKind.SavepointInCommand)
+                    : AtomicWrite.None);
         }
 
         return Provider.SupportsSavepointStatements
@@ -627,38 +657,47 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        System.Transactions.Transaction? abortedScope = null;
         if (!_clean)
         {
             _owner?.MarkMayBeAborted();
+            abortedScope = ScopeTransactionIfAborted();
         }
 
-        switch (_kind)
+        try
         {
-            case LeaseKind.Owned:
-                try
-                {
-                    Connection.Dispose();
-                }
-                finally
-                {
-                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
-                }
+            switch (_kind)
+            {
+                case LeaseKind.Owned:
+                    try
+                    {
+                        Connection.Dispose();
+                    }
+                    finally
+                    {
+                        _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                    }
 
-                break;
-            case LeaseKind.SharedCloseOnRelease:
-                try
-                {
-                    Connection.Close();
-                }
-                finally
-                {
+                    break;
+                case LeaseKind.SharedCloseOnRelease:
+                    try
+                    {
+                        Connection.Close();
+                    }
+                    finally
+                    {
+                        _manager.ExitGuard();
+                    }
+
+                    break;
+                default:
                     _manager.ExitGuard();
-                }
-
-                break;
-            default:
-                _manager.ExitGuard();
-                break;
+                    break;
+            }
+        }
+        finally
+        {
+            Doom(abortedScope);
         }
     }
 
@@ -670,38 +709,109 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        System.Transactions.Transaction? abortedScope = null;
         if (!_clean)
         {
             _owner?.MarkMayBeAborted();
+            abortedScope = await ScopeTransactionIfAbortedAsync().ConfigureAwait(false);
         }
 
-        switch (_kind)
+        try
         {
-            case LeaseKind.Owned:
-                try
-                {
-                    await Connection.DisposeAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
-                }
+            switch (_kind)
+            {
+                case LeaseKind.Owned:
+                    try
+                    {
+                        await Connection.DisposeAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                    }
 
-                break;
-            case LeaseKind.SharedCloseOnRelease:
-                try
-                {
-                    await Connection.CloseAsync().ConfigureAwait(false);
-                }
-                finally
-                {
+                    break;
+                case LeaseKind.SharedCloseOnRelease:
+                    try
+                    {
+                        await Connection.CloseAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await _manager.ExitGuardAsync().ConfigureAwait(false);
+                    }
+
+                    break;
+                default:
                     await _manager.ExitGuardAsync().ConfigureAwait(false);
-                }
+                    break;
+            }
+        }
+        finally
+        {
+            Doom(abortedScope);
+        }
+    }
 
-                break;
-            default:
-                await _manager.ExitGuardAsync().ConfigureAwait(false);
-                break;
+    /// <summary>
+    /// After an operation that did not end cleanly on a connection enlisted in a <see cref="System.Transactions.TransactionScope"/>:
+    /// the scope's transaction when the database aborted it (PostgreSQL after a failed statement). EF Micro does not run
+    /// that transaction's commit, and completing the scope would otherwise commit nothing without an error (W-2).
+    /// </summary>
+    private System.Transactions.Transaction? ScopeTransactionIfAborted()
+    {
+        if (_ambient is null || Transaction is not null || !IsEnlistedInAmbientTransaction())
+        {
+            return null;
+        }
+
+        try
+        {
+            return Provider.IsTransactionAborted(Connection) ? _ambient : null;
+        }
+        catch (Exception e) when (e is DbException or InvalidOperationException)
+        {
+            // A broken connection: the scope's commit fails on its own.
+            return null;
+        }
+    }
+
+    /// <inheritdoc cref="ScopeTransactionIfAborted"/>
+    private async ValueTask<System.Transactions.Transaction?> ScopeTransactionIfAbortedAsync()
+    {
+        if (_ambient is null || Transaction is not null || !IsEnlistedInAmbientTransaction())
+        {
+            return null;
+        }
+
+        try
+        {
+            return await Provider.IsTransactionAbortedAsync(Connection, CancellationToken.None).ConfigureAwait(false) ? _ambient : null;
+        }
+        catch (Exception e) when (e is DbException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Rolls back the scope's aborted transaction, so completing the scope throws <see cref="System.Transactions.TransactionAbortedException"/>.</summary>
+    private static void Doom(System.Transactions.Transaction? scopeTransaction)
+    {
+        if (scopeTransaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            scopeTransaction.Rollback(new InvalidOperationException(
+                "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction (PostgreSQL: SQLSTATE 25P02), so nothing in it "
+                + "can be committed. The scope's transaction has been rolled back. EF Micro's own writes undo a failure through a savepoint; a failed query, "
+                + "ExecuteUpdate or ExecuteDelete cannot be undone, so complete the scope only when none failed."));
+        }
+        catch (System.Transactions.TransactionException)
+        {
+            // Already ended.
         }
     }
 }
@@ -718,10 +828,16 @@ internal enum AtomicWriteKind
     Savepoint,
 
     /// <summary>
-    /// A savepoint in the user's transaction whose <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c> statements are sent in
-    /// the write's own command (<see cref="AtomicWrite.Wrap"/>); only a failure costs a round trip.
+    /// A savepoint in the user's (or the ambient) transaction whose <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>
+    /// statements are sent in the write's own command (<see cref="AtomicWrite.Wrap"/>); only a failure costs a round trip.
     /// </summary>
     SavepointInCommand,
+
+    /// <summary>
+    /// A savepoint in the ambient transaction of an enlisted connection, which has no <see cref="DbTransaction"/> to call
+    /// <see cref="DbTransaction.SaveAsync"/> on: created, released and rolled back to with savepoint statements.
+    /// </summary>
+    SavepointStatements,
 }
 
 /// <summary>
@@ -733,7 +849,10 @@ internal sealed class AtomicWrite : IAsyncDisposable
 {
     public const string SavepointName = "__EFMicroSavepoint";
 
-    /// <summary>Nothing to do (no transaction, an ambient one, or no savepoint support); shared, as it has no state.</summary>
+    /// <summary>
+    /// Nothing to do (no transaction, an ambient one, or no savepoint support). Shared by every operation on every
+    /// thread, so it never changes: <see cref="Fail"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
+    /// </summary>
     internal static readonly AtomicWrite None = new(null, null, AtomicWriteKind.None);
 
     private readonly ConnectionLease? _lease;
@@ -747,6 +866,13 @@ internal sealed class AtomicWrite : IAsyncDisposable
         _lease = lease;
         _transaction = transaction;
         _kind = kind;
+    }
+
+    /// <summary>Creates a <see cref="AtomicWriteKind.SavepointStatements"/> savepoint on the lease's connection.</summary>
+    internal static async ValueTask<AtomicWrite> BeginSavepointStatementAsync(ConnectionLease lease, CancellationToken cancellationToken)
+    {
+        await ExecuteAsync(lease, lease.Provider.CreateSavepointSql(SavepointName), cancellationToken).ConfigureAwait(false);
+        return new AtomicWrite(lease, null, AtomicWriteKind.SavepointStatements);
     }
 
     /// <summary>The command text to send: for <see cref="AtomicWriteKind.SavepointInCommand"/> between <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>.</summary>
@@ -766,12 +892,18 @@ internal sealed class AtomicWrite : IAsyncDisposable
     /// savepoint exists only when the command reached the database, and rolling back to a savepoint that does not exist
     /// would itself abort a PostgreSQL transaction.
     /// </summary>
-    public void Fail(Exception exception) => _failure ??= exception;
+    public void Fail(Exception exception)
+    {
+        if (_kind != AtomicWriteKind.None)
+        {
+            _failure ??= exception;
+        }
+    }
 
     /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
     public async ValueTask CommitAsync(CancellationToken cancellationToken)
     {
-        if (_completed)
+        if (_completed || _kind == AtomicWriteKind.None)
         {
             return;
         }
@@ -794,6 +926,9 @@ internal sealed class AtomicWrite : IAsyncDisposable
             case AtomicWriteKind.Savepoint:
                 await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
                 break;
+            case AtomicWriteKind.SavepointStatements:
+                await ExecuteAsync(_lease!, _lease!.Provider.ReleaseSavepointSql(SavepointName), cancellationToken).ConfigureAwait(false);
+                break;
         }
     }
 
@@ -803,7 +938,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (_completed)
+        if (_completed || _kind == AtomicWriteKind.None)
         {
             return;
         }
@@ -843,13 +978,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
             case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure):
+            case AtomicWriteKind.SavepointStatements:
                 var provider = _lease!.Provider;
                 try
                 {
-                    await using var command = _lease.CreateCommand(
-                        provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName),
-                        provider.CommandTimeout);
-                    await command.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    await ExecuteAsync(_lease, provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName), CancellationToken.None)
+                        .ConfigureAwait(false);
                     _lease.Complete();
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
@@ -860,6 +994,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
         }
+    }
+
+    private static async Task ExecuteAsync(ConnectionLease lease, string sql, CancellationToken cancellationToken)
+    {
+        await using var command = lease.CreateCommand(sql, lease.Provider.CommandTimeout);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

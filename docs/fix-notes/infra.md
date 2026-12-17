@@ -141,3 +141,25 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
 - Query spans are named `SELECT <table>` with `db.collection.name` for single-table queries.
 - `error.type` uses the database error code (SQLSTATE / SQL Server error number) and `db.response.status_code`.
 - `AsNoTracking()` is a no-op; there is no `AsTracking()`.
+
+## S-5, A-2 follow-up: cache keys distinguish DateTime kind, offset and decimal scale
+
+- **Bug (reviewer, proven on PostgreSQL 15 with TZ=Asia/Tokyo):** the plan cache (`ExpressionEqualityComparer`) and the
+  shape cache (`QueryShapeCache`) compared constants with `object.Equals`, which ignores a `DateTime`'s Kind, a
+  `DateTimeOffset`'s offset and a `decimal`'s scale, while S-5's constant parameters (`ConstantParameterizer.ConstantKey`)
+  tell them apart. Dynamically built predicates (`Expression.Constant(dateTime)`, as OData, dynamic LINQ and predicate
+  builders produce) then reused the plan, and so the value, of the first constant with the same ticks:
+  - UTC first: a later Unspecified value against `timestamptz` ran instead of being refused (D-23);
+  - Unspecified first: a later UTC value was refused;
+  - Local first: a later UTC value with the same ticks was sent as the Local instant (wrong rows, 5 instead of 4);
+  - the same for a `DateTimeOffset` with another offset (SQL Server `datetimeoffset` keeps it) and a decimal with
+    another scale (`1.0` vs `1.00`).
+- **Fix:** one helper, `Query/ConstantValueEquality` (Kind + ticks, `EqualsExact` for offsets, value + scale for
+  decimals; the hash includes them), used by both caches and by `ConstantKey`. Arrays and lists held in constants are
+  compared by reference (unchanged), and `new[] { ... }` literals compare element constants with the same helper.
+  Write plans (`ExecuteUpdate`/`ExecuteDelete`) use the same comparer, so they are covered. Query filters are compiled
+  once per model and have no cache keyed by constant values.
+- **Tests:** `Fixes/Infra/InfraConstantKeyTests` (unit: comparer equality and hash for each pair, plan and shape cache
+  through `ToQueryString`; integration: five orders of Kinds on both providers, expectations computed from the machine's
+  time zone, so the Local scenario is checked whatever the zone is; it fails without the fix under TZ=Asia/Tokyo).
+- **Docs:** none beyond the D-23 rules; behavior now matches them for constants as for captured values.

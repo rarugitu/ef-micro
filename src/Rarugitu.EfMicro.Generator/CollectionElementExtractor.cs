@@ -23,16 +23,17 @@ namespace Rarugitu.EfMicro.Generator
     {
         public static bool IsCandidate(SyntaxNode node) => node is LambdaExpressionSyntax or QueryExpressionSyntax;
 
-        public static EquatableArray<string> Extract(GeneratorSyntaxContext context, CancellationToken cancellationToken)
+        public static CollectionElementsModel Extract(GeneratorSyntaxContext context, CancellationToken cancellationToken)
         {
             var model = context.SemanticModel;
             if (!IsQueryCode(context.Node, model, cancellationToken))
             {
-                return EquatableArray<string>.Empty;
+                return CollectionElementsModel.Empty;
             }
 
             var compilation = model.Compilation;
             var found = new SortedSet<string>(System.StringComparer.Ordinal);
+            var suppressions = new SortedSet<string>(System.StringComparer.Ordinal);
             foreach (var node in context.Node.DescendantNodesAndSelf())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -42,14 +43,16 @@ namespace Rarugitu.EfMicro.Generator
                 }
 
                 var info = model.GetTypeInfo(expression, cancellationToken);
-                Add(info.Type, compilation, found);
+                Add(info.Type, compilation, found, suppressions);
                 if (!SymbolEqualityComparer.Default.Equals(info.Type, info.ConvertedType))
                 {
-                    Add(info.ConvertedType, compilation, found);
+                    Add(info.ConvertedType, compilation, found, suppressions);
                 }
             }
 
-            return found.ToEquatableArray();
+            return found.Count == 0
+                ? CollectionElementsModel.Empty
+                : new CollectionElementsModel(found.ToEquatableArray(), suppressions.ToEquatableArray());
         }
 
         /// <summary>A lambda converted to <c>Expression&lt;TDelegate&gt;</c>, or a query expression over <c>IQueryable&lt;T&gt;</c>.</summary>
@@ -65,16 +68,17 @@ namespace Rarugitu.EfMicro.Generator
             return model.GetTypeInfo(node, cancellationToken).Type is { } type && ElementOf(type, "System.Linq", "IQueryable`1") is not null;
         }
 
-        private static void Add(ITypeSymbol? type, Compilation compilation, SortedSet<string> found)
+        private static void Add(ITypeSymbol? type, Compilation compilation, SortedSet<string> found, SortedSet<string> suppressions)
         {
             if (type is null || type.SpecialType == SpecialType.System_String || ElementOf(type, "System.Collections.Generic", "IEnumerable`1") is not { } element)
             {
                 return;
             }
 
-            if (element.IsValueType && !IsCompiledIn(element) && IsNameable(element, compilation))
+            if (element.IsValueType && !IsCompiledIn(element) && IsNameable(element, compilation) && found.Add(SymbolHelpers.TypeOfName(element)))
             {
-                found.Add(SymbolHelpers.TypeOfName(element));
+                // [Experimental] or [Obsolete(DiagnosticId = ...)] element types: the generated file suppresses their IDs (G-1).
+                SymbolHelpers.CollectSuppressions(element, suppressions);
             }
         }
 
@@ -128,27 +132,22 @@ namespace Rarugitu.EfMicro.Generator
                && named.OriginalDefinition.MetadataName == metadataName
                && named.ContainingNamespace?.ToDisplayString() == ns;
 
-        /// <summary>Whether generated code (a top-level internal class of this assembly) can name the type as a type argument.</summary>
+        /// <summary>
+        /// Whether generated code (a top-level internal class of this assembly) can name the type as a type argument: not
+        /// file-local, accessible, not <c>[Obsolete(error: true)]</c> (<see cref="SymbolHelpers.CanBeNamed"/>), and with no
+        /// type parameter anywhere in its name, a generic containing type's included (<c>Repo&lt;T&gt;.Row</c>).
+        /// </summary>
         private static bool IsNameable(ITypeSymbol type, Compilation compilation)
         {
             switch (type)
             {
                 case INamedTypeSymbol named:
-                    if (named.TypeKind == TypeKind.Error || named.IsRefLikeType || named.IsFileLocal || named.IsAnonymousType)
+                    if (named.TypeKind == TypeKind.Error || named.IsRefLikeType || named.IsAnonymousType || SymbolHelpers.ContainsTypeParameter(named))
                     {
                         return false;
                     }
 
-                    for (var containing = named.ContainingType; containing is not null; containing = containing.ContainingType)
-                    {
-                        if (containing.IsFileLocal)
-                        {
-                            return false;
-                        }
-                    }
-
-                    return named.TypeArguments.All(argument => IsNameable(argument, compilation))
-                           && compilation.IsSymbolAccessibleWithin(named, compilation.Assembly);
+                    return named.TypeArguments.All(argument => IsNameable(argument, compilation)) && SymbolHelpers.CanBeNamed(named, compilation);
                 case IArrayTypeSymbol array:
                     return IsNameable(array.ElementType, compilation);
                 default:
