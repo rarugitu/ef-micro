@@ -139,12 +139,11 @@ internal sealed class ContextServices
         private Entry[] _entries = [];
 
         public Lazy<ContextServices> GetOrAdd(object providerKey, NamingConvention namingConvention, MicroContext context, MicroContextOptions options)
-        {
-            if (Find(Volatile.Read(ref _entries), providerKey, namingConvention) is { } found)
-            {
-                return found;
-            }
+            => Find(Volatile.Read(ref _entries), providerKey, namingConvention) ?? Add(providerKey, namingConvention, context, options);
 
+        // Separate from GetOrAdd: the closure over context and options is allocated only here, not on every lookup.
+        private Lazy<ContextServices> Add(object providerKey, NamingConvention namingConvention, MicroContext context, MicroContextOptions options)
+        {
             lock (_sync)
             {
                 if (Find(_entries, providerKey, namingConvention) is { } raced)
