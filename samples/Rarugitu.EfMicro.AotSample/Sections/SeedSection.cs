@@ -64,7 +64,7 @@ internal sealed class InsertRangeSection : ISampleSection
         ];
         await db.Customers.InsertRangeAsync(customers);
         runner.Check(customers.All(c => c.Id.Value > 0) && customers.Select(c => c.Id).Distinct().Count() == 3, "identities read back through the strongly typed id converter");
-        runner.Check(customers.All(c => c.Version != 0), "xmin row versions read back");
+        runner.Check(customers.All(c => SampleDatabase.RowVersion(c) is not null), "row versions read back");
         (SeedData.Bob, SeedData.Cy, SeedData.Dee) = (customers[0], customers[1], customers[2]);
 
         Order[] orders =
@@ -97,7 +97,7 @@ internal sealed class InsertRangeSection : ISampleSection
         var duplicate = Guid.CreateVersion7();
         Tag[] failing = [new(Guid.CreateVersion7(), "atomic-1"), new(duplicate, "atomic-2"), new(duplicate, "atomic-3")];
         var error = await runner.ThrowsAsync<MicroUpdateException>(() => db.Tags.InsertRangeAsync(failing), "a constraint violation is wrapped in MicroUpdateException");
-        runner.Check(error?.InnerException is Npgsql.PostgresException, "the provider exception is the inner exception");
+        runner.Check(SampleDatabase.IsProviderError(error?.InnerException), "the provider exception is the inner exception");
         runner.Equal(0, await db.Tags.CountAsync(t => t.Label.StartsWith("atomic-")), "a failed InsertRangeAsync leaves no rows");
 
         Folder[] folders = [new() { Name = "Inbox" }, new() { Name = "Archive" }];

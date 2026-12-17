@@ -53,7 +53,9 @@ public class Customer
 
     public Address Address { get; set; } = new("", "");
 
-    public uint Version { get; private set; }                // PostgreSQL xmin row version (CON-1)
+    public uint Version { get; private set; }                // PostgreSQL xmin row version (CON-1); ignored on SQL Server
+
+    public byte[]? RowVersion { get; private set; }          // SQL Server rowversion (CON-1); ignored on PostgreSQL
 
     public List<Order> Orders { get; set; } = [];
 }

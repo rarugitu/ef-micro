@@ -55,7 +55,7 @@ internal sealed class SampleContext : MicroContext
     {
         if (!optionsBuilder.IsConfigured)
         {
-            optionsBuilder.UseNpgsql(_connectionString ?? throw new InvalidOperationException("No connection string or options."));
+            SampleDatabase.Use(optionsBuilder, _connectionString ?? throw new InvalidOperationException("No connection string or options."));
         }
 
         optionsBuilder.UseSnakeCaseNamingConvention();
@@ -70,7 +70,18 @@ internal sealed class SampleContext : MicroContext
         modelBuilder.Entity<Customer>(customer =>
         {
             customer.Property(c => c.Id).ValueGeneratedOnAdd();
-            customer.Property(c => c.Version).IsRowVersion();
+
+            // CON-1: the database-generated row version is PostgreSQL's xmin (uint) or a SQL Server rowversion (byte[]).
+            if (SampleDatabase.IsSqlServer)
+            {
+                customer.Property(c => c.RowVersion).IsRowVersion();
+                customer.Ignore(c => c.Version);
+            }
+            else
+            {
+                customer.Property(c => c.Version).IsRowVersion();
+                customer.Ignore(c => c.RowVersion);
+            }
         });
         modelBuilder.Entity<CustomerTotal>().ToView("customer_totals");
         modelBuilder.Entity<OrderLine>().Property(l => l.UnitPrice).HasPrecision(10, 2);

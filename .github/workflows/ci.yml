@@ -93,15 +93,37 @@ jobs:
               body = "%0A".join(f.replace("%", "%25").replace("\r", "").replace("\n", " ") for f in failures[i:i + chunk])
               print(f"::error title=Failed tests {i + 1}-{min(i + chunk, len(failures))} of {len(failures)}::{body}")
 
-      - name: Publish NativeAOT sample (zero trim/AOT warnings)
-        run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o "${{ runner.temp }}/aot"
+      # The sample is built for one provider (SampleProvider) with warnings as errors: zero trim/AOT warnings. The SQL
+      # Server build exempts only the per-assembly summaries (IL2104/IL3053) of the upstream Microsoft.Data.SqlClient and
+      # System.Configuration.ConfigurationManager packages; EF Micro's own warnings are reported one by one and still fail.
+      - name: Publish NativeAOT sample for PostgreSQL (zero trim/AOT warnings)
+        run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o "${{ runner.temp }}/aot-pg"
 
       - name: Run NativeAOT sample against PostgreSQL
         run: |
           docker run -d --name aot-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:15
           for i in $(seq 1 60); do docker exec aot-pg pg_isready -U postgres -q && break; sleep 1; done
           EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
-            "${{ runner.temp }}/aot/Rarugitu.EfMicro.AotSample"
+            "${{ runner.temp }}/aot-pg/Rarugitu.EfMicro.AotSample"
+
+      # Started before the publish so the server boots meanwhile.
+      - name: Start SQL Server for the NativeAOT sample
+        env:
+          MSSQL_SA_PASSWORD: EfMicro-Aot-2026
+        run: docker run -d --name aot-mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+
+      - name: Publish NativeAOT sample for SQL Server (zero trim/AOT warnings)
+        run: dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -p:SampleProvider=SqlServer -o "${{ runner.temp }}/aot-sqlserver"
+
+      - name: Run NativeAOT sample against SQL Server
+        env:
+          MSSQL_SA_PASSWORD: EfMicro-Aot-2026
+        run: |
+          sqlcmd() { docker exec aot-mssql /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P "$MSSQL_SA_PASSWORD" "$@"; }
+          for i in $(seq 1 120); do sqlcmd -Q "SELECT 1" > /dev/null 2>&1 && break; sleep 1; done
+          sqlcmd -Q "CREATE DATABASE aot_sample"
+          EFMICRO_SQLSERVER_CONNECTION="Server=localhost,1433;Database=aot_sample;User ID=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=True" \
+            "${{ runner.temp }}/aot-sqlserver/Rarugitu.EfMicro.AotSample"
 
       - name: Pack NuGet packages
         run: dotnet pack EfMicro.slnx -c Release --no-build -o "${{ github.workspace }}/artifacts/packages"
