@@ -1,0 +1,23 @@
+# Fix notes: qexpr (expression translation and operators)
+
+Notes for the docs agent: per task, the doc changes needed, the behavior decisions and the differences from EF Core
+(PRD §11). Tests live in `tests/Rarugitu.EfMicro.Tests/Fixes/Qexpr/` (SQL text, both providers) and
+`tests/Rarugitu.EfMicro.IntegrationTests/Fixes/Qexpr/` (PostgreSQL locally, SQL Server in CI).
+
+## Q-4 Operator precedence
+
+- **Behavior:** binary operands are parenthesized from each dialect's real precedence. PostgreSQL (the base generator):
+  unary minus, then `* / %`, then `+ -`, then every other operator (`&`, `|`, `#`, `||`, prefix `~`) at one level.
+  T-SQL (`SqlServerQuerySqlGenerator.GetPrecedence`): `~`, then `* / %`, then unary and binary `+ -` with `& ^ |` at
+  one level. A right operand keeps its parentheses unless it is the same associative operator (logical, bitwise,
+  string concatenation, integer `+`/`*`; floating-point and decimal arithmetic is not associative, so it keeps them).
+  Mixed arithmetic/bitwise operands at one level (T-SQL) are always parenthesized. The operand of a prefix operator
+  (`-`, `~`) is parenthesized unless atomic; a negative literal is never written after `-` (it would start a `--`
+  comment) and on SQL Server is parenthesized like a unary minus.
+- `~x` now keeps the store type of `x` (it had no type mapping: "there is no store type for values of type 'Int32'",
+  the `~n.I` item of Q-14).
+- **Docs:** none beyond the changelog; ARCHITECTURE §6 may mention that the SQL generator's precedence table is per
+  dialect (`QuerySqlGenerator.GetPrecedence` is the provider hook).
+- **Tests:** a property-style test renders 400 random integer trees per dialect, parses the SQL back with the dialect's
+  precedence and compares with C#; the PostgreSQL integration test runs 200 random trees against the database (the
+  same test runs on SQL Server in CI).

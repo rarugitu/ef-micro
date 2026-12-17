@@ -551,7 +551,11 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Not when unary.Type == typeof(bool?):
                 return Sql.Not(AsCondition(TranslateSql(unary.Operand)));
             case ExpressionType.Not:
-                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, TranslateSql(unary.Operand), unary.Type, null);
+            {
+                // ~x has the store type of x.
+                var operand = Sql.ApplyDefaultTypeMapping(TranslateSql(unary.Operand));
+                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, operand, unary.Type, operand.TypeMapping);
+            }
             case ExpressionType.Negate or ExpressionType.NegateChecked:
                 return Sql.Negate(TranslateSql(unary.Operand));
             case ExpressionType.UnaryPlus or ExpressionType.Quote:
