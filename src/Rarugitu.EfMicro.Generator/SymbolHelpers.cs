@@ -115,6 +115,29 @@ namespace Rarugitu.EfMicro.Generator
         }
 
         /// <summary>
+        /// <see cref="CollectSuppressions(ISymbol?, ISet{string})"/> for the base types of <paramref name="type"/>, which
+        /// generated accessors name as the declaring type of inherited members, and for the constraint types of generic base
+        /// classes, which generic accessor classes repeat (G-1, M-4).
+        /// </summary>
+        public static void CollectBaseTypeSuppressions(INamedTypeSymbol type, ISet<string> ids)
+        {
+            for (var baseType = type.BaseType; baseType is not null && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); baseType = baseType.BaseType)
+            {
+                CollectSuppressions(baseType, ids);
+                for (var current = baseType.OriginalDefinition; current is not null; current = current.ContainingType)
+                {
+                    foreach (var parameter in current.TypeParameters)
+                    {
+                        foreach (var constraint in parameter.ConstraintTypes)
+                        {
+                            CollectSuppressions(constraint, ids);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Adds the IDs of the diagnostics that using <paramref name="symbol"/> reports and that generated code suppresses:
         /// <c>[Experimental("ID")]</c> and <c>[Obsolete(DiagnosticId = "ID")]</c> on the symbol, its accessors, the types it
         /// mentions and their containing types and assemblies (G-1). Plain <c>[Obsolete]</c> (CS0612/CS0618) is always

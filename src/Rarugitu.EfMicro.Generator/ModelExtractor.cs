@@ -92,6 +92,7 @@ namespace Rarugitu.EfMicro.Generator
 
             var suppressions = new SortedSet<string>(StringComparer.Ordinal);
             SymbolHelpers.CollectSuppressions(context, suppressions);
+            SymbolHelpers.CollectBaseTypeSuppressions(context, suppressions); // accessors of sets declared in base contexts
             foreach (var root in roots)
             {
                 SymbolHelpers.CollectSuppressions(root, suppressions);
@@ -204,8 +205,13 @@ namespace Rarugitu.EfMicro.Generator
                 return new SetModel(property.Name, entityName, setTypeName, SetInitKind.None, declaringName, null, AccessKind.None, string.Empty, AccessKind.None, null);
             }
 
-            var getterKind = property.GetMethod is { } getter && IsAccessible(getter, compilation) ? AccessKind.Direct : canUnsafe && property.GetMethod is not null ? AccessKind.UnsafeMethod : AccessKind.None;
-            var setterKind = !setter.IsInitOnly && IsAccessible(setter, compilation)
+            // A property or accessor marked [Obsolete(error: true)] can't be used directly (CS0619): use its accessor methods
+            // through [UnsafeAccessor] like an inaccessible one, or leave the set to reflection (G-1).
+            var obsoleteError = SymbolHelpers.IsObsoleteError(property);
+            var getterKind = property.GetMethod is { } getter && IsAccessible(getter, compilation) && !obsoleteError && !SymbolHelpers.IsObsoleteError(getter)
+                ? AccessKind.Direct
+                : canUnsafe && property.GetMethod is not null ? AccessKind.UnsafeMethod : AccessKind.None;
+            var setterKind = !setter.IsInitOnly && IsAccessible(setter, compilation) && !obsoleteError && !SymbolHelpers.IsObsoleteError(setter)
                 ? AccessKind.Direct
                 : canUseUnsafeAccessor && CanUseUnsafeAccessorOn(setter.ContainingType, compilation) ? AccessKind.UnsafeMethod : AccessKind.None;
             if (getterKind == AccessKind.None || setterKind == AccessKind.None || !SymbolEqualityComparer.Default.Equals(setter.ContainingType, declaring))
@@ -498,6 +504,7 @@ namespace Rarugitu.EfMicro.Generator
 
             var suppressions = new SortedSet<string>(StringComparer.Ordinal);
             SymbolHelpers.CollectSuppressions(type, suppressions);
+            SymbolHelpers.CollectBaseTypeSuppressions(type, suppressions); // accessors of inherited members name their declaring type
             var members = ImmutableArray.CreateBuilder<MemberModel>();
             var operators = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var property in SymbolHelpers.GetMappableProperties(type))

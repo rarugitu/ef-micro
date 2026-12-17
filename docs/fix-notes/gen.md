@@ -102,7 +102,13 @@ delegates, methods in referenced assemblies, more than 3 helper calls deep). Doc
   constructors of configuration classes.
 - Diagnostics raised by using `[Experimental("ID")]` or `[Obsolete(DiagnosticId = "ID")]` symbols (on the member, its
   accessors, its type and type arguments, containing types, assembly/module) are suppressed with
-  `#pragma warning disable ID` in the generated file only.
+  `#pragma warning disable ID` in the generated file only. Review round: also those of the entity's and context's base
+  types (accessors of inherited members name the declaring base type, e.g. an `[Experimental]` `EntityBase` with
+  `Id { get; private set; }`), of generic base classes' constraint types (generic accessor classes repeat the
+  constraints), and of the element types in `EfMicro.CollectionElements.g.cs` (G-2 section).
+- Review round: a `MicroSet<T>` property of the context marked `[Obsolete(..., error: true)]` (or with such an accessor)
+  is initialized through `[UnsafeAccessor]`s of its accessors instead of `context.Prop` (CS0619 in the context file); if
+  `[UnsafeAccessor]` is not available the set is left to the reflection fallback.
 - Generated class and file (hint) names keep at most the last 80 characters of the sanitized type name, plus the FNV hash
   of the full name, so `EmitCompilerGeneratedFiles` never hits the file name length limit (CS0016).
 
