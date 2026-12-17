@@ -62,6 +62,12 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
 
     public override string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
+    public override bool EnlistsInAmbientTransaction(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return new NpgsqlConnectionStringBuilder(connection.ConnectionString).Enlist;
+    }
+
     /// <summary>Npgsql splits a command into statements, so the savepoint of a single-row write rides along with it.</summary>
     public override bool SupportsSavepointStatements => true;
 

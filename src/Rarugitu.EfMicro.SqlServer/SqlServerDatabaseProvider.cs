@@ -63,6 +63,12 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
 
     public override string DelimitIdentifier(string identifier) => SqlServerQuerySqlGenerator.Bracket(identifier);
 
+    public override bool EnlistsInAmbientTransaction(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return new SqlConnectionStringBuilder(connection.ConnectionString).Enlist;
+    }
+
     public override void ValidateModel(IModel model, ICollection<string> errors)
     {
         foreach (var entityType in model.EntityTypes)

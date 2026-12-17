@@ -50,7 +50,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             // throwing after EnterGuard would leave the guard held and block every later operation on this context.
             var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None);
         }
 
         var provider = context.Options.Provider!;
@@ -60,16 +60,18 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
+                AmbientEnlistment enlistment;
                 if (wasClosed)
                 {
                     await userConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    enlistment = OpenedEnlistment();
                 }
                 else
                 {
-                    EnlistInAmbientTransaction(userConnection);
+                    enlistment = EnlistInAmbientTransaction(userConnection);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
             }
             catch
             {
@@ -89,7 +91,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, OpenedEnlistment());
     }
 
     public ConnectionLease Lease()
@@ -101,7 +103,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             // throwing after EnterGuard would leave the guard held and block every later operation on this context.
             var transactionConnection = GetConnection(transaction);
             EnterGuard(inTransaction: true);
-            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared);
+            return new ConnectionLease(this, transactionConnection, transaction, LeaseKind.Shared, AmbientEnlistment.None);
         }
 
         var provider = context.Options.Provider!;
@@ -111,16 +113,18 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
+                AmbientEnlistment enlistment;
                 if (wasClosed)
                 {
                     userConnection.Open();
+                    enlistment = OpenedEnlistment();
                 }
                 else
                 {
-                    EnlistInAmbientTransaction(userConnection);
+                    enlistment = EnlistInAmbientTransaction(userConnection);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
             }
             catch
             {
@@ -140,7 +144,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, OpenedEnlistment());
     }
 
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
@@ -245,13 +249,20 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     /// TX-5: connections opened inside a <see cref="System.Transactions.TransactionScope"/> enlist automatically. A
     /// user-supplied connection that was already open does not, so it is enlisted explicitly (a no-op when it already is).
     /// </summary>
-    private static void EnlistInAmbientTransaction(DbConnection connection)
+    private static AmbientEnlistment EnlistInAmbientTransaction(DbConnection connection)
     {
-        if (System.Transactions.Transaction.Current is { } ambient)
+        if (System.Transactions.Transaction.Current is not { } ambient)
         {
-            connection.EnlistTransaction(ambient);
+            return AmbientEnlistment.None;
         }
+
+        connection.EnlistTransaction(ambient);
+        return AmbientEnlistment.Explicit;
     }
+
+    /// <summary>How a connection just opened relates to the ambient transaction: it enlisted if its connection string allows it.</summary>
+    private static AmbientEnlistment OpenedEnlistment()
+        => System.Transactions.Transaction.Current is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen;
 
     private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction ?? _externalTransaction;
 
@@ -286,19 +297,34 @@ internal enum LeaseKind
     SharedCloseOnRelease,
 }
 
+/// <summary>How a leased connection relates to the ambient <see cref="System.Transactions.Transaction"/> (TX-5).</summary>
+internal enum AmbientEnlistment
+{
+    /// <summary>No ambient transaction when the connection was leased.</summary>
+    None,
+
+    /// <summary>Opened inside the ambient transaction: enlisted unless its connection string says <c>Enlist=false</c>.</summary>
+    OnOpen,
+
+    /// <summary>Already open, and enlisted explicitly.</summary>
+    Explicit,
+}
+
 /// <summary>A connection borrowed for one operation.</summary>
 internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 {
     private readonly ConnectionManager _manager;
     private readonly LeaseKind _kind;
+    private readonly AmbientEnlistment _enlistment;
     private bool _released;
 
-    internal ConnectionLease(ConnectionManager manager, DbConnection connection, DbTransaction? transaction, LeaseKind kind)
+    internal ConnectionLease(ConnectionManager manager, DbConnection connection, DbTransaction? transaction, LeaseKind kind, AmbientEnlistment enlistment)
     {
         _manager = manager;
         Connection = connection;
         Transaction = transaction;
         _kind = kind;
+        _enlistment = enlistment;
     }
 
     public DbConnection Connection { get; }
@@ -314,8 +340,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// <summary>
     /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
     /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
-    /// so a failure undoes only this write and leaves the user's transaction usable. Inside an ambient
-    /// <see cref="System.Transactions.TransactionScope"/> (TX-5) the scope already provides atomicity.
+    /// so a failure undoes only this write and leaves the user's transaction usable. When the connection is enlisted in
+    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) the scope already provides atomicity; a
+    /// connection that did not enlist (<c>Enlist=false</c>) gets an implicit transaction like outside a scope.
     /// Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
     /// </summary>
     public async ValueTask<AtomicWrite> BeginAtomicWriteAsync(CancellationToken cancellationToken)
@@ -325,7 +352,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
             return await BeginSavepointAsync(transaction, cancellationToken).ConfigureAwait(false);
         }
 
-        if (System.Transactions.Transaction.Current is not null)
+        if (IsEnlistedInAmbientTransaction())
         {
             return AtomicWrite.None;
         }
@@ -355,6 +382,14 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     }
 
     internal void EndImplicitTransaction() => Transaction = null;
+
+    private bool IsEnlistedInAmbientTransaction()
+        => _enlistment switch
+        {
+            AmbientEnlistment.Explicit => true,
+            AmbientEnlistment.OnOpen => Provider.EnlistsInAmbientTransaction(Connection),
+            _ => false,
+        };
 
     private async ValueTask<AtomicWrite> BeginSavepointAsync(DbTransaction transaction, CancellationToken cancellationToken)
     {

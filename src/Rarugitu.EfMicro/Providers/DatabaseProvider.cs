@@ -79,6 +79,19 @@ public abstract class DatabaseProvider
     }
 
     /// <summary>
+    /// Whether <paramref name="connection"/>, opened inside an ambient <see cref="System.Transactions.TransactionScope"/>,
+    /// enlisted in it automatically: the <c>Enlist</c> connection-string keyword, true unless set to false (TX-5). A
+    /// multi-statement write on a connection that did not enlist starts its own local transaction (TX-1).
+    /// </summary>
+    public virtual bool EnlistsInAmbientTransaction(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var builder = new DbConnectionStringBuilder { ConnectionString = connection.ConnectionString };
+        return !builder.TryGetValue("Enlist", out var value)
+               || Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)?.Trim().ToUpperInvariant() is not ("FALSE" or "NO" or "0");
+    }
+
+    /// <summary>
     /// Whether savepoint statements can be sent in the same command as a write. A single-row write inside a transaction
     /// is protected by a savepoint, so a failure undoes only that write (TX-1); with this enabled the savepoint costs no
     /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>

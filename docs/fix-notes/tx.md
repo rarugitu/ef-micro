@@ -59,3 +59,24 @@ for PRD §11.
 - Ambient `TransactionScope`: no savepoints (there is no `DbTransaction`); a failure aborts the scope's PostgreSQL
   transaction and Npgsql throws `TransactionAbortedException` when the completed scope is disposed (checked with
   Npgsql 11), so nothing is lost silently.
+
+## W-1: InsertRangeAsync in a TransactionScope when the connection is not enlisted
+
+**Behavior now**
+
+- `InsertRangeAsync` skips its own transaction inside an ambient `TransactionScope` only when its connection is really
+  enlisted in it: a connection EF Micro opened inside the scope whose connection string does not say `Enlist=false`, or
+  an already-open user `DbConnection` (EF Micro enlists it explicitly, TX-5). Otherwise (`Enlist=false` connection
+  string, data source or user connection) it starts a local transaction, as outside a scope, so the range is atomic.
+- Such a non-enlisted range commits on its own: `Enlist=false` keeps the connection out of the scope, so completing or
+  not completing the scope does not affect it (the same as every other write on that connection).
+- New provider SPI member `DatabaseProvider.EnlistsInAmbientTransaction(DbConnection)`: reads `Enlist` from the
+  connection string (Npgsql and SqlClient builders; the base class parses the keyword generically, default true).
+
+**Docs to change**
+
+- `docs/ARCHITECTURE.md:135` (TX-1 bullet): "nothing extra inside an ambient `TransactionScope`" → "nothing extra when
+  the connection is enlisted in an ambient `TransactionScope`; a connection with `Enlist=false` gets an implicit
+  transaction".
+- PRD TX-5: may add "`InsertRangeAsync` stays atomic when the connection does not enlist (`Enlist=false`)". No PRD §11
+  entry (EF Core's `SaveChanges` behaves the same: it starts its own transaction when the connection is not enlisted).
