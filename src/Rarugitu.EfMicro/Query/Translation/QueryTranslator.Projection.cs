@@ -128,15 +128,10 @@ internal sealed partial class QueryTranslator
 
     private CollectionBinding TranslateCollectionProjection(MethodCallExpression call)
     {
-        if (call.Method.Name == nameof(Enumerable.ToArray))
-        {
-            throw TranslationErrors.Untranslatable(
-                call,
-                "arrays are not supported as collection projections.",
-                "Use ToList() (or ToHashSet()) for collections inside Select.");
-        }
-
-        if (IsGroupingChain(call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.AsEnumerable) ? call.Arguments[0] : call))
+        // ToArray: the elements are read into a list, which becomes the array once the result's collections are
+        // complete (the plan compiler defers the code that reads it, QRY-8).
+        var terminal = call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable);
+        if (IsGroupingChain(terminal ? call.Arguments[0] : call))
         {
             throw TranslationErrors.Untranslatable(
                 call,
@@ -144,9 +139,7 @@ internal sealed partial class QueryTranslator
                 "Project aggregates of the group, or load the rows and group them on the client.");
         }
 
-        var source = call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.AsEnumerable)
-            ? call.Arguments[0]
-            : call;
+        var source = terminal ? call.Arguments[0] : call;
         var query = TranslateSequence(source);
         if (query.Cardinality != ResultCardinality.Enumerable)
         {

@@ -55,7 +55,7 @@ internal sealed class PlanCompiler
 
             if (root.Select.Limit is not null || root.Select.Offset is not null || root.Select.IsDistinct || root.Select.GroupBy.Count > 0)
             {
-                root = _translator.Pushdown(root);
+                root = _translator.Pushdown(root, includedReferences: (root.Projection as EntityBinding)?.Includes);
             }
 
             if (root.Identifier is null)
@@ -71,8 +71,9 @@ internal sealed class PlanCompiler
         else if (!root.CanAddJoins && _translator.IncludesFilteredRequiredReference(root.Projection))
         {
             // An included required reference to a filtered entity is an INNER JOIN that drops rows (Q-8): after
-            // Skip/Take it applies to the page's rows, so the page is taken first.
-            root = _translator.Pushdown(root);
+            // Skip/Take it applies to the page's rows, so the page is taken first. A reference the query already
+            // joined (for a filter, before the page) is read from the page's rows instead of being joined again.
+            root = _translator.Pushdown(root, includedReferences: (root.Projection as EntityBinding)?.Includes);
         }
 
         var statement = AddStatement(root);
@@ -150,11 +151,13 @@ internal sealed class PlanCompiler
     /// <summary>
     /// Whether the client code of <paramref name="projection"/> may read a collection that the following rows fill (a
     /// collection projection or an entity with included collections passed to a method, constructor or member
-    /// initializer). Anonymous types only store their values, so they need no deferral.
+    /// initializer). Anonymous types only store their values, so they need no deferral. An array projection
+    /// (<c>ToArray()</c>) is filled as a list and becomes the array once complete, so whatever holds it is deferred.
     /// </summary>
     private static bool NeedsDeferral(Expression projection)
         => projection switch
         {
+            CollectionBinding { Type.IsArray: true } => true,
             BindingExpression or QueryParameterExpression or ConstantExpression => false,
             NewExpression { Members: not null } @new => @new.Arguments.Any(NeedsDeferral),
             UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs, Method: null } convert
@@ -246,9 +249,25 @@ internal sealed class PlanCompiler
                 }
 
                 case CollectionBinding collection:
-                    return Read(
-                        Expression.Call(ShaperRuntime.StartCollectionMethod, ContextParameter, ReaderParameter, Expression.Constant(compiler.BuildCollection(collection, level))),
+                {
+                    var index = compiler.BuildCollection(collection, level);
+                    var start = Expression.Call(ShaperRuntime.StartCollectionMethod, ContextParameter, ReaderParameter, Expression.Constant(index));
+                    if (!collection.Type.IsArray)
+                    {
+                        return Read(start, collection.Type);
+                    }
+
+                    // ToArray(): the row captures the list being filled; the deferred client code reads it as an array.
+                    if (capture is null)
+                    {
+                        throw new InvalidOperationException("EF Micro: internal error: an array projection was shaped without deferral.");
+                    }
+
+                    return Expression.Convert(
+                        Expression.Call(ShaperRuntime.ToArrayMethod, capture.Add(start), Expression.Constant(compiler._nodes[index]!.Collection, typeof(CollectionFactory.Accessor))),
                         collection.Type);
+                }
+
                 case QueryParameterExpression parameter:
                     return Expression.Convert(Expression.Call(ShaperRuntime.ParameterMethod, ContextParameter, Expression.Constant(parameter.Name)), parameter.Type);
                 case GroupingBinding:
@@ -424,7 +443,7 @@ internal sealed class PlanCompiler
 
         _includeCollections++;
         var inner = _translator.CreateIncludeQuery(parent, include);
-        var (childLevel, projection, _) = JoinCollection(level, inner, needsMarker: false);
+        var (childLevel, projection, _) = JoinCollection(level, inner, needsMarker: false, include);
         var index = _nodes.Count;
         _nodes.Add(null);
         var node = new CollectionNode
@@ -463,7 +482,7 @@ internal sealed class PlanCompiler
             throw TranslationErrors.Untranslatable(
                 collection,
                 $"collections of type '{collection.Type.Name}' are not supported in projections.",
-                "End the collection with ToList() or ToHashSet().");
+                "End the collection with ToList(), ToHashSet() or ToArray().");
         }
 
         var (childLevel, projection, marker) = JoinCollection(level, inner, needsMarker: true);
@@ -497,6 +516,11 @@ internal sealed class PlanCompiler
 
     private static bool IsSupportedCollectionType(Type type)
     {
+        if (type.IsSZArray)
+        {
+            return true;
+        }
+
         if (!type.IsGenericType)
         {
             return false;
@@ -514,8 +538,11 @@ internal sealed class PlanCompiler
     /// Rows are ordered by the parent's orderings and identifier, then the collection's orderings and identifier.
     /// With <paramref name="needsMarker"/> (collection projections in a single query) it also returns a value that is
     /// NULL only on a row without an element: the element identifier can't tell, as it may hold NULLs (Q-3).
+    /// For an included collection, <paramref name="include"/> is its Include node: references it includes that the
+    /// collection's query already joined (a required principal with a query filter, Q-8) are read from that join, not
+    /// joined again.
     /// </summary>
-    private (Level Level, Expression Projection, SqlExpression? Marker) JoinCollection(Level parent, ShapedQuery inner, bool needsMarker)
+    private (Level Level, Expression Projection, SqlExpression? Marker) JoinCollection(Level parent, ShapedQuery inner, bool needsMarker, IncludeNode? include = null)
     {
         Statement statement;
         if (_split)
@@ -559,7 +586,7 @@ internal sealed class PlanCompiler
         }
         else
         {
-            var pushed = _translator.Pushdown(inner);
+            var pushed = _translator.Pushdown(inner, includedReferences: include);
             var derived = (SelectExpression)pushed.Select.Tables[0];
             if (needsMarker)
             {
@@ -583,7 +610,13 @@ internal sealed class PlanCompiler
 
         if (!_split)
         {
+            var element = projection;
             projection = QueryTranslator.MakeNullable(projection);
+            if (include is not null && element is EntityBinding source && projection is EntityBinding nullable)
+            {
+                // The element may be absent (outer join): so may its joined references.
+                QueryTranslator.CarryIncludedReferences(source, nullable, include, joined => (EntityBinding)QueryTranslator.MakeNullable(joined));
+            }
         }
 
         target.Select = target.Select.WithTables(tables).WithOrderings(AppendOrderings(target.Select.Orderings, innerOrderings, innerIdentifier));

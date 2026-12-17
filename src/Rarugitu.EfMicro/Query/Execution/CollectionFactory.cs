@@ -19,12 +19,21 @@ internal static class CollectionFactory
         ObservableCollection,
     }
 
-    /// <summary>Creates the collection of a collection projection (one kind) and adds elements to it.</summary>
-    internal sealed class Accessor(Elements elements, Kind kind)
+    /// <summary>
+    /// Creates the collection of a collection projection (one kind) and adds elements to it. An array projection
+    /// (<paramref name="array"/>) is filled as a list and converted with <see cref="ToArray"/> once it is complete.
+    /// </summary>
+    internal sealed class Accessor(Elements elements, Kind kind, bool array = false)
     {
+        /// <summary>Whether the projected collection is an array, built from the list by <see cref="ToArray"/>.</summary>
+        public bool IsArray { get; } = array;
+
         public object Create() => elements.Create(kind);
 
         public void Add(object collection, object? item) => elements.Add(collection, item);
+
+        /// <summary>The elements of a complete list created by <see cref="Create"/>, as an array.</summary>
+        public object ToArray(object list) => elements.ToArray(list);
     }
 
     /// <summary>Typed collection operations for one element type (implemented by generic code, <see cref="Elements{T}"/>).</summary>
@@ -40,6 +49,9 @@ internal static class CollectionFactory
         /// array, a read-only collection, or not a collection of this element type).
         /// </summary>
         public abstract bool TryAdd(object collection, object? item);
+
+        /// <summary>The elements of a <see cref="List{T}"/> of this element type, as an array.</summary>
+        public abstract object ToArray(object list);
     }
 
     /// <summary>Lists and sets of <typeparamref name="T"/> (collection projections; any element type).</summary>
@@ -65,6 +77,8 @@ internal static class CollectionFactory
             typed.Add((T)item!);
             return true;
         }
+
+        public override object ToArray(object list) => ((List<T>)list).ToArray();
     }
 
     /// <summary>Also creates <see cref="Collection{T}"/> and <see cref="ObservableCollection{T}"/> (navigations of entity types).</summary>
@@ -91,14 +105,21 @@ internal static class CollectionFactory
     private static readonly ConcurrentDictionary<Type, Elements> Cache = new(CompiledIn);
 
     /// <summary>
-    /// An accessor for a projected collection of <paramref name="collectionType"/> (a list type, a set type, or an
-    /// interface they implement) with elements of <paramref name="elementType"/>.
+    /// An accessor for a projected collection of <paramref name="collectionType"/> (a list type, a set type, an
+    /// interface they implement, or a one-dimensional array) with elements of <paramref name="elementType"/>.
     /// </summary>
     public static Accessor For(Type collectionType, Type elementType)
     {
+        if (collectionType.IsSZArray && collectionType.GetElementType() == elementType)
+        {
+            // The array's code is the element type's List<T>.ToArray: compiled in, registered by the generator (G-2), or
+            // shared canonical code for reference types, as for lists.
+            return new Accessor(ForElement(elementType), Kind.List, array: true);
+        }
+
         if (collectionType.IsArray || KindOf(collectionType) is not { } kind)
         {
-            throw new InvalidOperationException($"EF Micro: collections of type '{collectionType.Name}' are not supported; use List<T> or HashSet<T>.");
+            throw new InvalidOperationException($"EF Micro: collections of type '{collectionType.Name}' are not supported; use List<T>, HashSet<T> or T[].");
         }
 
         return new Accessor(ForElement(elementType), kind);

@@ -59,7 +59,6 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 | Other `EF.Functions`, `EF.Property` | Not available (provider functions are planned, PRV-4). |
 | `FromSql`, `FromSqlRaw`, `SqlQuery`, `ExecuteSql` | Planned for V2. Until then, run SQL through Dapper or ADO.NET on the same connection and transaction (`UseTransaction`). |
 | `EF.CompileQuery`, `EF.CompileAsyncQuery`, compiled models | Not available. Query plans are cached by shape; build-time precompilation is planned. |
-| `.ToArray()` inside a projection | `ToList()` or `ToHashSet()`. |
 | Non-generic `IQueryProvider.CreateQuery(Expression)` and `Execute(Expression)` | They throw `NotSupportedException` (runtime generic instantiation isn't NativeAOT-safe). Use `CreateQuery<TElement>(Expression)`, `Execute<TResult>(Expression)` or the generic `Queryable` operators. Dynamic LINQ libraries that build queries with the non-generic calls are not supported. |
 | A query that combines queryables of two context instances | Throws `InvalidOperationException` before any SQL is sent, as in EF Core. |
 
@@ -138,7 +137,7 @@ Details: [diagnostics.md](diagnostics.md#efm1007).
 EF Micro's mapping is source-generated, so an app publishes with `PublishAot` without EF Micro-specific setup. Points to check when porting:
 
 - Anonymous-type and object-initializer projections and array literals in queries give compiler-side IL2026/IL3050 warnings; constructor projections and captured arrays avoid them ([README](../README.md#nativeaot-notes)).
-- The generator registers the value types that query expressions in your code project into collections (`Select(o => o.Lines.Select(l => l.Status).ToList())` with an enum `Status`). A query expression built at run time with `Expression` APIs or a dynamic LINQ library isn't seen: for a collection of an enum or of your own struct in such a query, call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup. Common value types (`int`, `long`, `decimal`, `Guid`, `DateTime`, `DateOnly`, …, and their nullable forms) always work. Element types nested in a generic type or marked `[Obsolete(error: true)]` are never registered by the generator: project them into a class.
+- The generator registers the value types that query expressions in your code project into collections (`Select(o => o.Lines.Select(l => l.Status).ToList())` or `.ToArray()` with an enum `Status`). A query expression built at run time with `Expression` APIs or a dynamic LINQ library isn't seen: for a collection of an enum or of your own struct in such a query, call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup. Common value types (`int`, `long`, `decimal`, `Guid`, `DateTime`, `DateOnly`, …, and their nullable forms) always work. Element types nested in a generic type or marked `[Obsolete(error: true)]` are never registered by the generator: project them into a class.
 - Types the generator can't name (private nested, `file`-local, `[Obsolete(error: true)]`) are mapped by reflection (EFM1009).
 - With SQL Server, `Microsoft.Data.SqlClient` has its own trim warnings (IL2104/IL3053; exempt them if you build with warnings as errors) and doesn't support `InvariantGlobalization`. CI runs the AOT sample against SQL Server; still test your app's AOT build.
 

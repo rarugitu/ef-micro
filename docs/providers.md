@@ -46,8 +46,8 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `s[i]` | `substring(s, i + 1, 1)` | `SUBSTRING(s, i + 1, 1)` |
 | `ToUpper()`, `ToLower()`, `ToUpperInvariant()`, `ToLowerInvariant()` | `upper`, `lower` | `UPPER`, `LOWER` |
 | `Trim()`, `TrimStart()`, `TrimEnd()` | `btrim`, `ltrim`, `rtrim` | `LTRIM(RTRIM(x))`, `LTRIM`, `RTRIM` |
-| `Trim(c)` | `btrim(x, c)` | `TRIM(c FROM x)` (SQL Server 2017+) |
-| `TrimStart(c)`, `TrimEnd(c)` | `ltrim(x, c)`, `rtrim(x, c)` | not translated (needs SQL Server 2022) |
+| `Trim(c)`, `Trim('a', 'b', ...)` | `btrim(x, c)`, `btrim(x, 'ab...')` | `TRIM(c FROM x)`, `TRIM('ab...' FROM x)` (SQL Server 2017+) |
+| `TrimStart(c)`, `TrimEnd(c)`, `TrimStart('a', 'b', ...)`, `TrimEnd('a', 'b', ...)` | `ltrim(x, c)`, `rtrim(x, c)`, with `'ab...'` for several characters | not translated (needs SQL Server 2022) |
 | `string.IsNullOrEmpty(x)` | `x IS NULL OR x = ''` | same |
 | `string.IsNullOrWhiteSpace(x)` | `x IS NULL OR btrim(x, E' \t\n\r') = ''` | `x IS NULL OR LTRIM(RTRIM(x)) = ''` |
 | `string.Compare(a, b)`, `a.CompareTo(b)` | `CASE WHEN a = b THEN 0 WHEN a < b THEN -1 ELSE 1 END`, nulls first as in C# | same |
@@ -55,9 +55,11 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `e.ToString()` (enum), `b.ToString()` (`bool`), `c.ToString()` (`char`) | enum name (`CASE` over the names when stored as a number, the column when stored as text), `'True'`/`'False'`, the character | same |
 | `MicroFunctions.Like(x, pattern[, escape])` | `x LIKE pattern` | same |
 
-Not translated: overloads with `StringComparison` (a translation error: the database compares with the column's collation), `ignoreCase`/culture overloads of `Compare`, `Trim(params char[])` with several characters, and `[Flags]` enums or enums with other value converters in `ToString()` and concatenation (they work in the final projection).
+Not translated: overloads with `StringComparison` (a translation error: the database compares with the column's collation), `ignoreCase`/culture overloads of `Compare`, `Trim`/`TrimStart`/`TrimEnd` with a captured `char[]` (write the characters in the query), and `[Flags]` enums or enums with other value converters in `ToString()` and concatenation (they work in the final projection).
 
-`Trim()` removes spaces only on both databases, while C# removes all Unicode white space. EF Core behaves the same.
+`Trim()` removes spaces only on both databases, while C# removes all Unicode white space. EF Core behaves the same. An empty `char[]` (`Trim(new char[] { })`) is `Trim()`, as in C#.
+
+The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`, repeated characters once), like the character of `Trim('a')`. Which characters match follows the column's collation: SQL Server's default one ignores case, so there `Trim('a')` also removes `A`.
 
 ## Math and Convert
 
@@ -219,7 +221,6 @@ Both providers:
 
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
 - Bitwise operators (`&`, `|`, `^`, `~`) on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected. In the final projection `~` runs on the client.
-- `.ToArray()` inside a projection is rejected; use `ToList()` or `ToHashSet()`.
 - A subquery that uses no lambda parameter of the query (`db.Customers.Count()` or `db.Docs.First().Title` inside a `Select`) is evaluated on the client like a captured value: it runs as a separate query each time the query runs (and for `ToQueryString`). EF Core translates it as a scalar subquery. Run it once before the query and capture its result.
 
 PostgreSQL:
@@ -236,8 +237,8 @@ SQL Server:
 - No interval type: date/time arithmetic with `TimeSpan` values is rejected outside the final projection.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
 - No subqueries in `GROUP BY` keys or in aggregates over group rows (Msg 130/144); EF Core pushes such keys into a subquery, EF Micro rejects them.
-- `TrimStart(char)`/`TrimEnd(char)` are not translated; `Trim(char)` needs SQL Server 2017.
+- `TrimStart(char)`/`TrimEnd(char)` (one or several characters) are not translated; `Trim(char)` and `Trim('a', 'b')` need SQL Server 2017.
 - Lists of more than 2,000 values use `OPENJSON`, which needs database compatibility level 130 or higher. Their JSON values use ISO 8601 formats and keep every digit.
 - Concurrency and row counts: `UpdateAsync`, `DeleteAsync`, inserts without read-back and `ExecuteUpdateAsync`/`ExecuteDeleteAsync` append `SELECT @@ROWCOUNT;`, so `SET NOCOUNT ON` and triggers do not change the counts EF Micro checks or returns.
 - Client-generated `Guid` keys are version 7 (MAP-10). SQL Server orders `uniqueidentifier` by its last bytes first, so they are not sequential in a clustered index. For clustered `Guid` keys, use `NEWSEQUENTIALID()` as the column default and configure the key with `ValueGeneratedOnAdd()`.
-- The SQL Server integration tests run only in CI (x64); SQL Server behavior is otherwise checked through the generated SQL text.
+- The SQL Server integration tests run in CI against SQL Server 2022 (x64), and locally against an existing server named by `EFMICRO_SQLSERVER_CONNECTION` (for example SQL Server in Docker on another machine, from an arm64 one).

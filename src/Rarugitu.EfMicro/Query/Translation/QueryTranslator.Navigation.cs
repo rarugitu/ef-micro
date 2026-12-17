@@ -358,13 +358,15 @@ internal sealed partial class QueryTranslator
 
         // Q-8: an element whose included required principal is filtered out is dropped by an INNER JOIN inside the
         // collection's query (after its page), so single and split queries agree; in a single query the element is
-        // joined with a LEFT JOIN, where the reference join would only null the navigation. The plan compiler joins
-        // the references again for their values.
+        // joined with a LEFT JOIN, where the reference join would only null the navigation. The collection's query
+        // projects the joined principal's columns too, and the plan compiler reads the included reference from them
+        // (the join is reused, not repeated: PlanCompiler.JoinCollection).
         if (query.Projection is EntityBinding && IncludesFilteredRequiredReference(node))
         {
             if (!query.CanAddJoins)
             {
-                query = Pushdown(query);
+                // A principal the collection's own Where/OrderBy joined (before its page) is read from the page.
+                query = Pushdown(query, includedReferences: node);
             }
 
             BindFilteredRequiredReferences((EntityBinding)query.Projection, node);
@@ -391,7 +393,14 @@ internal sealed partial class QueryTranslator
     /// result rows (operators after Take/Skip/Distinct/GroupBy). Every SQL value the projection, the identifier, the
     /// orderings and correlated collection queries use is projected under a unique name and remapped.
     /// </summary>
-    internal ShapedQuery Pushdown(ShapedQuery query, bool keepOrderings = true)
+    /// <param name="query">The query to wrap.</param>
+    /// <param name="keepOrderings">Whether the outer query keeps the orderings.</param>
+    /// <param name="includedReferences">
+    /// For an included collection's query (its projection an entity): the Include node whose reference children already
+    /// joined inside the query (<see cref="EntityBinding.JoinedReferences"/>) stay readable from the derived table, so
+    /// they are not joined again (Q-8). Other joined references are dropped, as for any push-down.
+    /// </param>
+    internal ShapedQuery Pushdown(ShapedQuery query, bool keepOrderings = true, IncludeNode? includedReferences = null)
     {
         if (query.IsGrouping)
         {
@@ -413,6 +422,11 @@ internal sealed partial class QueryTranslator
 
         var remapper = new PushdownRemapper(this, alias, AliasesOf(select), outer);
         outer.Projection = remapper.Visit(query.Projection)!;
+        if (includedReferences is not null && query.Projection is EntityBinding source && outer.Projection is EntityBinding pushed)
+        {
+            CarryIncludedReferences(source, pushed, includedReferences, joined => (EntityBinding)remapper.Visit(joined)!);
+        }
+
         outer.Identifier = query.Identifier?.Select(e => (SqlExpression)remapper.Remap(e, null)).ToList();
         var paged = select.Limit is not null || select.Offset is not null;
         var orderings = keepOrderings
@@ -428,6 +442,25 @@ internal sealed partial class QueryTranslator
         var inner = select.WithProjections(projections).WithOrderings(paged ? select.Orderings : []).WithAlias(alias).WithTags([]);
         outer.Select = new SelectExpression([], [inner], orderings: orderings);
         return outer;
+    }
+
+    /// <summary>
+    /// Copies to <paramref name="target"/> (<paramref name="source"/> read through other SQL: a derived table, or the
+    /// nullable side of an outer join) the references of <paramref name="source"/> that <paramref name="node"/> includes
+    /// and that are already joined, each converted by <paramref name="map"/>, and theirs in turn. Binding such a
+    /// navigation on <paramref name="target"/> then reads the joined values instead of joining the table again.
+    /// </summary>
+    internal static void CarryIncludedReferences(EntityBinding source, EntityBinding target, IncludeNode node, Func<EntityBinding, EntityBinding> map)
+    {
+        foreach (var child in node.Children)
+        {
+            if (!child.Navigation!.IsCollection && source.JoinedReferences.TryGetValue(child.Navigation, out var joined))
+            {
+                var mapped = map(joined);
+                target.JoinedReferences[child.Navigation] = mapped;
+                CarryIncludedReferences(joined, mapped, child, map);
+            }
+        }
     }
 
     /// <summary>The aliases of the tables in a SELECT's FROM clause (including joined ones).</summary>

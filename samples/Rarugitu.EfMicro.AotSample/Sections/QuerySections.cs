@@ -286,6 +286,22 @@ internal sealed class ValueTypeCollectionSection : ISampleSection
             .Select(c => new { c.Name, Days = db.Warehouses.Where(w => w.Site.City == c.Address.City).Select(w => w.OpenedOn).ToHashSet() })
             .ToListAsync();
         runner.Sequence(["Ada:2020-04-01", "Dee:2020-04-01"], opened.Select(c => c.Name + ":" + string.Join(",", c.Days.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))), "a set of DateOnly");
+
+        // ToArray (Q-14): filled as a list, copied to the array once the result is complete; the enum's registration covers both.
+        var arrays = await db.Folders
+            .Where(f => f.Id == SeedData.Inbox.Id || f.Id == SeedData.Archive.Id)
+            .OrderBy(f => f.Name)
+            .Select(f => new
+            {
+                f.Name,
+                Flags = f.Documents.OrderBy(d => d.Title).Select(d => d.Flags).ToArray(),
+                Titles = f.Documents.OrderBy(d => d.Title).Select(d => d.Title).ToArray(),
+            })
+            .ToListAsync();
+        runner.Sequence(
+            ["Archive:Pinned, Shared:1", "Inbox:Pinned:1"],
+            arrays.Select(f => f.Name + ":" + string.Join(";", f.Flags) + ":" + f.Titles.Length),
+            "arrays of an enum and of strings");
     }
 }
 
