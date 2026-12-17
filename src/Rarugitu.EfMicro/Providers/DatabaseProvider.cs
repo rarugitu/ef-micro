@@ -125,6 +125,19 @@ public abstract class DatabaseProvider
     public virtual string RollbackToSavepointSql(string name) => "ROLLBACK TO SAVEPOINT " + DelimitIdentifier(name) + ";";
 
     /// <summary>
+    /// Whether the database transaction <paramref name="connection"/> runs in was aborted, so it can only be rolled back
+    /// (PostgreSQL after a failed statement). EF Micro asks after an operation on a connection enlisted in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> failed, because it does not run that transaction's commit: an
+    /// aborted transaction then rolls the scope back, so completing it throws instead of silently committing nothing.
+    /// The default returns <see langword="false"/>: a failed statement does not abort the transaction.
+    /// </summary>
+    public virtual bool IsTransactionAborted(DbConnection connection) => false;
+
+    /// <inheritdoc cref="IsTransactionAborted"/>
+    public virtual ValueTask<bool> IsTransactionAbortedAsync(DbConnection connection, CancellationToken cancellationToken)
+        => new(IsTransactionAborted(connection));
+
+    /// <summary>
     /// Commits a transaction started with <c>BeginTransactionAsync</c> or passed to <c>UseTransaction</c> (TX-2). A
     /// provider whose database can end a transaction without committing it, and without an error, must detect that here
     /// and throw: PostgreSQL answers <c>COMMIT</c> with <c>ROLLBACK</c> after a statement in the transaction failed.

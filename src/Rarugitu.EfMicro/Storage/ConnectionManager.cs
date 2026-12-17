@@ -84,7 +84,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                     enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment, ambient: ambient);
             }
             catch
             {
@@ -112,7 +112,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded, ambient: ambient);
     }
 
     public ConnectionLease Lease()
@@ -147,7 +147,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                     enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
-                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
+                return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment, ambient: ambient);
             }
             catch
             {
@@ -171,7 +171,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded, ambient: ambient);
     }
 
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
@@ -501,6 +501,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     private readonly AmbientEnlistment _enlistment;
     private readonly System.Transactions.Transaction? _guardedAmbientTransaction;
     private readonly MicroTransaction? _owner;
+    private readonly System.Transactions.Transaction? _ambient;
     private bool _released;
     private bool _clean;
 
@@ -511,7 +512,8 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         LeaseKind kind,
         AmbientEnlistment enlistment,
         System.Transactions.Transaction? guardedAmbientTransaction = null,
-        MicroTransaction? owner = null)
+        MicroTransaction? owner = null,
+        System.Transactions.Transaction? ambient = null)
     {
         _manager = manager;
         Connection = connection;
@@ -520,6 +522,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         _enlistment = enlistment;
         _guardedAmbientTransaction = guardedAmbientTransaction;
         _owner = owner;
+        _ambient = ambient;
     }
 
     public DbConnection Connection { get; }
@@ -654,38 +657,47 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        System.Transactions.Transaction? abortedScope = null;
         if (!_clean)
         {
             _owner?.MarkMayBeAborted();
+            abortedScope = ScopeTransactionIfAborted();
         }
 
-        switch (_kind)
+        try
         {
-            case LeaseKind.Owned:
-                try
-                {
-                    Connection.Dispose();
-                }
-                finally
-                {
-                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
-                }
+            switch (_kind)
+            {
+                case LeaseKind.Owned:
+                    try
+                    {
+                        Connection.Dispose();
+                    }
+                    finally
+                    {
+                        _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                    }
 
-                break;
-            case LeaseKind.SharedCloseOnRelease:
-                try
-                {
-                    Connection.Close();
-                }
-                finally
-                {
+                    break;
+                case LeaseKind.SharedCloseOnRelease:
+                    try
+                    {
+                        Connection.Close();
+                    }
+                    finally
+                    {
+                        _manager.ExitGuard();
+                    }
+
+                    break;
+                default:
                     _manager.ExitGuard();
-                }
-
-                break;
-            default:
-                _manager.ExitGuard();
-                break;
+                    break;
+            }
+        }
+        finally
+        {
+            Doom(abortedScope);
         }
     }
 
@@ -697,38 +709,109 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         }
 
         _released = true;
+        System.Transactions.Transaction? abortedScope = null;
         if (!_clean)
         {
             _owner?.MarkMayBeAborted();
+            abortedScope = await ScopeTransactionIfAbortedAsync().ConfigureAwait(false);
         }
 
-        switch (_kind)
+        try
         {
-            case LeaseKind.Owned:
-                try
-                {
-                    await Connection.DisposeAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
-                }
+            switch (_kind)
+            {
+                case LeaseKind.Owned:
+                    try
+                    {
+                        await Connection.DisposeAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                    }
 
-                break;
-            case LeaseKind.SharedCloseOnRelease:
-                try
-                {
-                    await Connection.CloseAsync().ConfigureAwait(false);
-                }
-                finally
-                {
+                    break;
+                case LeaseKind.SharedCloseOnRelease:
+                    try
+                    {
+                        await Connection.CloseAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await _manager.ExitGuardAsync().ConfigureAwait(false);
+                    }
+
+                    break;
+                default:
                     await _manager.ExitGuardAsync().ConfigureAwait(false);
-                }
+                    break;
+            }
+        }
+        finally
+        {
+            Doom(abortedScope);
+        }
+    }
 
-                break;
-            default:
-                await _manager.ExitGuardAsync().ConfigureAwait(false);
-                break;
+    /// <summary>
+    /// After an operation that did not end cleanly on a connection enlisted in a <see cref="System.Transactions.TransactionScope"/>:
+    /// the scope's transaction when the database aborted it (PostgreSQL after a failed statement). EF Micro does not run
+    /// that transaction's commit, and completing the scope would otherwise commit nothing without an error (W-2).
+    /// </summary>
+    private System.Transactions.Transaction? ScopeTransactionIfAborted()
+    {
+        if (_ambient is null || Transaction is not null || !IsEnlistedInAmbientTransaction())
+        {
+            return null;
+        }
+
+        try
+        {
+            return Provider.IsTransactionAborted(Connection) ? _ambient : null;
+        }
+        catch (Exception e) when (e is DbException or InvalidOperationException)
+        {
+            // A broken connection: the scope's commit fails on its own.
+            return null;
+        }
+    }
+
+    /// <inheritdoc cref="ScopeTransactionIfAborted"/>
+    private async ValueTask<System.Transactions.Transaction?> ScopeTransactionIfAbortedAsync()
+    {
+        if (_ambient is null || Transaction is not null || !IsEnlistedInAmbientTransaction())
+        {
+            return null;
+        }
+
+        try
+        {
+            return await Provider.IsTransactionAbortedAsync(Connection, CancellationToken.None).ConfigureAwait(false) ? _ambient : null;
+        }
+        catch (Exception e) when (e is DbException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Rolls back the scope's aborted transaction, so completing the scope throws <see cref="System.Transactions.TransactionAbortedException"/>.</summary>
+    private static void Doom(System.Transactions.Transaction? scopeTransaction)
+    {
+        if (scopeTransaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            scopeTransaction.Rollback(new InvalidOperationException(
+                "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction (PostgreSQL: SQLSTATE 25P02), so nothing in it "
+                + "can be committed. The scope's transaction has been rolled back. EF Micro's own writes undo a failure through a savepoint; a failed query, "
+                + "ExecuteUpdate or ExecuteDelete cannot be undone, so complete the scope only when none failed."));
+        }
+        catch (System.Transactions.TransactionException)
+        {
+            // Already ended.
         }
     }
 }

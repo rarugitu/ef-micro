@@ -296,3 +296,25 @@ whole range on every provider. (The transaction is marked "may be aborted", so a
 
 **Docs to change.** `IMicroCommandInterceptor` remarks (DIA-4) could add: "An exception from an executed hook does not
 undo a single-row write (`InsertAsync`, `UpdateAsync`, `DeleteAsync`); for `InsertRangeAsync` it undoes the whole range."
+
+## W-2 follow-up: a failed query in a TransactionScope (PostgreSQL) makes completing the scope throw
+
+**What was wrong (found while fixing the scope write case).** Savepoints protect EF Micro's writes, but a failed query,
+`ExecuteUpdateAsync` or `ExecuteDeleteAsync` (or a timeout / cancellation mid-command) on a connection enlisted in a
+`TransactionScope` still aborts the PostgreSQL transaction, and completing the scope then committed nothing without an
+error. EF Micro does not run the scope's commit, so the `BeginTransactionAsync` check (SELECT 1 before COMMIT) cannot be
+used there.
+
+**Behavior now.** When an operation on an enlisted connection does not end cleanly (the same lease tracking as the
+commit check), EF Micro asks the provider whether the transaction was aborted (`DatabaseProvider.IsTransactionAborted`/
+`IsTransactionAbortedAsync`, new virtual SPI members; PostgreSQL runs `SELECT 1` and looks for 25P02, the default says
+no). If it was, EF Micro rolls back the ambient transaction (`Transaction.Rollback(exception)`), so later operations in
+the scope fail and disposing the completed scope throws `TransactionAbortedException` (inner `InvalidOperationException`
+"EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction ..."). Cost: one
+round trip, only after a failed operation in a scope. A failure that did not abort the transaction (e.g. `Single` over two
+rows) leaves the scope alone. SQL Server is unchanged (the default returns false).
+
+**Docs to change.** PRD TX-5 / ARCHITECTURE §5: "On PostgreSQL a failed query, `ExecuteUpdate` or `ExecuteDelete` in a
+`TransactionScope` aborts its transaction; EF Micro then rolls the scope back, so completing it throws
+`TransactionAbortedException` instead of committing nothing silently." The SPI list in the provider docs gains
+`IsTransactionAborted(Async)`.
