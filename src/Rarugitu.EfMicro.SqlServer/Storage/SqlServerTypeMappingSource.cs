@@ -156,17 +156,31 @@ internal sealed class SqlServerDecimalTypeMapping : DecimalTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerDecimalTypeMapping(parameters);
 
+    /// <summary>
+    /// The mapping's precision and scale, widened so the value keeps every digit (S-3): SqlClient truncates a value to
+    /// the parameter's scale (1.23456 sent as decimal(18,2) is 1.23), which silently changed comparisons, arithmetic and
+    /// writes. Values within the mapping's facets keep the column's type, so their plans are reused; a value with more
+    /// digits is compared exactly, and SQL Server rounds it to the column's scale when it is written.
+    /// </summary>
     protected override void ConfigureParameter(DbParameter parameter)
     {
-        if (Precision is { } precision)
+        if (parameter.Value is decimal value)
         {
-            parameter.Precision = (byte)precision;
+            var (precision, scale) = ParameterFacets(value);
+            parameter.Precision = precision;
+            parameter.Scale = scale;
         }
+    }
 
-        if (Scale is { } scale)
-        {
-            parameter.Scale = (byte)scale;
-        }
+    /// <summary>The precision and scale a parameter holding <paramref name="value"/> is sent with (and declared with in ToQueryString).</summary>
+    internal (byte Precision, byte Scale) ParameterFacets(decimal value)
+    {
+        // Trailing zeros carry no digits: 1.2300m needs scale 2.
+        var normalized = value / 1.0000000000000000000000000000m;
+        var integerDigits = decimal.Truncate(Math.Abs(normalized)).ToString(CultureInfo.InvariantCulture).Length;
+        var scale = Math.Max(Scale ?? 0, normalized.Scale);
+        var precision = Math.Min(38, Math.Max(Precision ?? 18, integerDigits + scale));
+        return ((byte)precision, (byte)Math.Min(scale, precision));
     }
 }
 

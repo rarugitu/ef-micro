@@ -22,9 +22,50 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             storeType = mapping.StoreType.Replace("(max)", mapping.IsUnicode ? "(4000)" : "(8000)", StringComparison.Ordinal);
         }
 
+        if (mapping is SqlServerDecimalTypeMapping decimalMapping && mapping.ToProviderValue(value) is decimal number)
+        {
+            // Declared with the facets the parameter is sent with (S-3).
+            var (precision, scale) = decimalMapping.ParameterFacets(number);
+            storeType = $"decimal({precision},{scale})";
+        }
+
         var literal = mapping?.GenerateSqlLiteral(value) ?? "NULL";
         return $"DECLARE {ParameterPrefix}{parameter.Name} {storeType} = {literal};";
     }
+
+    /// <summary>
+    /// <c>CAST(x AS decimal(p,s))</c>. A C# <c>(decimal)x</c> has no precision or scale, and the default <c>decimal(18,2)</c>
+    /// would silently drop digits (S-3): integers are cast to a decimal with no scale that holds every value of their
+    /// type, floating-point values to <c>decimal(38,18)</c> (values of 10^20 or more fail with an overflow error).
+    /// </summary>
+    protected override void GenerateConvert(SqlUnaryExpression node)
+    {
+        if (node.TypeMapping is SqlServerDecimalTypeMapping mapping
+            && ReferenceEquals(mapping, SqlServerTypeMappingSource.Instance.FindMapping(typeof(decimal)))
+            && DecimalCastType(Nullable.GetUnderlyingType(node.Operand.Type) ?? node.Operand.Type) is { } storeType)
+        {
+            Append("CAST(");
+            Visit(node.Operand);
+            Append(" AS ");
+            Append(storeType);
+            Append(")");
+            return;
+        }
+
+        base.GenerateConvert(node);
+    }
+
+    private static string? DecimalCastType(Type operandType)
+        => operandType switch
+        {
+            _ when operandType == typeof(byte) || operandType == typeof(sbyte) => "decimal(3,0)",
+            _ when operandType == typeof(short) || operandType == typeof(ushort) => "decimal(5,0)",
+            _ when operandType == typeof(int) || operandType == typeof(uint) => "decimal(10,0)",
+            _ when operandType == typeof(long) => "decimal(19,0)",
+            _ when operandType == typeof(ulong) => "decimal(20,0)",
+            _ when operandType == typeof(float) || operandType == typeof(double) => "decimal(38,18)",
+            _ => null,
+        };
 
     protected override void GenerateTop(SelectExpression node)
     {

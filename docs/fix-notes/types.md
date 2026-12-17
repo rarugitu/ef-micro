@@ -52,3 +52,31 @@ Docs:
   "PostgreSQL `DateTime` is UTC-only `timestamptz` by default" (also D-22 for PRD §11).
 - PRD §11: EF Core's Npgsql provider throws Npgsql's `InvalidCastException`/`ArgumentException` for Unspecified (and
   for Local) values; EF Micro converts Local to UTC and throws its own `InvalidOperationException` for Unspecified.
+
+## S-3 (part 1) SQL Server decimal defaults: parameters and casts
+
+Behavior now:
+- A `decimal` property without configured precision keeps the EF Core column default `decimal(18,2)` on SQL Server
+  (`numeric` on PostgreSQL). No model-build warning was added.
+- SQL Server decimal parameters are sent with the mapping's precision/scale widened to the value's own digits
+  (trailing zeros ignored): `1.5` → `decimal(18,2)`, `0.12345` → `decimal(18,5)`, a `decimal(19,4)` column with
+  `0.123456` → `decimal(19,6)`. Before, SqlClient truncated the value to the mapping's scale (1.23456 → 1.23), so
+  `Price == 1.234m` matched a 1.23 row, `o.Qty * 0.12345m` computed with 0.12, and `ToQueryString` declared
+  `decimal(19,4)` while sending (18,2). Values within the column's facets keep the column type (plan reuse).
+- Writes: a value with more digits than the column is now rounded by SQL Server to the column's scale
+  (1.235 → 1.24, the same as PostgreSQL), not truncated by SqlClient (1.23).
+- `ToQueryString` on SQL Server declares the facets actually sent (`DECLARE @__rate_0 decimal(18,5) = 0.12345;`).
+- `(decimal)x` on SQL Server: integers are cast to `decimal(3|5|10|19|20, 0)` by operand type (exact); `float`/`double`
+  to `decimal(38,18)` (values of 10^20 or more raise an overflow error). Before: `decimal(18,2)`, which rounded to 2
+  places. PostgreSQL casts to unconstrained `numeric` (unchanged; PostgreSQL keeps 15 significant digits of a double,
+  like C#). On SQL Server a double converted with `decimal(38,18)` keeps its exact binary digits (0.1 → 0.100000000000000006),
+  where C# keeps 15 significant digits (0.1).
+
+Docs:
+- PRD MAP-9: "`decimal` defaults to `decimal(18,2)` on SQL Server and `numeric` on PostgreSQL; configure precision with
+  `[Precision]`/`HasPrecision`/`HasColumnType`. Parameters never lose digits: SQL Server parameters are widened to the
+  value's scale; values with more digits than the column are rounded by the database when written."
+- PRD §11 (differences from EF Core): EF Core sends decimal parameters with the column's facets, so SqlClient truncates
+  extra digits in comparisons, arithmetic and writes; EF Micro widens them (comparisons follow C#, writes round).
+  EF Core casts `(decimal)x` to `decimal(18,2)`; EF Micro uses an exact decimal for integers and `decimal(38,18)` for
+  floating-point values on SQL Server.
