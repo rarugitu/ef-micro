@@ -22,7 +22,9 @@ internal sealed class QueryPipeline : IQueryPipeline
     private QueryShapeCache _shapes = null!;
     private readonly Func<Expression, QueryPlan> _compile;
     private PlanCache<WritePlan> _writeCache = null!;
-    private readonly ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?> _writeFilters = new();
+    // Created on first use: only writes to entity types with filters need it (and a dictionary keyed by a tuple is
+    // JIT-compiled, PRD §9).
+    private ConcurrentDictionary<(Metadata.IEntityType EntityType, string Alias), Update.WriteFilter?>? _writeFilters;
 
     public QueryPipeline(ContextServices services)
     {
@@ -184,7 +186,8 @@ internal sealed class QueryPipeline : IQueryPipeline
     /// no write filter is active. Cached per entity type and alias.
     /// </summary>
     public Update.WriteFilter? TranslateWriteFilters(Metadata.IEntityType entityType, string tableAlias)
-        => _writeFilters.GetOrAdd((entityType, tableAlias), key => QueryWriteFilter.Create(services, key.EntityType, key.Alias));
+        => (_writeFilters ?? Interlocked.CompareExchange(ref _writeFilters, new(), null) ?? _writeFilters!)
+            .GetOrAdd((entityType, tableAlias), key => QueryWriteFilter.Create(services, key.EntityType, key.Alias));
 
     internal static void ComputeRuntimeParameters(RuntimeParameter[] parameters, QueryContext queryContext)
     {

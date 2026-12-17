@@ -13,21 +13,53 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
 {
     public static readonly NpgsqlTypeMappingSource Instance = new();
 
-    private static readonly TypeMapping Bool = new BoolTypeMapping("boolean");
-    private static readonly TypeMapping Short = new ShortTypeMapping("smallint");
-    private static readonly TypeMapping Int = new IntTypeMapping("integer");
-    private static readonly TypeMapping Long = new LongTypeMapping("bigint");
-    private static readonly TypeMapping Float = new FloatTypeMapping("real");
-    private static readonly TypeMapping Double = new DoubleTypeMapping("double precision");
-    private static readonly TypeMapping Text = new NpgsqlStringTypeMapping("text");
-    private static readonly TypeMapping Guid = new NpgsqlGuidTypeMapping();
-    private static readonly TypeMapping Bytea = new NpgsqlByteArrayTypeMapping();
-    private static readonly TypeMapping DateTime = new NpgsqlDateTimeTypeMapping();
-    private static readonly TypeMapping DateTimeOffset = new NpgsqlDateTimeOffsetTypeMapping();
-    private static readonly TypeMapping DateOnly = new NpgsqlDateOnlyTypeMapping();
-    private static readonly TypeMapping TimeOnly = new NpgsqlTimeOnlyTypeMapping();
-    private static readonly TypeMapping Interval = new NpgsqlIntervalTypeMapping();
-    private static readonly TypeMapping Xid = new NpgsqlXidTypeMapping();
+    // Created on first use, so a model JIT-compiles only the mapping classes it uses (cold start, PRD §9). Each is a single
+    // instance: a racing thread gets the published one.
+    private static TypeMapping? s_bool;
+    private static TypeMapping? s_short;
+    private static TypeMapping? s_int;
+    private static TypeMapping? s_long;
+    private static TypeMapping? s_float;
+    private static TypeMapping? s_double;
+    private static TypeMapping? s_text;
+    private static TypeMapping? s_guid;
+    private static TypeMapping? s_bytea;
+    private static TypeMapping? s_dateTime;
+    private static TypeMapping? s_dateTimeOffset;
+    private static TypeMapping? s_dateOnly;
+    private static TypeMapping? s_timeOnly;
+    private static TypeMapping? s_interval;
+    private static TypeMapping? s_xid;
+
+    private static TypeMapping Bool => s_bool ?? Interlocked.CompareExchange(ref s_bool, new BoolTypeMapping("boolean"), null) ?? s_bool!;
+
+    private static TypeMapping Short => s_short ?? Interlocked.CompareExchange(ref s_short, new ShortTypeMapping("smallint"), null) ?? s_short!;
+
+    private static TypeMapping Int => s_int ?? Interlocked.CompareExchange(ref s_int, new IntTypeMapping("integer"), null) ?? s_int!;
+
+    private static TypeMapping Long => s_long ?? Interlocked.CompareExchange(ref s_long, new LongTypeMapping("bigint"), null) ?? s_long!;
+
+    private static TypeMapping Float => s_float ?? Interlocked.CompareExchange(ref s_float, new FloatTypeMapping("real"), null) ?? s_float!;
+
+    private static TypeMapping Double => s_double ?? Interlocked.CompareExchange(ref s_double, new DoubleTypeMapping("double precision"), null) ?? s_double!;
+
+    private static TypeMapping Text => s_text ?? Interlocked.CompareExchange(ref s_text, new NpgsqlStringTypeMapping("text"), null) ?? s_text!;
+
+    private static TypeMapping Guid => s_guid ?? Interlocked.CompareExchange(ref s_guid, new NpgsqlGuidTypeMapping(), null) ?? s_guid!;
+
+    private static TypeMapping Bytea => s_bytea ?? Interlocked.CompareExchange(ref s_bytea, new NpgsqlByteArrayTypeMapping(), null) ?? s_bytea!;
+
+    private static TypeMapping DateTime => s_dateTime ?? Interlocked.CompareExchange(ref s_dateTime, new NpgsqlDateTimeTypeMapping(), null) ?? s_dateTime!;
+
+    private static TypeMapping DateTimeOffset => s_dateTimeOffset ?? Interlocked.CompareExchange(ref s_dateTimeOffset, new NpgsqlDateTimeOffsetTypeMapping(), null) ?? s_dateTimeOffset!;
+
+    private static TypeMapping DateOnly => s_dateOnly ?? Interlocked.CompareExchange(ref s_dateOnly, new NpgsqlDateOnlyTypeMapping(), null) ?? s_dateOnly!;
+
+    private static TypeMapping TimeOnly => s_timeOnly ?? Interlocked.CompareExchange(ref s_timeOnly, new NpgsqlTimeOnlyTypeMapping(), null) ?? s_timeOnly!;
+
+    private static TypeMapping Interval => s_interval ?? Interlocked.CompareExchange(ref s_interval, new NpgsqlIntervalTypeMapping(), null) ?? s_interval!;
+
+    private static TypeMapping Xid => s_xid ?? Interlocked.CompareExchange(ref s_xid, new NpgsqlXidTypeMapping(), null) ?? s_xid!;
 
     private NpgsqlTypeMappingSource()
     {

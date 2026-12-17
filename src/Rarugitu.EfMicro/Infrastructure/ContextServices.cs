@@ -17,7 +17,10 @@ namespace Rarugitu.EfMicro.Infrastructure;
 /// </summary>
 internal sealed class ContextServices
 {
-    private static readonly ConcurrentDictionary<CacheKey, Lazy<ContextServices>> Cache = new();
+    // By context type, then by (provider key, naming convention) in a short list (usually one entry). A dictionary keyed by
+    // a reference type uses the framework's precompiled code; one keyed by a struct would be JIT-compiled when the first
+    // context is used (cold start, PRD §9).
+    private static readonly ConcurrentDictionary<Type, Slot> Cache = new();
 
     private ContextServices(IModel model, DatabaseProvider provider, string contextName)
     {
@@ -47,9 +50,9 @@ internal sealed class ContextServices
     /// <summary>Gets or builds the services for <paramref name="context"/>'s type.</summary>
     public static ContextServices GetOrCreate(MicroContext context, MicroContextOptions options)
     {
-        var provider = options.Provider!;
-        var key = new CacheKey(context.GetType(), provider.ServiceCacheKey, options.NamingConvention);
-        var lazy = Cache.GetOrAdd(key, _ => new Lazy<ContextServices>(() => Build(context, options), LazyThreadSafetyMode.ExecutionAndPublication));
+        var contextType = context.GetType();
+        var slot = Cache.TryGetValue(contextType, out var existing) ? existing : Cache.GetOrAdd(contextType, new Slot());
+        var lazy = slot.GetOrAdd(options.Provider!.ServiceCacheKey, options.NamingConvention, context, options);
         try
         {
             return lazy.Value;
@@ -57,7 +60,7 @@ internal sealed class ContextServices
         catch
         {
             // Do not cache failures: a fixed configuration must be able to build the model on the next attempt.
-            Cache.TryRemove(new KeyValuePair<CacheKey, Lazy<ContextServices>>(key, lazy));
+            slot.Remove(lazy);
             throw;
         }
     }
@@ -129,5 +132,60 @@ internal sealed class ContextServices
     [return: DynamicallyAccessedMembers(DynamicTypes.Context)]
     private static Type AssumeContext(Type type) => type;
 
-    private readonly record struct CacheKey(Type ContextType, object ProviderKey, NamingConvention NamingConvention);
+    /// <summary>The services of one context type, by provider key and naming convention. Lookups take no lock.</summary>
+    private sealed class Slot
+    {
+        private readonly Lock _sync = new();
+        private Entry[] _entries = [];
+
+        public Lazy<ContextServices> GetOrAdd(object providerKey, NamingConvention namingConvention, MicroContext context, MicroContextOptions options)
+        {
+            if (Find(Volatile.Read(ref _entries), providerKey, namingConvention) is { } found)
+            {
+                return found;
+            }
+
+            lock (_sync)
+            {
+                if (Find(_entries, providerKey, namingConvention) is { } raced)
+                {
+                    return raced;
+                }
+
+                var created = new Lazy<ContextServices>(() => Build(context, options), LazyThreadSafetyMode.ExecutionAndPublication);
+                Volatile.Write(ref _entries, [.. _entries, new Entry(providerKey, namingConvention, created)]);
+                return created;
+            }
+        }
+
+        public void Remove(Lazy<ContextServices> services)
+        {
+            lock (_sync)
+            {
+                Volatile.Write(ref _entries, Array.FindAll(_entries, e => e.Services != services));
+            }
+        }
+
+        private static Lazy<ContextServices>? Find(Entry[] entries, object providerKey, NamingConvention namingConvention)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.NamingConvention == namingConvention && Equals(entry.ProviderKey, providerKey))
+                {
+                    return entry.Services;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    private sealed class Entry(object providerKey, NamingConvention namingConvention, Lazy<ContextServices> services)
+    {
+        public object ProviderKey { get; } = providerKey;
+
+        public NamingConvention NamingConvention { get; } = namingConvention;
+
+        public Lazy<ContextServices> Services { get; } = services;
+    }
 }
