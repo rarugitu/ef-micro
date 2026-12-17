@@ -4,7 +4,7 @@
 
 EF Micro is a lightweight .NET data-access library. You write LINQ against plain C# classes, and EF Micro translates it to SQL and maps rows to objects and back, the way EF Core does. It has **no change tracking and no migrations**: every call runs right away as a SQL statement you can predict.
 
-> **Status: preview (`10.0.0-alpha`).** The V1 feature set is implemented and tested against PostgreSQL 15 and SQL Server 2022 on .NET 10 and 11. NativeAOT builds are tested against PostgreSQL; SQL Server is not run under NativeAOT in CI. Not done yet: build-time query precompilation, provider-specific functions (PRV-4) and some analyzers (DIA-3). The cold-start target is not met yet (4× faster than EF Core; the target is 5×). Details: [implementation status](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#implementation-status). Until the first stable `10.0.0` release, the API may still change.
+> **Status: preview (`10.0.0-alpha`).** The V1 feature set is implemented and tested against PostgreSQL 15 and SQL Server 2022 on .NET 10 and 11. The NativeAOT sample runs against both databases in CI, and CI also builds the libraries with the .NET 10 SDK. Not done yet: build-time query precompilation, provider-specific functions (PRV-4) and some analyzers (DIA-3). The cold-start target is not met yet (4× faster than EF Core; the target is 5×). Details: [implementation status](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#implementation-status). Until the first stable `10.0.0` release, the API may still change.
 
 ## Install
 
@@ -123,14 +123,14 @@ The source generator describes a type completely only in the project that declar
 
 ## NativeAOT notes
 
-EF Micro's own code produces no trim or AOT warnings: the AOT sample (`samples/Rarugitu.EfMicro.AotSample`) publishes with warnings as errors and runs against PostgreSQL in CI. Your application can still get warnings or errors from these, which are .NET or upstream limitations, not EF Micro bugs:
+EF Micro's own code produces no trim or AOT warnings: the AOT sample (`samples/Rarugitu.EfMicro.AotSample`) publishes with warnings as errors and runs against PostgreSQL and SQL Server in CI. Your application can still get warnings or errors from these, which are .NET or upstream limitations, not EF Micro bugs:
 
 | What you write | What happens with `PublishAot` | What to do |
 |---|---|---|
 | Anonymous-type projections: `Select(p => new { p.Title, p.Likes })` | **IL2026** at the call site: the C# compiler builds the expression tree with `Expression.New(…, MemberInfo[])`, which is marked unsafe for trimming. The query works at run time. | Project into a constructor: `Select(p => new PostRow(p.Title, p.Likes))` with `record PostRow(string Title, int Likes)` is warning-free. Or suppress IL2026 on that method with `[UnconditionalSuppressMessage]`. |
 | Object-initializer projections: `Select(p => new Row { Title = p.Title })` | **IL2026** (`Expression.Bind`). The query works at run time. | Same as above: a constructor projection, or a suppression. |
 | Array literals in a query: `Where(p => new[] { "a", "b" }.Contains(p.Title))` | **IL3050** (`Expression.NewArrayInit`). The query works at run time. | Move the array into a variable outside the query: `var titles = new[] { "a", "b" }; … Where(p => titles.Contains(p.Title))` is warning-free. |
-| The SQL Server provider | **IL2104 / IL2026 / IL3053** from `Microsoft.Data.SqlClient` and `System.Configuration.ConfigurationManager`, which are not trim-clean. SQL Server under NativeAOT is not run in CI. | If you build with warnings as errors, exempt these upstream warnings, and test your SQL Server app's AOT build. The PostgreSQL provider (Npgsql) has none. |
+| The SQL Server provider | **IL2104 / IL3053** from `Microsoft.Data.SqlClient` and `System.Configuration.ConfigurationManager`, which are not trim-clean (one summary per assembly; with `TrimmerSingleWarn=false`, the individual IL2026, IL2057, IL3050 and others). The AOT sample's SQL Server build passes against SQL Server in CI. | If you build with warnings as errors, exempt these upstream warnings, as the sample's SQL Server build does with `<NoWarn>$(NoWarn);IL2104;IL3053</NoWarn>`. These codes are only the per-assembly summaries of package assemblies: warnings in your own project and its project references are still reported one by one. The PostgreSQL provider (Npgsql) has none. |
 | A collection of an enum or of your own struct in the projection of a query expression built at run time (with `Expression` APIs or a dynamic LINQ library, not written as a lambda in your code) | Fails at run time with an error that names `GeneratedCodeRegistry.RegisterCollectionElement<T>()`. The generator registers the element types of query expressions in your code; common value types (`int`, `long`, `decimal`, `Guid`, `DateTime`, `DateOnly`, …, and their nullable forms) always work. | Call `GeneratedCodeRegistry.RegisterCollectionElement<OrderStatus>()` at startup, or project the elements into a class. |
 | A collection of an enum or struct nested in a generic type (`Repo<T>.Row`) or marked `[Obsolete(error: true)]`, in any query | Fails at run time like the row above: generated code can't name such types, so the generator doesn't register them. | Project the elements into a class, or register a closed type (`Repo<int>.Row`) yourself. |
 | `<InvariantGlobalization>true</InvariantGlobalization>` with SQL Server | `Microsoft.Data.SqlClient` throws `NotSupportedException` when opening a connection. | Keep `InvariantGlobalization` off in SQL Server apps (and install ICU in the container image). PostgreSQL apps can turn it on. |
@@ -173,6 +173,15 @@ The driver majors are the ones EF Core 10 uses, so an app that also references E
 dotnet build EfMicro.slnx -c Release          # warnings are errors
 dotnet test -c Release                        # needs Docker (Testcontainers); PostgreSQL always runs
 EFMICRO_SQLSERVER=1 dotnet test -c Release    # also SQL Server (x64 Docker host)
+```
+
+The NativeAOT sample (`samples/Rarugitu.EfMicro.AotSample`) is built for PostgreSQL by default, or for SQL Server with `-p:SampleProvider=SqlServer`. It replaces an `aot_sample` schema in the database named by `EFMICRO_PG_CONNECTION` or `EFMICRO_SQLSERVER_CONNECTION`:
+
+```bash
+dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -o artifacts/aot-pg
+EFMICRO_PG_CONNECTION="Host=...;Username=...;Password=...;Database=..." artifacts/aot-pg/Rarugitu.EfMicro.AotSample
+dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-x64 -p:SampleProvider=SqlServer -o artifacts/aot-sqlserver
+EFMICRO_SQLSERVER_CONNECTION="Server=...;Database=...;User ID=...;Password=...;TrustServerCertificate=True" artifacts/aot-sqlserver/Rarugitu.EfMicro.AotSample
 ```
 
 ## License and affiliation
