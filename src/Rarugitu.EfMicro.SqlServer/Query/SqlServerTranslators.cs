@@ -196,7 +196,13 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
                 }
 
                 var value = f.ApplyTypeMapping(arguments[0], mapping)!;
-                var charIndex = f.Function("CHARINDEX", [value, instance], typeof(int));
+                SqlExpression charIndex = f.Function("CHARINDEX", [value, instance], typeof(int));
+                if (mapping is not { Size: > 0 })
+                {
+                    // CHARINDEX returns bigint when searching varchar(max)/nvarchar(max) (as EF Core, cast back to int).
+                    charIndex = f.Convert(charIndex, typeof(int));
+                }
+
                 var index = f.MakeBinary(SqlBinaryOperator.Subtract, charIndex, f.Constant(1, typeof(int)), typeof(int));
                 if (arguments[0] is SqlConstantExpression)
                 {

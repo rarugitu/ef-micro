@@ -31,6 +31,39 @@ public sealed class GetValueOrDefaultSqlTests
         Assert.DoesNotContain("@__", sql);
     }
 
+    [Theory]
+    [InlineData("PostgreSql", "COALESCE(\"q\".\"OptB\", CAST(0 AS smallint)) AS \"B\", COALESCE(\"q\".\"OptS\", CAST(0 AS smallint)) AS \"S\", COALESCE(\"q\".\"OptF\", CAST(0 AS real)) AS \"F\", COALESCE(\"q\".\"OptB\", CAST(7 AS smallint)) AS \"B7\", COALESCE(\"q\".\"OptS\", CAST(7 AS smallint)) AS \"S7\", COALESCE(\"q\".\"OptF\", CAST(0.5 AS real)) AS \"F7\", COALESCE(\"q\".\"N\", 0) AS \"N\"")]
+    [InlineData("SqlServer", "COALESCE([q].[OptB], CAST(0 AS tinyint)) AS [B], COALESCE([q].[OptS], CAST(0 AS smallint)) AS [S], COALESCE([q].[OptF], CAST(0 AS real)) AS [F], COALESCE([q].[OptB], CAST(7 AS tinyint)) AS [B7], COALESCE([q].[OptS], CAST(7 AS smallint)) AS [S7], COALESCE([q].[OptF], CAST(0.5 AS real)) AS [F7], COALESCE([q].[N], 0) AS [N]")]
+    public void Narrow_number_fallbacks_are_cast_to_the_column_type(string provider, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+
+        var sql = db.Nums.Select(n => new
+        {
+            B = n.OptB.GetValueOrDefault(),
+            S = n.OptS.GetValueOrDefault(),
+            F = n.OptF.GetValueOrDefault(),
+            B7 = n.OptB.GetValueOrDefault(7),
+            S7 = n.OptS ?? 7,
+            F7 = n.OptF ?? 0.5f,
+            N = n.N.GetValueOrDefault(),
+        }).ToQueryString();
+
+        Assert.Contains(expected, sql);
+    }
+
+    [Theory]
+    [InlineData("PostgreSql", "ELSE CAST(0 AS smallint)\nEND AS \"B\"")]
+    [InlineData("SqlServer", "ELSE CAST(0 AS tinyint)\nEND AS [B]")]
+    public void Narrow_number_literals_in_a_conditional_are_cast_to_the_column_type(string provider, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+
+        var sql = db.Nums.Select(n => new { B = n.OptB.HasValue ? n.OptB.Value : (byte)0 }).ToQueryString();
+
+        Assert.Contains(expected, sql);
+    }
+
     /// <summary>
     /// Npgsql sends MinValue/MaxValue as -infinity/infinity, so the PostgreSQL literals of these values (the DateTime
     /// default of GetValueOrDefault) are the same values.

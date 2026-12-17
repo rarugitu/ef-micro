@@ -227,3 +227,18 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   across different queries), then translating the uncorrelated single-result case; left for a separate task.
 - `db.DocRefs.Distinct().Select(r => r.Doc.Title)` (noticed during Q-12) is correct after qshape's fix: DISTINCT runs in
   a derived table before the join.
+
+## SQL Server result types (CI follow-up)
+
+- SQL Server reads each column as its SQL type, strictly: a value whose SQL type is wider than the CLR type's store
+  type fails with `InvalidCastException`.
+  - `IndexOf` over `nvarchar(max)`/`varchar(max)`: CHARINDEX returns `bigint` there; now `CAST(CHARINDEX(...) AS int)`,
+    as EF Core does (only when the searched text has no length, i.e. max or unknown).
+  - A literal in COALESCE or CASE next to a `tinyint`/`smallint`/`real` value (`n.OptB.GetValueOrDefault()`,
+    `GetValueOrDefault(7)`, `n.OptS ?? 7`, `n.OptB.HasValue ? n.OptB.Value : (byte)0`): SQL Server types the
+    result by its highest-precedence argument, so `COALESCE(tinyint, 0)` was an `int`. Such literals are now cast to
+    the store type (`CAST(0 AS tinyint)`; on PostgreSQL `CAST(0 AS smallint)`/`CAST(0 AS real)`, harmless and keeps the
+    column type). Applies to stores whose provider type is byte, sbyte, short, ushort or float.
+- Checked, no change needed: UNICODE (int), DATEDIFF_BIG (cast to float), Min/Max of bool (cast back to bit), NCHAR
+  (read as text), ROUND inside Convert.ToInt32 (cast to the target), LEN (already cast), Distinct counts (int).
+- **Docs:** none beyond the provider function table (IndexOf over max text returns int as in EF Core).

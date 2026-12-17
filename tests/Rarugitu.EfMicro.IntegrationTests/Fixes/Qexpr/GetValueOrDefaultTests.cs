@@ -33,6 +33,42 @@ public abstract class GetValueOrDefaultTests(QexprFixture fixture) : QexprTestBa
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>SQL Server types COALESCE(tinyint, 0) as int: the fallback literal is cast to the column's type.</summary>
+    [Fact]
+    public async Task Narrow_number_defaults_and_fallbacks_read_as_their_type()
+    {
+        await using var db = Db();
+
+        var actual = await db.Nums.OrderBy(n => n.Id)
+            .Select(n => new
+            {
+                B = n.OptB.GetValueOrDefault(),
+                S = n.OptS.GetValueOrDefault(),
+                F = n.OptF.GetValueOrDefault(),
+                B7 = n.OptB.GetValueOrDefault(7),
+                S7 = n.OptS ?? 7,
+                F7 = n.OptF ?? 0.5f,
+                BC = n.OptB.HasValue ? n.OptB.Value : (byte)3,
+                SC = n.OptS != null ? n.OptS.Value : (short)-1,
+            })
+            .ToListAsync(Ct);
+        var expected = ExpectedNums.OrderBy(n => n.Id)
+            .Select(n => new
+            {
+                B = n.OptB.GetValueOrDefault(),
+                S = n.OptS.GetValueOrDefault(),
+                F = n.OptF.GetValueOrDefault(),
+                B7 = n.OptB.GetValueOrDefault(7),
+                S7 = n.OptS ?? 7,
+                F7 = n.OptF ?? 0.5f,
+                BC = n.OptB.HasValue ? n.OptB.Value : (byte)3,
+                SC = n.OptS != null ? n.OptS.Value : (short)-1,
+            })
+            .ToList();
+
+        Assert.Equal(expected, actual);
+    }
+
     private static List<int> Ids(IQueryable<QxNum> query) => query.Select(n => n.Id).OrderBy(i => i).ToList();
 
     private static Task<List<int>> IdsAsync(IQueryable<QxNum> query) => query.Select(n => n.Id).OrderBy(i => i).ToListAsync(Ct);
