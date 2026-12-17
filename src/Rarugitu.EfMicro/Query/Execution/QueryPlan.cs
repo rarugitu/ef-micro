@@ -27,6 +27,7 @@ internal sealed class StatementPlan
     public StatementPlan(SelectExpression select, DatabaseProvider provider)
     {
         Select = select;
+        Info = new Diagnostics.CommandInfo("SELECT", SingleTable(select));
         _provider = provider;
         _collectionParameters = CollectionParameterFinder.Find(select);
         var generator = provider.CreateQuerySqlGenerator();
@@ -38,6 +39,12 @@ internal sealed class StatementPlan
     }
 
     public SelectExpression Select { get; }
+
+    /// <summary>
+    /// The statement for diagnostics: <c>SELECT</c>, with the table as <c>db.collection.name</c> when the statement reads
+    /// a single table (no joins or set operations; A-5).
+    /// </summary>
+    public Diagnostics.CommandInfo Info { get; }
 
     public string ParameterPrefix { get; }
 
@@ -79,6 +86,14 @@ internal sealed class StatementPlan
 
         return sql;
     }
+
+    private static string? SingleTable(SelectExpression select)
+        => select.Tables switch
+        {
+            [TableExpression table] => table.Name,
+            [SelectExpression inner] => SingleTable(inner),
+            _ => null,
+        };
 
     /// <summary>Creates the ADO.NET command with this execution's parameter values.</summary>
     public DbCommand CreateCommand(ConnectionLease lease, QueryContext queryContext, int? commandTimeout)

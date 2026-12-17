@@ -33,7 +33,7 @@ public static class MicroEventId
 /// Logs executed SQL with duration and row count (DIA-1). Parameter values are shown only with sensitive data logging.
 /// Uses <see cref="LoggerMessage"/> templates, so it is NativeAOT-safe and allocation-light when disabled.
 /// </summary>
-internal sealed class MicroLogger
+internal sealed partial class MicroLogger
 {
     private static readonly Action<ILogger, string, int, string, string, int, string, Exception?> CommandExecutedMessage =
         LoggerMessage.Define<string, int, string, string, int, string>(
@@ -74,14 +74,16 @@ internal sealed class MicroLogger
     private readonly ILogger _command;
     private readonly ILogger _transaction;
     private readonly ILogger _query;
+    private readonly Providers.DatabaseProvider? _provider;
 
-    public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging, string? providerName = null)
+    public MicroLogger(ILoggerFactory? loggerFactory, bool sensitiveDataLogging, Providers.DatabaseProvider? provider = null)
     {
         _command = loggerFactory?.CreateLogger(MicroLoggerCategories.Command) ?? NullLogger.Instance;
         _transaction = loggerFactory?.CreateLogger(MicroLoggerCategories.Transaction) ?? NullLogger.Instance;
         _query = loggerFactory?.CreateLogger(MicroLoggerCategories.Query) ?? NullLogger.Instance;
         SensitiveDataLogging = sensitiveDataLogging;
-        DbSystemName = MicroTelemetry.DbSystemName(providerName);
+        _provider = provider;
+        DbSystemName = MicroTelemetry.DbSystemName(provider?.Name);
     }
 
     public bool SensitiveDataLogging { get; }
@@ -114,23 +116,15 @@ internal sealed class MicroLogger
     public string DbSystemName { get; }
 
     /// <summary>
-    /// Logs a successful command and records its span and metrics after the fact (DIA-1, DIA-2). Used by callers that
-    /// do not wrap execution in a <see cref="CommandScope"/>; the span gets the correct start time and parent.
+    /// The error code of a failed command for <c>error.type</c> and <c>db.response.status_code</c> (DIA-2): the provider's
+    /// (<see cref="Providers.DatabaseProvider.GetErrorCode"/>), or <see langword="null"/> when the exception carries none.
     /// </summary>
-    public void CommandExecuted(DbCommand command, long startTimestamp, int rows)
-    {
-        LogCommandExecuted(command, startTimestamp, rows);
-        RecordAfterTheFact(command, startTimestamp, rows, null);
-    }
+    public string? ErrorCode(Exception exception)
+        => exception is DbException dbException
+            ? _provider is null ? dbException.SqlState is { Length: > 0 } state ? state : null : _provider.GetErrorCode(dbException)
+            : null;
 
-    /// <summary>Logs a failed command and records its span and metrics after the fact (see <see cref="CommandExecuted"/>).</summary>
-    public void CommandError(DbCommand command, long startTimestamp, Exception exception)
-    {
-        LogCommandError(command, startTimestamp, exception);
-        RecordAfterTheFact(command, startTimestamp, 0, exception);
-    }
-
-    /// <summary>Logs a successful command only (DIA-1).</summary>
+    /// <summary>Logs a successful write command (DIA-1).</summary>
     public void LogCommandExecuted(DbCommand command, long startTimestamp, int rows)
     {
         if (_command.IsEnabled(LogLevel.Information))
@@ -138,6 +132,26 @@ internal sealed class MicroLogger
             CommandExecutedMessage(_command, Elapsed(startTimestamp), rows, FormatParameters(command), command.CommandType.ToString(), command.CommandTimeout, command.CommandText, null);
         }
     }
+
+    /// <summary>
+    /// Logs a query whose reader was closed (DIA-1, A-5): <paramref name="elapsed"/> is the execution time (until the reader
+    /// opened, like EF Core's "Executed DbCommand"), <paramref name="total"/> the time until the reader was closed, which
+    /// includes the time the caller spent between rows.
+    /// </summary>
+    public void LogQueryExecuted(DbCommand command, TimeSpan elapsed, TimeSpan total, int rows)
+    {
+        if (_command.IsEnabled(LogLevel.Information))
+        {
+            QueryExecutedMessage(_command, Milliseconds(elapsed), rows, Milliseconds(total), FormatParameters(command), command.CommandType.ToString(), command.CommandTimeout, command.CommandText);
+        }
+    }
+
+    [LoggerMessage(
+        EventId = 20101,
+        EventName = "Rarugitu.EfMicro.Database.Command.CommandExecuted",
+        Level = LogLevel.Information,
+        Message = "Executed DbCommand ({Elapsed}ms, {Rows} rows read in {TotalElapsed}ms) [Parameters=[{Parameters}], CommandType='{CommandType}', CommandTimeout='{CommandTimeout}']\n{CommandText}")]
+    private static partial void QueryExecutedMessage(ILogger logger, string elapsed, int rows, string totalElapsed, string parameters, string commandType, int commandTimeout, string commandText);
 
     /// <summary>Logs a failed command only (DIA-1).</summary>
     public void LogCommandError(DbCommand command, long startTimestamp, Exception exception)
@@ -148,22 +162,15 @@ internal sealed class MicroLogger
         }
     }
 
-    private void RecordAfterTheFact(DbCommand command, long startTimestamp, int rows, Exception? exception)
-    {
-        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp);
-        var info = CommandInfo.Infer(command.CommandText);
-        var activity = MicroTelemetry.StartActivity(DbSystemName, command, info, includeQueryText: true, DateTimeOffset.UtcNow - elapsed);
-        MicroTelemetry.Record(DbSystemName, command, info, elapsed, rows, exception, activity);
-    }
-
     public void TransactionStarted(System.Data.IsolationLevel isolationLevel) => TransactionStartedMessage(_transaction, isolationLevel.ToString(), null);
 
     public void TransactionCommitted() => TransactionCommittedMessage(_transaction, null);
 
     public void TransactionRolledBack() => TransactionRolledBackMessage(_transaction, null);
 
-    private static string Elapsed(long startTimestamp)
-        => System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture);
+    private static string Elapsed(long startTimestamp) => Milliseconds(System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp));
+
+    private static string Milliseconds(TimeSpan elapsed) => elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture);
 
     /// <summary>Formats parameters as <c>@p0='value'</c>, or <c>@p0='?'</c> without sensitive data logging.</summary>
     public string FormatParameters(DbCommand command)

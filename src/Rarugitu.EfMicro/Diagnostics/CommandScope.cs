@@ -150,7 +150,7 @@ internal sealed class CommandScope
 
         var activity = _activity;
         _activity = null;
-        MicroTelemetry.Record(logger.DbSystemName, _command, _info, elapsed, rows, exception, activity);
+        MicroTelemetry.Record(logger.DbSystemName, _command, _info, elapsed, rows, exception, activity, exception is null ? null : logger.ErrorCode(exception));
         return elapsed;
     }
 }

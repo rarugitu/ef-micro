@@ -70,6 +70,15 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
     }
 
     /// <summary>
+    /// The SQL Server error number (<see cref="SqlException.Number"/>, e.g. <c>2627</c>), as the OpenTelemetry database
+    /// semantic conventions ask for SQL Server's <c>error.type</c> and <c>db.response.status_code</c> (A-5).
+    /// </summary>
+    public override string? GetErrorCode(DbException exception)
+        => exception is SqlException sqlException
+            ? sqlException.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : base.GetErrorCode(exception);
+
+    /// <summary>
     /// Error 515 ("Cannot insert the value NULL into column 'X', table '…'"); the column is read from the message, so it is
     /// empty when the server's language words it differently.
     /// </summary>

@@ -5,10 +5,9 @@ namespace Rarugitu.EfMicro.Diagnostics;
 
 /// <summary>
 /// Runs the <see cref="IMicroCommandInterceptor"/> hooks (DIA-4) for a query command. A query's reader stays open while
-/// the caller enumerates, so its log line, span and metrics are recorded when the reader is closed
-/// (<see cref="MicroLogger.CommandExecuted"/>) rather than through a <see cref="CommandScope"/>; the executed hook runs at
-/// the same point, with the number of rows read. Created only when interceptors are registered, so queries without
-/// interceptors allocate nothing.
+/// the caller enumerates, so its log line, span and metrics come from <see cref="QueryCommandDiagnostics"/> rather than a
+/// <see cref="CommandScope"/>; the executed hook runs when the reader is closed, with the number of rows read. Created
+/// only when interceptors are registered, so queries without interceptors allocate nothing.
 /// </summary>
 internal sealed class QueryCommandInterception
 {

@@ -41,3 +41,45 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
 - **Differences from EF Core (PRD §11):** EF Core keeps compiled queries in a size-limited `MemoryCache` and evicts as
   well, but its `TagWith` argument is `[NotParameterized]`, so every distinct tag text is a separate cache entry; in EF
   Micro tags never create entries. EF Core has no equivalent of the "cache full" warning.
+
+## A-5 Diagnostics timing and content
+
+### 1. Query timing (fixed)
+
+- **Behavior:** a query's span starts right before its command executes (before: it was created after the reader
+  closed, with a back-dated start time), so an in-flight streamed query is visible. The span ends when the reader is
+  closed and has an event `received-first-response` (same name as Npgsql's) when the reader opened.
+- The "Executed DbCommand" log line (event 20101) of a query and `db.client.operation.duration` now use the execution
+  time: command start until the reader opened, like EF Core. Before, both included the time the caller spent between
+  rows. The log line is still written when the reader is closed (it keeps
+  the row count, DIA-1) and gains the total time in a second field: `Executed DbCommand (12ms, 30 rows read in 1215ms)
+  [Parameters=[...], ...]`, structured fields `Elapsed`, `Rows`, `TotalElapsed`, `Parameters`, `CommandType`,
+  `CommandTimeout`, `CommandText`. Write commands keep `Executed DbCommand (12ms, 1 rows)` (no reader).
+- Synchronous enumeration no longer leaves EF Micro's or the provider's span as `Activity.Current` while the caller
+  processes rows: the caller's activity is current again once the reader is open and after it is closed.
+- Unchanged (record in docs): the interceptor's executed hook still runs when the reader is closed with
+  `Duration` = total time (A-3's documented contract); an error thrown while reading rows (not while executing) is not
+  recorded as a failed command (log, span and interceptor see a completed command with the rows read so far).
+- **Docs:** diagnostics documentation / PRD DIA-1, DIA-2: the two durations, when the log line is written, the span's
+  extent and event; `db.client.operation.duration` is execution time for queries.
+
+### 2. Span nesting and `db.collection.name` (fixed)
+
+- **Behavior:** EF Micro's span is current while the command executes for every command, so Npgsql's span (and the span
+  OpenTelemetry's SqlClient instrumentation creates) is its child for queries (all paths: streaming, `ToList`, scalar
+  and single results, each split-query statement) as it already was for entity writes. `ExecuteUpdateAsync` and
+  `ExecuteDeleteAsync` were already fixed by A-3 (they run in a `CommandScope`); a regression test now covers them.
+- Query spans (and their metrics) carry `db.collection.name` and are named `SELECT <table>` when the statement reads a
+  single table (no joins or set operations; a subquery over a single table counts). Otherwise they stay `SELECT`
+  without `db.collection.name`. The existing test `WriteDiagnosticsTests.Commands_create_client_spans_following_OpenTelemetry_conventions`
+  was updated: the `CountAsync` span is now `SELECT Products`.
+- The interceptor's `MicroCommandEventData.TableName` stays `null` for queries (A-3's contract).
+
+### 3. `error.type` on SQL Server (fixed)
+
+- **Behavior:** `error.type` (spans and the error metrics) is the database's error code: the SQLSTATE on PostgreSQL (as
+  before) and the error number on SQL Server (`SqlException.Number` as a string, e.g. `2627`, `208`) instead of
+  `Microsoft.Data.SqlClient.SqlException`. The same code is also recorded as `db.response.status_code`. Other
+  exceptions keep the exception type's full name. New provider SPI member `DatabaseProvider.GetErrorCode(DbException)`
+  (default: `SqlState`; SQL Server overrides it).
+- **CI only:** `SqlServerInfraDiagnosticsTests` (error code `208`, SqlClient command events under EF Micro's span).

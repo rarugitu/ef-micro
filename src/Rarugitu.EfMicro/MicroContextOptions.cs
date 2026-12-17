@@ -37,7 +37,7 @@ public class MicroContextOptions
     /// <summary>Whether a provider has been configured.</summary>
     public bool IsConfigured => Provider is not null;
 
-    internal MicroLogger Logger => _logger ??= new MicroLogger(LoggerFactory, IsSensitiveDataLoggingEnabled, Provider?.Name);
+    internal MicroLogger Logger => _logger ??= new MicroLogger(LoggerFactory, IsSensitiveDataLoggingEnabled, Provider);
 
     internal MicroContextOptions WithProvider(DatabaseProvider provider) => Clone(o => o.Provider = provider);
 
