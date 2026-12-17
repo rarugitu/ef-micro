@@ -32,11 +32,11 @@ public sealed class TextEnumOrderingTests
         Assert.Contains("enum is stored as text", error.Message);
     }
 
-    /// <summary>In a projection the aggregate cannot fall back to SQL either; a group or subquery value fails to translate.</summary>
+    /// <summary>In a projection, a group aggregate has no client fallback: the error says why.</summary>
     [Theory]
     [InlineData("PostgreSql")]
     [InlineData("SqlServer")]
-    public void Projected_aggregates_of_an_enum_stored_as_text_are_not_translated(string provider)
+    public void Projected_group_aggregates_of_an_enum_stored_as_text_are_translation_errors(string provider)
     {
         using var db = QxuContext.Create(provider);
 
@@ -44,6 +44,7 @@ public sealed class TextEnumOrderingTests
         var subquery = Assert.Throws<InvalidOperationException>(() => db.Nums.Select(n => new { M = db.Nums.Where(x => x.Id != n.Id).Min(x => x.TextTier) }).ToQueryString());
 
         Assert.Contains("could not be translated", group.Message);
+        Assert.Contains("enum is stored as text", group.Message);
         Assert.Contains("could not be translated", subquery.Message);
     }
 

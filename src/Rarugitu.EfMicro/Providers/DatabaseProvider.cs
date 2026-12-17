@@ -27,6 +27,13 @@ public abstract class DatabaseProvider
     /// <summary>Whether predicates can be projected as values directly (false on SQL Server, which needs CASE).</summary>
     public abstract bool SupportsBooleanPredicatesInProjection { get; }
 
+    /// <summary>
+    /// Whether an aggregate argument or a GROUP BY key may contain a subquery (false on SQL Server: Msg 130 and 144).
+    /// When false, aggregates over a query compute the value in a derived table first, and the other cases are
+    /// translation errors.
+    /// </summary>
+    public virtual bool SupportsSubqueriesInAggregates => true;
+
     /// <summary>Creates a new, closed connection when neither a data source nor a user connection is configured.</summary>
     public abstract DbConnection CreateConnection();
 

@@ -233,12 +233,43 @@ public class SqlExpressionFactory
         return average;
     }
 
-    /// <summary><c>MIN(x)</c> or <c>MAX(x)</c>.</summary>
+    /// <summary><c>MIN(x)</c> or <c>MAX(x)</c>; booleans use <c>bool_and</c>/<c>bool_or</c> (PostgreSQL has no MIN/MAX of boolean).</summary>
     public virtual SqlExpression MinMax(string function, SqlExpression operand, Type resultType)
     {
         operand = ApplyDefaultTypeMapping(operand);
-        return Function(function, [operand], resultType, operand.TypeMapping);
+        return IsStoredBoolean(operand)
+            ? Function(function == "MIN" ? "bool_and" : "bool_or", [operand], resultType, operand.TypeMapping)
+            : Function(function, [operand], resultType, operand.TypeMapping);
     }
+
+    /// <summary>A <see cref="bool"/> value stored as the database's boolean type (not converted to a number or text).</summary>
+    protected static bool IsStoredBoolean(SqlExpression operand)
+        => (Nullable.GetUnderlyingType(operand.Type) ?? operand.Type) == typeof(bool)
+           && (operand.TypeMapping is null || operand.TypeMapping.Converter is null || operand.TypeMapping.ProviderClrType == typeof(bool));
+
+    // ------------------------------------------------------------ date and time (Q-11)
+
+    /// <summary>
+    /// <c>DateTime ± TimeSpan</c>, <c>DateTime - DateTime</c> or <c>TimeSpan ± TimeSpan</c> (and the DateTimeOffset forms),
+    /// each operand in its own store type and the result in the store type of <paramref name="resultType"/>. Returns
+    /// <see langword="null"/> when the database has no interval type. The default is PostgreSQL's interval arithmetic.
+    /// </summary>
+    public virtual SqlExpression? DateArithmetic(SqlBinaryOperator operatorType, SqlExpression left, SqlExpression right, Type resultType)
+    {
+        left = ApplyDefaultTypeMapping(left);
+        right = ApplyDefaultTypeMapping(right);
+        var resultUnderlying = Nullable.GetUnderlyingType(resultType) ?? resultType;
+        var mapping = resultUnderlying == (Nullable.GetUnderlyingType(left.Type) ?? left.Type) ? left.TypeMapping : TypeMappingSource.FindMapping(resultUnderlying);
+        return new SqlBinaryExpression(operatorType, left, right, resultType, mapping);
+    }
+
+    /// <summary>The seconds between two dates or date-times, as a double. The default is <c>date_part('epoch', later - earlier)</c>.</summary>
+    public virtual SqlExpression DateDifferenceSeconds(SqlExpression later, SqlExpression earlier)
+        => IntervalSeconds(DateArithmetic(SqlBinaryOperator.Subtract, later, earlier, typeof(TimeSpan))!);
+
+    /// <summary>The length of a TimeSpan value in seconds, as a double. The default is <c>date_part('epoch', x)</c>.</summary>
+    public virtual SqlExpression IntervalSeconds(SqlExpression interval)
+        => Function("date_part", [Constant("epoch", typeof(string)), ApplyDefaultTypeMapping(interval)], typeof(double), TypeMappingSource.GetMapping(typeof(double)));
 
     // ------------------------------------------------------------ string matching (QRY-4)
 

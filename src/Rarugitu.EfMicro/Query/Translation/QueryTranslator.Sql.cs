@@ -356,6 +356,11 @@ internal sealed partial class QueryTranslator
                 return TranslateSql(resolved);
             }
 
+            if (TranslateTimeSpanTotal(member) is { } total)
+            {
+                return total;
+            }
+
             var declaringType = member.Expression.Type;
             if (Nullable.GetUnderlyingType(declaringType) is not null)
             {
@@ -434,6 +439,16 @@ internal sealed partial class QueryTranslator
             case ExpressionType.OrElse or ExpressionType.Or when binary.Type == typeof(bool):
                 return Simplify(Sql.OrElse(AsCondition(TranslateSql(binary.Left)), AsCondition(TranslateSql(binary.Right))));
 
+            case ExpressionType.And or ExpressionType.Or when binary.Type == typeof(bool?):
+            {
+                // C#'s lifted bool? & and | are SQL's three-valued AND and OR (null & false is false, null | true is
+                // true, otherwise null): typed bool?, so as a value the predicate keeps its NULL.
+                var left = AsCondition(TranslateSql(binary.Left));
+                var right = AsCondition(TranslateSql(binary.Right));
+                var logical = binary.NodeType == ExpressionType.And ? Sql.AndAlso(left, right) : Sql.OrElse(left, right);
+                return new SqlBinaryExpression(logical.OperatorType, logical.Left, logical.Right, typeof(bool?), logical.TypeMapping);
+            }
+
             case ExpressionType.ArrayIndex:
                 throw TranslationErrors.Untranslatable(binary, "array indexing is not supported.");
         }
@@ -453,6 +468,12 @@ internal sealed partial class QueryTranslator
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
         {
             return Concat(leftSql, rightSql);
+        }
+
+        if (binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked or ExpressionType.Subtract or ExpressionType.SubtractChecked
+            && IsDateArithmetic(binary))
+        {
+            return TranslateDateArithmetic(binary, leftSql, rightSql);
         }
 
         if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
@@ -482,6 +503,87 @@ internal sealed partial class QueryTranslator
             ExpressionType.ExclusiveOr => Sql.MakeBinary(SqlBinaryOperator.ExclusiveOr, leftSql, rightSql, binary.Type),
             _ => throw TranslationErrors.Untranslatable(binary, $"the operator '{binary.NodeType}' is not supported."),
         };
+    }
+
+    /// <summary><c>DateTime ± TimeSpan</c>, <c>DateTime - DateTime</c>, <c>TimeSpan ± TimeSpan</c> (and the DateTimeOffset forms).</summary>
+    private static bool IsDateArithmetic(BinaryExpression binary)
+    {
+        var left = Nullable.GetUnderlyingType(binary.Left.Type) ?? binary.Left.Type;
+        var right = Nullable.GetUnderlyingType(binary.Right.Type) ?? binary.Right.Type;
+        return (left == typeof(DateTime) || left == typeof(DateTimeOffset) || left == typeof(TimeSpan))
+               && (right == typeof(TimeSpan) || right == left);
+    }
+
+    /// <summary>Date and time arithmetic in the database's interval type (Q-11), or a translation error where there is none.</summary>
+    private SqlExpression TranslateDateArithmetic(BinaryExpression binary, SqlExpression left, SqlExpression right)
+    {
+        if (left.TypeMapping?.Converter is not null || right.TypeMapping?.Converter is not null)
+        {
+            throw TranslationErrors.Untranslatable(binary, "date and time arithmetic is not supported on value-converted properties.");
+        }
+
+        var operatorType = binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked ? SqlBinaryOperator.Add : SqlBinaryOperator.Subtract;
+        return Sql.DateArithmetic(operatorType, left, right, binary.Type)
+               ?? throw TranslationErrors.Untranslatable(
+                   binary,
+                   "the database has no interval type, so date and time arithmetic with TimeSpan values cannot be translated.",
+                   (Nullable.GetUnderlyingType(binary.Type) ?? binary.Type) == typeof(TimeSpan)
+                       ? "Use the difference in a unit instead: (a - b).TotalDays, TotalHours, TotalMinutes, TotalSeconds or TotalMilliseconds."
+                       : "Use AddDays, AddHours, AddMinutes or AddSeconds instead (e.g. e.At.AddDays(1)).");
+    }
+
+    /// <summary>
+    /// <c>span.TotalDays</c> (Hours, Minutes, Seconds, Milliseconds) as a double, for a TimeSpan value or a date difference
+    /// <c>(a - b).TotalDays</c>, which is computed without an interval on databases that have none (SQL Server).
+    /// </summary>
+    private SqlExpression? TranslateTimeSpanTotal(MemberExpression member)
+    {
+        if (member.Expression is null || (Nullable.GetUnderlyingType(member.Expression.Type) ?? member.Expression.Type) != typeof(TimeSpan))
+        {
+            return null;
+        }
+
+        double? unitSeconds = member.Member.Name switch
+        {
+            nameof(TimeSpan.TotalDays) => 86400,
+            nameof(TimeSpan.TotalHours) => 3600,
+            nameof(TimeSpan.TotalMinutes) => 60,
+            nameof(TimeSpan.TotalSeconds) => 1,
+            nameof(TimeSpan.TotalMilliseconds) => 0.001,
+            _ => null,
+        };
+        if (unitSeconds is not { } unit)
+        {
+            return null;
+        }
+
+        SqlExpression seconds;
+        if (member.Expression is BinaryExpression { NodeType: ExpressionType.Subtract or ExpressionType.SubtractChecked } difference
+            && (Nullable.GetUnderlyingType(difference.Left.Type) ?? difference.Left.Type) is var type && (type == typeof(DateTime) || type == typeof(DateTimeOffset))
+            && (Nullable.GetUnderlyingType(difference.Right.Type) ?? difference.Right.Type) == type)
+        {
+            var (later, earlier) = (TranslateSql(difference.Left), TranslateSql(difference.Right));
+            if (later.TypeMapping?.Converter is not null || earlier.TypeMapping?.Converter is not null)
+            {
+                throw TranslationErrors.Untranslatable(member, "date and time arithmetic is not supported on value-converted properties.");
+            }
+
+            seconds = Sql.DateDifferenceSeconds(later, earlier);
+        }
+        else
+        {
+            var span = TranslateSql(member.Expression);
+            if (span.TypeMapping?.Converter is not null)
+            {
+                throw TranslationErrors.Untranslatable(member, $"'{member.Member.Name}' is not supported on a value-converted TimeSpan.");
+            }
+
+            seconds = Sql.IntervalSeconds(span);
+        }
+
+        return unit == 1
+            ? seconds
+            : Sql.MakeBinary(unit < 1 ? SqlBinaryOperator.Multiply : SqlBinaryOperator.Divide, seconds, Sql.Constant(unit < 1 ? 1000d : unit, typeof(double)), typeof(double));
     }
 
     /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>

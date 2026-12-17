@@ -86,3 +86,32 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   `Book`).
 - **Docs:** query filters docs (FLT) and REL-2: say that required navigations to filtered entities filter the
   dependents out (and recommend making the relationship optional when that is not wanted).
+
+## Q-11 Expressions that failed in the database
+
+- `bool? & bool?` / `bool? | bool?`: SQL's three-valued AND/OR (the same truth table as C#'s lifted operators), typed
+  `bool?`; as a value, PostgreSQL projects the predicate and SQL Server uses `CASE WHEN p THEN 1 WHEN NOT (p) THEN 0 END`.
+- Date and time arithmetic: PostgreSQL translates `DateTime ± TimeSpan`, `DateTime - DateTime`, `TimeSpan ± TimeSpan`
+  (and the DateTimeOffset forms) with each operand in its own store type (interval) and the result read as `TimeSpan`
+  when it is one. SQL Server has no interval type: outside the final projection these are translation errors (hint:
+  `AddDays`… or `(a - b).TotalDays`…); in the final projection they are computed on the client as usual.
+  `TimeSpan.TotalDays/TotalHours/TotalMinutes/TotalSeconds/TotalMilliseconds` translate on both providers, for a
+  TimeSpan value and for a date difference `(a - b).TotalX`: PostgreSQL `date_part('epoch', x) / n`; SQL Server
+  `CAST(DATEDIFF_BIG(microsecond, b, a) AS float) / 1e6 / n` (a `time` value from '00:00:00'). Also covers the Q-14
+  "date differences" item. SQL Server differences are counted in microseconds (sub-microsecond ticks are dropped).
+- `List<DateTime>` with Local/Unspecified values in `Contains`: not changed here; the types agent's D-23 (cf0e196 on
+  `curly-types`) applies the timestamptz Kind rules to collection elements.
+- `Min`/`Max` of `bool`: PostgreSQL `bool_and`/`bool_or`; SQL Server `CAST(MIN/MAX(CAST(x AS tinyint)) AS bit)`.
+  `Min`/`Max` of `Guid` and `byte[]` are translation errors (no MIN/MAX of uuid in PostgreSQL or of uniqueidentifier in
+  SQL Server, and the database order differs from .NET's).
+- SQL Server subqueries in aggregates and GROUP BY (Msg 130/144): an aggregate over a query whose value is a subquery
+  (`db.X.Sum(x => x.Items.Count)`, also correlated) is computed from a derived table; a subquery in a GROUP BY key or
+  in an aggregate over group rows is a translation error. New provider flag
+  `DatabaseProvider.SupportsSubqueriesInAggregates` (virtual, true; false on SQL Server). PostgreSQL is unchanged.
+- A failing aggregate over a group in a projection now reports its own reason (it used to fall back to client
+  evaluation and fail with "groups cannot be returned from a query").
+- **Docs:** providers.md (D-19): interval arithmetic and Total* support per provider; SQL Server limits (no interval
+  arithmetic in SQL, no subqueries in GROUP BY keys or group aggregates); bool Min/Max; Guid Min/Max rejected.
+  ARCHITECTURE §7 provider SPI: the new `SupportsSubqueriesInAggregates` flag and the `SqlExpressionFactory` hooks
+  `DateArithmetic`, `DateDifferenceSeconds`, `IntervalSeconds`, `CharCode` (M-1).
+- **EF Core differences (PRD §11):** EF Core pushes GROUP BY subquery keys down on SQL Server; EF Micro rejects them.
