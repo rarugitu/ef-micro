@@ -91,7 +91,7 @@ registered code; reference types still use `MakeGenericMethod` over shared canon
 corrected justification, reference types only); unregistered value types use `MakeGenericMethod` only under
 `RuntimeFeature.IsDynamicCodeSupported` (JIT, `[RequiresDynamicCode]` method); under NativeAOT they fail when the query
 is compiled with: "cannot create a collection of 'X' under NativeAOT ... Project the elements into a class ... or call
-GeneratedCodeRegistry.RegisterCollectionElement<X>() at startup." The incorrect IL3050 suppression and the hard-coded
+GeneratedCodeRegistry.RegisterCollectionElement<X>() at startup." The incorrect IL3050 suppression and the old hard-coded
 list of nine element types are gone. `CollectionFactory` now lives in `Query/Execution/CollectionFactory.cs`.
 
 **Verified locally:** `dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-arm64` has no warnings; the
@@ -99,14 +99,22 @@ binary passes against PostgreSQL 15, including the new section "Collections of e
 of an enum, lists of `short` and `long?` in a split query, a set of `DateOnly` from a correlated subquery). With the
 generator output disabled the same binary fails with the message above (repro of the missing native code).
 
-**Decision:** the hard-coded primitives were removed rather than kept as a fallback (user decision: replace them). So,
-under NativeAOT, a collection projection in an expression tree built at run time (not seen by the generator) now needs
-`RegisterCollectionElement<T>()` also for `int`, `long`, `Guid`, `decimal`, `DateTime`, `bool`, `double`, `int?`, which
-worked before. Projections written in C# source are all covered.
+**Decision (revised by the orchestrator, commit "G-2: Keep common value types compiled in for NativeAOT"):** common
+value types are compiled into the runtime with direct generic instantiations (no `MakeGenericMethod`), with their
+`Nullable<T>` forms: `bool`, `byte`, `short`, `int`, `long`, `float`, `double`, `decimal`, `Guid`, `DateTime`,
+`DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `char` (`CollectionFactory.CompiledIn`). So NativeAOT does not
+regress for query expressions built at run time. The generator registers only the other value types (enums, user
+structs, other BCL structs) and skips the compiled-in ones (`CollectionElementExtractor.IsCompiledIn`, kept in sync).
+Under NativeAOT, a collection projection of an enum or user struct in a query expression built at run time (not seen by
+the generator) needs `RegisterCollectionElement<T>()` or a projection into a class. The local AOT publish was not rerun
+for this change (direct instantiations only); CI's AOT sample run covers it: its `short`, `long?` and `DateOnly`
+collections now use the compiled-in code, its enum collection the generated registration.
 
 **Docs to update:**
-- `README.md` "NativeAOT notes": collections of value types projected from query expressions built at run time need
-  `GeneratedCodeRegistry.RegisterCollectionElement<T>()` (or project into a class).
-- `docs/ARCHITECTURE.md` §8 (generated code contract): add the collection element registrations.
+- `README.md` "NativeAOT notes": collections of enums or user structs projected from query expressions built at run
+  time need `GeneratedCodeRegistry.RegisterCollectionElement<T>()` (or project into a class); common value types (list
+  above) always work.
+- `docs/ARCHITECTURE.md` §8 (generated code contract): add the collection element registrations (value types other than
+  the compiled-in common ones).
 - `docs/PRD.md` §9 / D-18 (no AOT warnings, every V1 feature runs under AOT): value-type collection projections are now
   covered by the AOT sample.
