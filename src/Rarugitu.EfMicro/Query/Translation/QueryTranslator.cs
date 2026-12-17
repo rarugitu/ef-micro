@@ -260,6 +260,14 @@ internal sealed partial class QueryTranslator
         var orderings = new List<OrderingExpression>();
         foreach (var key in FlattenKey(TranslateProjection(Bind(keySelector, source.Projection)), keySelector))
         {
+            if (IsEnumStoredAsText(key))
+            {
+                throw TranslationErrors.Untranslatable(
+                    keySelector,
+                    "the enum is stored as text, so the database would order by the names alphabetically, not by the enum values.",
+                    "Store the enum as a number, or order by an expression that maps each value to its rank.");
+            }
+
             orderings.Add(new OrderingExpression(key, ascending));
         }
 
@@ -466,6 +474,14 @@ internal sealed partial class QueryTranslator
         if (operand.TypeMapping?.Converter is not null && name != nameof(Queryable.Min) && name != nameof(Queryable.Max))
         {
             throw TranslationErrors.Untranslatable(origin, $"'{name}' cannot aggregate a value-converted property.");
+        }
+
+        if (IsEnumStoredAsText(operand))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the enum is stored as text, so '{name}' would compare the names alphabetically, not the enum values.",
+                "Store the enum as a number.");
         }
 
         var nullableResult = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) is not null;

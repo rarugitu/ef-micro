@@ -56,3 +56,15 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   collation like string comparisons (case-insensitive on SQL Server's default collation: `n.Grade == 'b'` matches 'B').
 - **Docs:** providers.md / mapping docs (D-19): small integer types and char are queryable like other numbers/strings;
   the collation note for char comparisons.
+
+## Q-7 Ordering enums stored as text
+
+- **Behavior (PRD §11 "Ordering comparisons on enums stored as strings compare names | Rejected", `docs/PRD.md:436`):**
+  `OrderBy`/`OrderByDescending`/`ThenBy`/`ThenByDescending` keys (also members of an anonymous key) and `Min`/`Max`
+  over an enum stored as text throw the standard translation error ("the enum is stored as text, so the database would
+  order by the names alphabetically …"), like `<`/`>` already did. In a final projection the aggregate is not sent to
+  SQL: over a loaded collection navigation (`d.Refs.Max(r => r.Status)`) it falls back to client evaluation with C#
+  semantics, as for any untranslatable projection; over a group or a correlated subquery the query fails to translate
+  (the message is the general projection error).
+- **Docs:** the PRD §11 row already says "Rejected"; it should also name ordering and Min/Max, not only comparisons.
+  Mapping docs on `HasConversion<string>()` for enums: ordering and Min/Max are rejected.
