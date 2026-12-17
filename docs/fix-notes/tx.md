@@ -80,3 +80,26 @@ for PRD §11.
   transaction".
 - PRD TX-5: may add "`InsertRangeAsync` stays atomic when the connection does not enlist (`Enlist=false`)". No PRD §11
   entry (EF Core's `SaveChanges` behaves the same: it starts its own transaction when the connection is not enlisted).
+
+## W-6: overlapping operations in a TransactionScope
+
+**Behavior now**
+
+- While an ambient `System.Transactions` transaction is active, operations on one context instance must not overlap
+  within that transaction: the second one throws the TX-3 `InvalidOperationException` ("A second operation was started
+  on this context instance while a transaction is active (an ambient TransactionScope) ... (TX-3)") instead of opening
+  a second connection (which did not see the first one's uncommitted rows, could block on its locks until the command
+  timeout, or made the transaction distributed: `55000 prepared transactions are disabled` / `TransactionAbortedException`).
+- The guard is per ambient transaction: flows with a different ambient transaction (`RequiresNew`) or none
+  (`Suppress`, or outside any scope) may still overlap on the same context (CTX-4). A user-supplied `DbConnection` was
+  already guarded; inside a scope its error now uses the TX-3 transaction wording.
+- An enumerator that is abandoned without being disposed keeps the guard, as it already did for explicit transactions.
+
+**Docs to change**
+
+- `docs/ARCHITECTURE.md` §5 Connections, second bullet: "With a `MicroTransaction`, `UseTransaction` or an ambient
+  `TransactionScope` active, operations must not overlap: a second concurrent operation throws ... (TX-3). In a scope each
+  operation still opens its own (enlisted) connection; the guard is per ambient transaction."
+- PRD TX-3: "While a transaction is active (explicit, external or ambient), concurrent operations on the same context
+  instance throw a clear error." PRD §11 row "Context is not thread-safe | Concurrent operations are safe outside a
+  transaction": add "(an explicit, external or ambient `TransactionScope` transaction)".

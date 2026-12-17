@@ -27,12 +27,16 @@ internal interface IConnectionManager
 /// <summary>
 /// Without a transaction every operation opens its own pooled connection, so concurrent operations on one context are
 /// safe (CTX-4). With a transaction, or a user-supplied connection, operations share one connection and a concurrency
-/// guard rejects overlapping operations (TX-3). User-supplied connections are never disposed; their state is restored.
+/// guard rejects overlapping operations (TX-3). Inside an ambient <see cref="System.Transactions.TransactionScope"/> each
+/// operation opens its own enlisted connection, and a guard per ambient transaction rejects overlapping operations in
+/// the same transaction (a second connection would not see the first one's uncommitted rows, could wait on its locks,
+/// or make the transaction distributed). User-supplied connections are never disposed; their state is restored.
 /// </summary>
 internal sealed class ConnectionManager(MicroContext context) : IConnectionManager
 {
     private MicroTransaction? _transaction;
     private DbTransaction? _externalTransaction;
+    private HashSet<System.Transactions.Transaction>? _busyAmbientTransactions;
     private int _busy;
 
     public MicroTransaction? CurrentTransaction => _transaction;
@@ -54,9 +58,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         }
 
         var provider = context.Options.Provider!;
+        var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: false);
+            EnterGuard(inTransaction: ambient is not null);
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -64,11 +69,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 if (wasClosed)
                 {
                     await userConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                    enlistment = OpenedEnlistment();
+                    enlistment = ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen;
                 }
                 else
                 {
-                    enlistment = EnlistInAmbientTransaction(userConnection);
+                    enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
                 return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
@@ -80,18 +85,29 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        var connection = CreateConnection(provider);
+        if (ambient is not null)
+        {
+            EnterAmbientGuard(ambient);
+        }
+
+        DbConnection? connection = null;
         try
         {
+            connection = CreateConnection(provider);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            if (connection is not null)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
+
+            ExitAmbientGuard(ambient);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, OpenedEnlistment());
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
     }
 
     public ConnectionLease Lease()
@@ -107,9 +123,10 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         }
 
         var provider = context.Options.Provider!;
+        var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: false);
+            EnterGuard(inTransaction: ambient is not null);
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -117,11 +134,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 if (wasClosed)
                 {
                     userConnection.Open();
-                    enlistment = OpenedEnlistment();
+                    enlistment = ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen;
                 }
                 else
                 {
-                    enlistment = EnlistInAmbientTransaction(userConnection);
+                    enlistment = EnlistInAmbientTransaction(userConnection, ambient);
                 }
 
                 return new ConnectionLease(this, userConnection, null, wasClosed ? LeaseKind.SharedCloseOnRelease : LeaseKind.Shared, enlistment);
@@ -133,18 +150,25 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        var connection = CreateConnection(provider);
+        if (ambient is not null)
+        {
+            EnterAmbientGuard(ambient);
+        }
+
+        DbConnection? connection = null;
         try
         {
+            connection = CreateConnection(provider);
             connection.Open();
         }
         catch
         {
-            connection.Dispose();
+            connection?.Dispose();
+            ExitAmbientGuard(ambient);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, OpenedEnlistment());
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
     }
 
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
@@ -245,13 +269,27 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     internal void ExitGuard() => Volatile.Write(ref _busy, 0);
 
+    /// <summary>Releases the guard of the ambient transaction an operation ran in (W-6); a no-op for <see langword="null"/>.</summary>
+    internal void ExitAmbientGuard(System.Transactions.Transaction? ambient)
+    {
+        if (ambient is null || Volatile.Read(ref _busyAmbientTransactions) is not { } busy)
+        {
+            return;
+        }
+
+        lock (busy)
+        {
+            busy.Remove(ambient);
+        }
+    }
+
     /// <summary>
     /// TX-5: connections opened inside a <see cref="System.Transactions.TransactionScope"/> enlist automatically. A
     /// user-supplied connection that was already open does not, so it is enlisted explicitly (a no-op when it already is).
     /// </summary>
-    private static AmbientEnlistment EnlistInAmbientTransaction(DbConnection connection)
+    private static AmbientEnlistment EnlistInAmbientTransaction(DbConnection connection, System.Transactions.Transaction? ambient)
     {
-        if (System.Transactions.Transaction.Current is not { } ambient)
+        if (ambient is null)
         {
             return AmbientEnlistment.None;
         }
@@ -259,10 +297,6 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         connection.EnlistTransaction(ambient);
         return AmbientEnlistment.Explicit;
     }
-
-    /// <summary>How a connection just opened relates to the ambient transaction: it enlisted if its connection string allows it.</summary>
-    private static AmbientEnlistment OpenedEnlistment()
-        => System.Transactions.Transaction.Current is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen;
 
     private DbTransaction? ActiveTransaction() => _transaction?.DbTransaction ?? _externalTransaction;
 
@@ -279,15 +313,39 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         {
             throw new InvalidOperationException(
                 inTransaction
-                    ? "A second operation was started on this context instance while a transaction is active. Operations in a transaction share one connection, so await each operation before starting the next one (TX-3)."
+                    ? SecondOperationInTransaction
                     : "A second operation was started on this context instance while it uses a user-supplied DbConnection. Operations on one connection cannot overlap; await each operation before starting the next one.");
+        }
+    }
+
+    private const string SecondOperationInTransaction =
+        "A second operation was started on this context instance while a transaction is active. Operations in a transaction share one connection, so await each operation before starting the next one (TX-3).";
+
+    /// <summary>
+    /// W-6: operations in one ambient transaction must not overlap. Each opens its own connection, so a second one
+    /// would not see the first one's uncommitted rows, could wait on its locks, or make the transaction distributed.
+    /// Operations in other ambient transactions, or in none, are not affected (CTX-4).
+    /// </summary>
+    private void EnterAmbientGuard(System.Transactions.Transaction ambient)
+    {
+        var busy = Volatile.Read(ref _busyAmbientTransactions)
+                   ?? Interlocked.CompareExchange(ref _busyAmbientTransactions, [], null)
+                   ?? _busyAmbientTransactions!;
+        lock (busy)
+        {
+            if (!busy.Add(ambient))
+            {
+                throw new InvalidOperationException(
+                    "A second operation was started on this context instance while a transaction is active (an ambient TransactionScope). Each operation in the scope uses its own enlisted connection, "
+                    + "and overlapping ones would need a second connection in the same transaction, so await each operation before starting the next one (TX-3).");
+            }
         }
     }
 }
 
 internal enum LeaseKind
 {
-    /// <summary>The connection was opened for this operation and is disposed afterwards.</summary>
+    /// <summary>The connection was opened for this operation and is disposed afterwards (releasing the ambient guard, W-6).</summary>
     Owned,
 
     /// <summary>A shared (transaction or user) connection; release only exits the guard.</summary>
@@ -316,15 +374,23 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     private readonly ConnectionManager _manager;
     private readonly LeaseKind _kind;
     private readonly AmbientEnlistment _enlistment;
+    private readonly System.Transactions.Transaction? _guardedAmbientTransaction;
     private bool _released;
 
-    internal ConnectionLease(ConnectionManager manager, DbConnection connection, DbTransaction? transaction, LeaseKind kind, AmbientEnlistment enlistment)
+    internal ConnectionLease(
+        ConnectionManager manager,
+        DbConnection connection,
+        DbTransaction? transaction,
+        LeaseKind kind,
+        AmbientEnlistment enlistment,
+        System.Transactions.Transaction? guardedAmbientTransaction = null)
     {
         _manager = manager;
         Connection = connection;
         Transaction = transaction;
         _kind = kind;
         _enlistment = enlistment;
+        _guardedAmbientTransaction = guardedAmbientTransaction;
     }
 
     public DbConnection Connection { get; }
@@ -430,7 +496,15 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         switch (_kind)
         {
             case LeaseKind.Owned:
-                Connection.Dispose();
+                try
+                {
+                    Connection.Dispose();
+                }
+                finally
+                {
+                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                }
+
                 break;
             case LeaseKind.SharedCloseOnRelease:
                 try
@@ -460,7 +534,15 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         switch (_kind)
         {
             case LeaseKind.Owned:
-                await Connection.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await Connection.DisposeAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _manager.ExitAmbientGuard(_guardedAmbientTransaction);
+                }
+
                 break;
             case LeaseKind.SharedCloseOnRelease:
                 try
