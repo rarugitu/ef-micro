@@ -58,6 +58,23 @@ jobs:
       - name: Build (warnings are errors)
         run: dotnet build EfMicro.slnx -c Release --no-restore
 
+      # Every other step compiles with the newest SDK (11). Applications on the .NET 10 SDK run the source generator in
+      # the C# 14 compiler and compile its output, so build the net10.0 libraries and the sample (generated code) with
+      # the .NET 10 SDK too: no C# 15 features, no SDK 11-only MSBuild. It runs in a worktree whose global.json pins
+      # SDK 10. SourceLink is off there: the .NET 10 SDK's SourceLink rejects this repository's SHA-256 commit IDs
+      # (the packages are built with SDK 11, which accepts them).
+      - name: Build with the .NET 10 SDK (warnings are errors)
+        run: |
+          git worktree add -q --detach "$RUNNER_TEMP/sdk10" HEAD
+          cd "$RUNNER_TEMP/sdk10"
+          jq '.sdk = { version: "10.0.100", rollForward: "latestFeature", allowPrerelease: false }' global.json > global.json.tmp
+          mv global.json.tmp global.json
+          version=$(dotnet --version)
+          echo "SDK $version"
+          [[ "$version" == 10.* ]] || { echo "::error::Expected a .NET 10 SDK, got $version"; exit 1; }
+          dotnet build src/Rarugitu.EfMicro.SqlServer -c Release -p:EnableSourceLink=false
+          dotnet build samples/Rarugitu.EfMicro.AotSample -c Release -p:EnableSourceLink=false
+
       - name: Pre-pull database images
         run: |
           docker pull postgres:15 &
