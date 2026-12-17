@@ -109,6 +109,17 @@ internal sealed class ModelFinalizer
                         break;
 
                     case MemberKind.Complex:
+                        if (FindComplexCycle(type, member.Name, Unwrap(member.ClrType)) is { } cycle)
+                        {
+                            // M-7: a complex type that contains itself would need infinitely many columns.
+                            _errors.Add(
+                                $"The complex property '{type.DisplayName}.{member.Name}' contains its own type '{TypeName(Unwrap(member.ClrType))}' ({cycle}). "
+                                + "Complex types cannot be recursive (VAL-1): map the type as an entity type with a navigation, or exclude the property ([NotMapped] or Ignore).");
+                            member.Kind = MemberKind.Ignored;
+                            type.ComplexPropertyList.RemoveAll(c => c.Name == member.Name);
+                            break;
+                        }
+
                         var complex = type.ComplexPropertyList.Find(c => c.Name == member.Name)
                                       ?? type.GetOrCreateComplexProperty(member.Name, TypeDiscovery.ResolveMapped(Unwrap(member.ClrType)), explicitKind: false);
                         queue.Enqueue(complex.ComplexTypeInternal);
@@ -164,6 +175,30 @@ internal sealed class ModelFinalizer
 
         return !owner.ClrType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
             .Any(c => c.GetParameters().Any(p => string.Equals(p.Name, member.Name, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// The path (e.g. <c>Node -&gt; Child</c>) when <paramref name="complexClrType"/> is <paramref name="owner"/>'s type or
+    /// the type of one of the complex properties that contain it; otherwise <see langword="null"/>.
+    /// </summary>
+    private static string? FindComplexCycle(TypeBase owner, string memberName, Type complexClrType)
+    {
+        var path = new List<string> { memberName };
+        for (TypeBase? current = owner; current is not null; current = (current as ComplexType)?.Owner.DeclaringTypeBase)
+        {
+            if (Unwrap(current.ClrType) == complexClrType)
+            {
+                path.Insert(0, TypeName(current.ClrType));
+                return string.Join(" -> ", path);
+            }
+
+            if (current is ComplexType nested)
+            {
+                path.Insert(0, nested.Owner.Name);
+            }
+        }
+
+        return null;
     }
 
     private MemberKind Classify(TypeBase owner, MemberEntry member, Queue<TypeBase> queue)

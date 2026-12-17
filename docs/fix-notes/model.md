@@ -104,3 +104,15 @@ belong in PRD §11.
 - The generator still emits accessors for such types (harmless, unused); it was not changed.
 - **Docs:** PRD MAP-2 already lists `[NotMapped]`; the README/MAP-2 text can add "on a property or a class (the class
   is excluded unless configured with `Entity<T>()`)". Same as EF Core.
+
+## M-7 Recursive complex type never terminates
+
+- **Fix:** when member classification turns a member into a complex property, `ModelFinalizer.FindComplexCycle`
+  walks the containing complex properties up to the entity; if the member's type is already on that path, the model
+  gets a validation error ("The complex property 'Tree.Root#Node.Child' contains its own type 'Node' (Node -> Child).
+  Complex types cannot be recursive (VAL-1): map the type as an entity type with a navigation, or exclude the property
+  ([NotMapped] or Ignore).") and the member is not expanded further. Direct and indirect (Ping -> Pong -> Ping)
+  cycles are detected; the same complex type used twice side by side is fine. The generator already stopped (it
+  keeps a seen-set). Not re-run on the old code: the repro exhausts memory, which is unsafe on the shared machine.
+- **Docs:** VAL-1: "complex types can nest, but not recursively (a complex type cannot contain itself, directly or
+  through another complex type)". EF Core does not support recursive complex types either.
