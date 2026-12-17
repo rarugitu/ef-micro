@@ -536,9 +536,11 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
     /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
     /// so a failure undoes only this write and leaves the user's transaction usable. When the connection is enlisted in
-    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) the scope already provides atomicity; a
-    /// connection that did not enlist (<c>Enlist=false</c>) gets an implicit transaction like outside a scope.
-    /// Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
+    /// an ambient <see cref="System.Transactions.TransactionScope"/> (TX-5) a savepoint is used too where the provider can
+    /// send savepoint statements (PostgreSQL, where a failed statement would otherwise abort the scope's transaction);
+    /// elsewhere the scope's transaction is relied on (SQL Server: a failed statement does not abort it, but the rows of
+    /// earlier statements of the range stay in it). A connection that did not enlist (<c>Enlist=false</c>) gets an
+    /// implicit transaction like outside a scope. Disposing an uncommitted <see cref="AtomicWrite"/> rolls back.
     /// </summary>
     public async ValueTask<AtomicWrite> BeginAtomicWriteAsync(CancellationToken cancellationToken)
     {
@@ -549,7 +551,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         if (IsEnlistedInAmbientTransaction())
         {
-            return AtomicWrite.None;
+            return Provider.SupportsSavepointStatements
+                ? await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false)
+                : AtomicWrite.None;
         }
 
         DbTransaction implicitTransaction;
@@ -574,14 +578,20 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// Protects a single-statement write inside the user's transaction with a savepoint, so a failure undoes only that
     /// write and the transaction stays usable: on PostgreSQL a failed statement otherwise aborts the whole transaction.
     /// Where the provider allows it the savepoint statements travel in the write's own command
-    /// (<see cref="AtomicWrite.Wrap"/>), so a successful write costs no extra round trip. Outside a transaction nothing
-    /// is needed: one statement is atomic on its own.
+    /// (<see cref="AtomicWrite.Wrap"/>), so a successful write costs no extra round trip. The same applies to a connection
+    /// enlisted in an ambient <see cref="System.Transactions.TransactionScope"/>; there, without a
+    /// <see cref="DbTransaction"/>, only providers that send savepoint statements can protect the write (SQL Server does
+    /// not need it: a failed statement does not abort its transaction). Outside a transaction nothing is needed: one
+    /// statement is atomic on its own.
     /// </summary>
     public ValueTask<AtomicWrite> BeginStatementSavepointAsync(CancellationToken cancellationToken)
     {
         if (Transaction is not { } transaction)
         {
-            return new ValueTask<AtomicWrite>(AtomicWrite.None);
+            return new ValueTask<AtomicWrite>(
+                Provider.SupportsSavepointStatements && IsEnlistedInAmbientTransaction()
+                    ? new AtomicWrite(this, null, AtomicWriteKind.SavepointInCommand)
+                    : AtomicWrite.None);
         }
 
         return Provider.SupportsSavepointStatements
@@ -735,10 +745,16 @@ internal enum AtomicWriteKind
     Savepoint,
 
     /// <summary>
-    /// A savepoint in the user's transaction whose <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c> statements are sent in
-    /// the write's own command (<see cref="AtomicWrite.Wrap"/>); only a failure costs a round trip.
+    /// A savepoint in the user's (or the ambient) transaction whose <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>
+    /// statements are sent in the write's own command (<see cref="AtomicWrite.Wrap"/>); only a failure costs a round trip.
     /// </summary>
     SavepointInCommand,
+
+    /// <summary>
+    /// A savepoint in the ambient transaction of an enlisted connection, which has no <see cref="DbTransaction"/> to call
+    /// <see cref="DbTransaction.SaveAsync"/> on: created, released and rolled back to with savepoint statements.
+    /// </summary>
+    SavepointStatements,
 }
 
 /// <summary>
@@ -767,6 +783,13 @@ internal sealed class AtomicWrite : IAsyncDisposable
         _lease = lease;
         _transaction = transaction;
         _kind = kind;
+    }
+
+    /// <summary>Creates a <see cref="AtomicWriteKind.SavepointStatements"/> savepoint on the lease's connection.</summary>
+    internal static async ValueTask<AtomicWrite> BeginSavepointStatementAsync(ConnectionLease lease, CancellationToken cancellationToken)
+    {
+        await ExecuteAsync(lease, lease.Provider.CreateSavepointSql(SavepointName), cancellationToken).ConfigureAwait(false);
+        return new AtomicWrite(lease, null, AtomicWriteKind.SavepointStatements);
     }
 
     /// <summary>The command text to send: for <see cref="AtomicWriteKind.SavepointInCommand"/> between <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>.</summary>
@@ -820,6 +843,9 @@ internal sealed class AtomicWrite : IAsyncDisposable
             case AtomicWriteKind.Savepoint:
                 await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
                 break;
+            case AtomicWriteKind.SavepointStatements:
+                await ExecuteAsync(_lease!, _lease!.Provider.ReleaseSavepointSql(SavepointName), cancellationToken).ConfigureAwait(false);
+                break;
         }
     }
 
@@ -869,13 +895,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
             case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure):
+            case AtomicWriteKind.SavepointStatements:
                 var provider = _lease!.Provider;
                 try
                 {
-                    await using var command = _lease.CreateCommand(
-                        provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName),
-                        provider.CommandTimeout);
-                    await command.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    await ExecuteAsync(_lease, provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName), CancellationToken.None)
+                        .ConfigureAwait(false);
                     _lease.Complete();
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
@@ -886,6 +911,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
         }
+    }
+
+    private static async Task ExecuteAsync(ConnectionLease lease, string sql, CancellationToken cancellationToken)
+    {
+        await using var command = lease.CreateCommand(sql, lease.Provider.CommandTimeout);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

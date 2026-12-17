@@ -255,3 +255,29 @@ enlist in the scope (not with `Enlist=false`)".
 `AtomicWrite.None` is one instance shared by every write on every thread. `Fail` stored the first failure in it (an
 exception with inner `DbException` and key values, kept for the process lifetime) and `CommitAsync` set a flag, both
 from many threads. Now `Fail`, `CommitAsync` and `DisposeAsync` do nothing for kind `None`. Internal only; no doc change.
+
+## W-2 follow-up: savepoints for writes in a TransactionScope (PostgreSQL)
+
+**What was wrong.** On a connection enlisted in a `TransactionScope`, writes got no savepoint. On PostgreSQL a failed
+write (e.g. a duplicate key the caller catches) aborts the scope's transaction, and completing the scope then stored
+nothing, silently (Npgsql commits the enlisted transaction, PostgreSQL answers `ROLLBACK`).
+
+**Behavior now.** Where the provider sends savepoint statements (`SupportsSavepointStatements`, PostgreSQL), writes on an
+enlisted connection are protected like in a `BeginTransactionAsync` transaction: single-row writes with
+`SAVEPOINT`/`RELEASE SAVEPOINT` in their own command (no extra round trip on success), `InsertRangeAsync` with separate
+`SAVEPOINT` and `RELEASE SAVEPOINT` commands (two round trips, as `SaveAsync`/`ReleaseAsync` in a user transaction). A
+failed write undoes only itself and the scope can still complete. Npgsql runs an enlisted connection's commands in a real
+local transaction, so savepoints work there. The `SupportsSavepointStatements` XML doc now says it also applies to
+enlisted connections.
+
+**SQL Server: unchanged (reasoned, not tested locally).** An enlisted `SqlConnection` has no `DbTransaction`, so
+`SqlTransaction.Save` is not available; a raw `SAVE TRANSACTION` is not safe in general (error 627 in a distributed,
+promoted transaction). A failed statement does not abort a SQL Server transaction (unless `XACT_ABORT` is on), so
+single-row writes are fine. Remaining SQL Server gap: an `InsertRangeAsync` of more than one batch (default 42 rows) that
+fails in a later batch leaves the earlier batches' rows in the scope's transaction; if the caller catches the exception
+and completes the scope, they are committed. (Also with `XACT_ABORT ON` any failed statement dooms the transaction, which
+SqlClient reports loudly.)
+
+**Docs to change.** ARCHITECTURE §5 / PRD TX-5: "In a `TransactionScope`, a failed write undoes only itself on PostgreSQL
+(savepoint) and on SQL Server (statement atomicity); exception: on SQL Server a failed multi-batch `InsertRangeAsync`
+keeps its earlier batches in the scope's transaction, so do not complete a scope after a failed range."
