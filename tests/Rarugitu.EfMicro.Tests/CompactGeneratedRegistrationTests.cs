@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Rarugitu.EfMicro.Internal;
 
 namespace Rarugitu.EfMicro.Tests;
@@ -13,10 +14,12 @@ public sealed class CompactGeneratedRegistrationTests
 
     static CompactGeneratedRegistrationTests()
     {
-        // 'F' = NotNull, 'B' = NotNull without a setter, 'E' = Unknown with a setter, 'G' = Nullable with a setter.
+        // 'F' = NotNull, 'B' = NotNull without a setter, 'E' = Unknown with a setter, 'O' = Nullable with a setter and no
+        // attributes (2 + 4 + 8).
         GeneratedCodeRegistry.RegisterEntity(
             typeof(CompactThing),
-            "FId\0BName\0ENote\0GAlias",
+            GeneratedEntityFlags.Complete,
+            "FId\0BName\0ENote\0OAlias",
             () =>
             {
                 Interlocked.Increment(ref _accessorFactoryCalls);
@@ -33,11 +36,31 @@ public sealed class CompactGeneratedRegistrationTests
             {
                 Interlocked.Increment(ref _constructorFactoryCalls);
                 return [new GeneratedConstructor(["name"], [typeof(string)], static args => new CompactThing((string)args[0]!))];
-            },
-            isComplete: true);
+            });
 
-        GeneratedCodeRegistry.RegisterEntity(typeof(SimpleThing), "FId", static () => [], static _ => new SimpleThing(), null, isComplete: true);
-        GeneratedCodeRegistry.RegisterEntity(typeof(BareThing), "", static () => [], null, null, isComplete: false);
+        GeneratedCodeRegistry.RegisterEntity(typeof(SimpleThing), GeneratedEntityFlags.Complete | GeneratedEntityFlags.DeclaresNoAttributes, "FId", static () => [], static _ => new SimpleThing(), null);
+        GeneratedCodeRegistry.RegisterEntity(typeof(BareThing), GeneratedEntityFlags.None, "", static () => [], null, null);
+
+        // Attributes the generator vouched do not exist are not looked for; the others are.
+        GeneratedCodeRegistry.RegisterEntity(
+            typeof(AnnotatedThing),
+            GeneratedEntityFlags.Complete | GeneratedEntityFlags.DeclaresNoAttributes,
+            "NId\0NVouched\0FLooked",
+            static () =>
+            [
+                new GeneratedPropertyAccessor<AnnotatedThing, int>(nameof(AnnotatedThing.Id), static e => e.Id, static (e, v) => e.Id = v, GeneratedNullability.NotNull),
+                new GeneratedPropertyAccessor<AnnotatedThing, string>(nameof(AnnotatedThing.Vouched), static e => e.Vouched, static (e, v) => e.Vouched = v, GeneratedNullability.NotNull),
+                new GeneratedPropertyAccessor<AnnotatedThing, string>(nameof(AnnotatedThing.Looked), static e => e.Looked, static (e, v) => e.Looked = v, GeneratedNullability.NotNull),
+            ],
+            static _ => new AnnotatedThing(),
+            null);
+        GeneratedCodeRegistry.RegisterEntity(
+            typeof(TableThing),
+            GeneratedEntityFlags.Complete,
+            "NId",
+            static () => [new GeneratedPropertyAccessor<TableThing, int>(nameof(TableThing.Id), static e => e.Id, static (e, v) => e.Id = v, GeneratedNullability.NotNull)],
+            static _ => new TableThing(),
+            null);
     }
 
     [Fact]
@@ -50,8 +73,10 @@ public sealed class CompactGeneratedRegistrationTests
             [GeneratedNullability.NotNull, GeneratedNullability.NotNull, GeneratedNullability.Unknown, GeneratedNullability.Nullable],
             info.Members.Select(m => m.Nullability));
         Assert.Equal([true, false, true, true], info.Members.Select(m => m.CanSet));
+        Assert.Equal([true, true, true, false], info.Members.Select(m => m.MayHaveAttributes));
         Assert.Same(info.Members, info.Members);
         Assert.True(info.IsComplete);
+        Assert.True(info.MayHaveTypeAttributes);
     }
 
     [Fact]
@@ -94,30 +119,47 @@ public sealed class CompactGeneratedRegistrationTests
         Assert.Null(info.Constructors);
         Assert.Empty(info.Members);
         Assert.False(info.IsComplete);
+        Assert.True(info.MayHaveTypeAttributes);
+    }
+
+    [Fact]
+    public void Attributes_are_not_looked_for_where_generated_code_says_there_are_none()
+    {
+        using var db = new AnnotatedContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+
+        // The type and Vouched carry attributes the (made-up) registration says they don't: the model builder trusts it.
+        var annotated = db.Entity<AnnotatedThing>();
+        Assert.Equal("Annotated", annotated.TableName); // the set name, not [Table]
+        Assert.Equal(nameof(AnnotatedThing.Vouched), annotated.FindProperty(nameof(AnnotatedThing.Vouched))!.ColumnName);
+        Assert.Equal("looked_up", annotated.FindProperty(nameof(AnnotatedThing.Looked))!.ColumnName);
+
+        // Without the type flag, [Table] is read as usual.
+        Assert.Equal("tables", db.Entity<TableThing>().TableName);
     }
 
     [Fact]
     public void Complete_information_wins_over_incomplete_information_in_either_order()
     {
-        GeneratedCodeRegistry.RegisterEntity(typeof(RacedThing), "FId", static () => [], null, null, isComplete: true);
-        GeneratedCodeRegistry.RegisterEntity(typeof(RacedThing), "", static () => [], null, null, isComplete: false);
+        GeneratedCodeRegistry.RegisterEntity(typeof(RacedThing), GeneratedEntityFlags.Complete, "FId", static () => [], null, null);
+        GeneratedCodeRegistry.RegisterEntity(typeof(RacedThing), GeneratedEntityFlags.None, "", static () => [], null, null);
         Assert.True(GeneratedCodeRegistry.TryGetEntity<RacedThing>(out var info));
         Assert.True(info.IsComplete);
 
-        GeneratedCodeRegistry.RegisterEntity(typeof(OtherRacedThing), "", static () => [], null, null, isComplete: false);
-        GeneratedCodeRegistry.RegisterEntity(typeof(OtherRacedThing), "FId", static () => [], null, null, isComplete: true);
+        GeneratedCodeRegistry.RegisterEntity(typeof(OtherRacedThing), GeneratedEntityFlags.None, "", static () => [], null, null);
+        GeneratedCodeRegistry.RegisterEntity(typeof(OtherRacedThing), GeneratedEntityFlags.Complete, "FId", static () => [], null, null);
         Assert.True(GeneratedCodeRegistry.TryGetEntity<OtherRacedThing>(out info));
         Assert.True(info.IsComplete);
     }
 
     [Theory]
-    [InlineData("Id")] // no flags character before the name
+    [InlineData("QId")] // flags out of range (16)
     [InlineData("F")] // a flags character without a name
     [InlineData("FId\0")] // an empty entry
     [InlineData("ZId")] // flags out of range
+    [InlineData("DId")] // nullability 3 does not exist
     public void A_malformed_member_list_fails_with_a_clear_message(string members)
     {
-        GeneratedCodeRegistry.RegisterEntity(typeof(BrokenThing), members, static () => [], null, null, isComplete: true);
+        GeneratedCodeRegistry.RegisterEntity(typeof(BrokenThing), GeneratedEntityFlags.Complete, members, static () => [], null, null);
         Assert.True(GeneratedCodeRegistry.TryGetEntity<BrokenThing>(out var info));
 
         var error = Assert.Throws<InvalidOperationException>(() => info.Members);
@@ -164,5 +206,30 @@ public sealed class CompactGeneratedRegistrationTests
     public sealed class BrokenThing
     {
         public int Id { get; set; }
+    }
+
+    [Table("annotated")]
+    public sealed class AnnotatedThing
+    {
+        public int Id { get; set; }
+
+        [Column("vouched")]
+        public string Vouched { get; set; } = "";
+
+        [Column("looked_up")]
+        public string Looked { get; set; } = "";
+    }
+
+    [Table("tables")]
+    public sealed class TableThing
+    {
+        public int Id { get; set; }
+    }
+
+    public sealed class AnnotatedContext(MicroContextOptions options) : MicroContext(options)
+    {
+        public MicroSet<AnnotatedThing> Annotated { get; set; } = null!;
+
+        public MicroSet<TableThing> Tables { get; set; } = null!;
     }
 }

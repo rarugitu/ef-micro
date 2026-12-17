@@ -266,7 +266,14 @@ internal sealed class ModelFinalizer
            || _model.TypeMappingSource.FindMapping(type) is not null;
 
     private bool IsComplexType(Type type)
-        => _model.Configuration.ComplexTypes.Contains(type) || type.IsDefined(typeof(ComplexTypeAttribute), inherit: true);
+        => _model.Configuration.ComplexTypes.Contains(type) || (MayHaveTypeAttributes(type) && type.IsDefined(typeof(ComplexTypeAttribute), inherit: true));
+
+    /// <summary>
+    /// Whether <paramref name="type"/> may declare mapping attributes: <see langword="false"/> when generated code says it
+    /// and its base types declare none (<see cref="Internal.GeneratedEntityInfo.MayHaveTypeAttributes"/>).
+    /// </summary>
+    private static bool MayHaveTypeAttributes(Type type)
+        => Internal.GeneratedCodeRegistry.FindEntity(type) is not { MayHaveTypeAttributes: false };
 
     private bool IsEntityCandidate(Type type)
         => type.IsClass
@@ -280,7 +287,8 @@ internal sealed class ModelFinalizer
 
     /// <summary>A class with <c>[NotMapped]</c> that is not configured with the Fluent API (M-5).</summary>
     private bool IsNotMappedType(Type type)
-        => type.IsDefined(typeof(NotMappedAttribute), inherit: true)
+        => MayHaveTypeAttributes(type)
+           && type.IsDefined(typeof(NotMappedAttribute), inherit: true)
            && _model.FindEntityTypeInternal(type) is not { IsConfiguredExplicitly: true };
 
     /// <summary>BCL types: the <c>System</c> namespace and its children only (M-6: not <c>SystemsDomain</c>), as the generator.</summary>
@@ -296,13 +304,14 @@ internal sealed class ModelFinalizer
     {
         foreach (var entityType in _model.EntityTypeList)
         {
-            var keyless = entityType.ConfiguredIsKeyless ?? entityType.ClrType.IsDefined(typeof(KeylessAttribute), inherit: true);
+            var mayHaveAttributes = entityType.Generated is not { MayHaveTypeAttributes: false };
+            var keyless = entityType.ConfiguredIsKeyless ?? (mayHaveAttributes && entityType.ClrType.IsDefined(typeof(KeylessAttribute), inherit: true));
             if (keyless)
             {
                 continue;
             }
 
-            var names = entityType.ConfiguredKey ?? entityType.ClrType.GetCustomAttribute<PrimaryKeyAttribute>(inherit: true)?.PropertyNames;
+            var names = entityType.ConfiguredKey ?? (mayHaveAttributes ? entityType.ClrType.GetCustomAttribute<PrimaryKeyAttribute>(inherit: true)?.PropertyNames : null);
             if (names is null)
             {
                 var keyMembers = entityType.Members.Where(m => m.Kind == MemberKind.Scalar && m.HasAttribute<KeyAttribute>()).ToList();
@@ -999,7 +1008,9 @@ internal sealed class ModelFinalizer
     {
         var convention = _model.NamingConvention;
         // Precedence as in EF Core: Fluent API, then [Table] (used verbatim), then the naming convention.
-        var tableAttribute = entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
+        var tableAttribute = entityType.Generated is { MayHaveTypeAttributes: false }
+            ? null
+            : entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
         entityType.TableName = entityType.ConfiguredTableName
             ?? tableAttribute?.Name
             ?? NameRewriter.Rewrite(entityType.SetName ?? StripGenericArity(entityType.ClrType.Name), convention);

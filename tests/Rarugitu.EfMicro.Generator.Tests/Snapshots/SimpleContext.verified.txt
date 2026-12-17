@@ -41,7 +41,7 @@ namespace Rarugitu.EfMicro.Generated
         [global::System.Runtime.CompilerServices.ModuleInitializer]
         internal static void Register()
         {
-            global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(typeof(global::Blog.Post), "FId\0FTitle\0GBody", new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(EntityInfo_Blog_Post_d12e81fe.CreateAccessors), new global::System.Func<object?[], object>(EntityInfo_Blog_Post_d12e81fe.Construct_0), null, true);
+            global::Rarugitu.EfMicro.Internal.GeneratedCodeRegistry.RegisterEntity(typeof(global::Blog.Post), global::Rarugitu.EfMicro.Internal.GeneratedEntityFlags.Complete | global::Rarugitu.EfMicro.Internal.GeneratedEntityFlags.DeclaresNoAttributes, "NId\0NTitle\0OBody", new global::System.Func<global::System.Collections.Generic.IReadOnlyList<global::Rarugitu.EfMicro.Internal.GeneratedPropertyAccessor>>(EntityInfo_Blog_Post_d12e81fe.CreateAccessors), new global::System.Func<object?[], object>(EntityInfo_Blog_Post_d12e81fe.Construct_0), null);
         }
     }
 }

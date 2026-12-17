@@ -43,10 +43,12 @@ public static class GeneratedCodeRegistry
     /// <see cref="RegisterEntity{T}(GeneratedEntityInfo{T})"/>.
     /// </summary>
     /// <param name="type">The entity or complex type.</param>
+    /// <param name="flags">What the generator knows about the type itself.</param>
     /// <param name="members">
     /// The mappable members, in the order <paramref name="createProperties"/> returns their accessors, separated by
     /// <c>'\0'</c>. Each member is one flags character followed by its name; the flags character is <c>'A'</c> plus
-    /// the member's <see cref="GeneratedNullability"/> (0 to 2), plus 4 when the generated accessor can set the member.
+    /// the member's <see cref="GeneratedNullability"/> (0 to 2), plus 4 when the generated accessor can set the member,
+    /// plus 8 when no declaration of the member has attributes (<see cref="GeneratedMember.MayHaveAttributes"/>).
     /// Parsed on first use.
     /// </param>
     /// <param name="createProperties">Creates the accessors (see <see cref="GeneratedEntityInfo.Properties"/>); called once, on first use.</param>
@@ -58,19 +60,18 @@ public static class GeneratedCodeRegistry
     /// Creates the bindable constructors when <paramref name="createInstance"/> does not describe them; called once, on
     /// first use. When both are <see langword="null"/>, the constructors are inspected by reflection.
     /// </param>
-    /// <param name="isComplete">Whether the type was declared in the generating compilation (see <see cref="GeneratedEntityInfo.IsComplete"/>).</param>
     public static void RegisterEntity(
         [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+        GeneratedEntityFlags flags,
         string members,
         Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
         Func<object?[], object>? createInstance,
-        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
-        bool isComplete)
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors)
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(createProperties);
-        Register(type, new CompactGeneratedEntityInfo(type, members, createProperties, createInstance, createConstructors, isComplete));
+        Register(type, new CompactGeneratedEntityInfo(type, flags, members, createProperties, createInstance, createConstructors));
     }
 
     private static void Register(Type type, GeneratedEntityInfo info)
@@ -186,21 +187,22 @@ public abstract class GeneratedEntityInfo
         IsComplete = isComplete;
     }
 
-    /// <summary>The compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+    /// <summary>The compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?)"/>).</summary>
     private protected GeneratedEntityInfo(
         [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+        GeneratedEntityFlags flags,
         string encodedMembers,
         Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
         Func<object?[], object>? createInstance,
-        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
-        bool isComplete)
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors)
     {
         Type = type;
         _encodedMembers = encodedMembers;
         _createProperties = createProperties;
         _createInstance = createInstance;
         _createConstructors = createInstance is null ? createConstructors : null;
-        IsComplete = isComplete;
+        IsComplete = (flags & GeneratedEntityFlags.Complete) != 0;
+        MayHaveTypeAttributes = (flags & GeneratedEntityFlags.DeclaresNoAttributes) == 0;
     }
 
     /// <summary>The CLR type. Its mapping members are preserved because registration annotates the type parameter.</summary>
@@ -236,6 +238,13 @@ public abstract class GeneratedEntityInfo
     /// </summary>
     public bool IsComplete { get; }
 
+    /// <summary>
+    /// <see langword="false"/> when the generator saw that neither the type nor its base types (other than
+    /// <see cref="object"/> and <see cref="ValueType"/>) declare attributes, all of them being declared in the generating
+    /// compilation; the model builder then skips looking for mapping attributes such as <c>[Table]</c> by reflection.
+    /// </summary>
+    public bool MayHaveTypeAttributes { get; } = true;
+
     internal GeneratedMember? FindMember(string name)
     {
         foreach (var member in Members)
@@ -255,7 +264,7 @@ public abstract class GeneratedEntityInfo
         return Interlocked.CompareExchange(ref _properties, created, null) ?? created;
     }
 
-    /// <summary>Parses the compact member list (see <see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+    /// <summary>Parses the compact member list (see <see cref="GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?)"/>).</summary>
     private IReadOnlyList<GeneratedMember> ParseMembers()
     {
         var encoded = _encodedMembers!;
@@ -272,12 +281,12 @@ public abstract class GeneratedEntityInfo
             {
                 var entry = entries[i];
                 var flags = entry.Length > 1 ? entry[0] - 'A' : -1;
-                if (flags is < 0 or > 7)
+                if (flags is < 0 or > 15 || (flags & 3) == 3)
                 {
                     throw new InvalidOperationException($"EF Micro: the generated member list of '{Type.Name}' is not valid ('{entry}'). Rebuild the project with the source generator of the same EF Micro version.");
                 }
 
-                parsed[i] = new GeneratedMember(entry[1..], (GeneratedNullability)(flags & 3), (flags & 4) != 0);
+                parsed[i] = new GeneratedMember(entry[1..], (GeneratedNullability)(flags & 3), (flags & 4) != 0, mayHaveAttributes: (flags & 8) == 0);
             }
         }
 
@@ -335,19 +344,36 @@ public sealed class GeneratedEntityInfo<[DynamicallyAccessedMembers(DynamicTypes
     }
 }
 
-/// <summary>Generated metadata registered in the compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+/// <summary>Generated metadata registered in the compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?)"/>).</summary>
 internal sealed class CompactGeneratedEntityInfo(
     [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+    GeneratedEntityFlags flags,
     string members,
     Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
     Func<object?[], object>? createInstance,
-    Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
-    bool isComplete)
-    : GeneratedEntityInfo(type, members, createProperties, createInstance, createConstructors, isComplete);
+    Func<IReadOnlyList<GeneratedConstructor>>? createConstructors)
+    : GeneratedEntityInfo(type, flags, members, createProperties, createInstance, createConstructors);
+
+/// <summary>What the generator knows about an entity or complex type itself (the compact registration).</summary>
+[Flags]
+[EditorBrowsable(EditorBrowsableState.Never)]
+public enum GeneratedEntityFlags
+{
+    None = 0,
+
+    /// <summary>The type was declared in the generating compilation (<see cref="GeneratedEntityInfo.IsComplete"/>).</summary>
+    Complete = 1,
+
+    /// <summary>
+    /// The type and its base types (other than <see cref="object"/> and <see cref="ValueType"/>) are declared in the
+    /// generating compilation and declare no attributes (<see cref="GeneratedEntityInfo.MayHaveTypeAttributes"/>).
+    /// </summary>
+    DeclaresNoAttributes = 2,
+}
 
 /// <summary>A mappable member as the model builder sees it (<see cref="GeneratedEntityInfo.Members"/>).</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class GeneratedMember(string name, GeneratedNullability nullability, bool canSet)
+public sealed class GeneratedMember(string name, GeneratedNullability nullability, bool canSet, bool mayHaveAttributes = true)
 {
     public string Name { get; } = name;
 
@@ -356,6 +382,14 @@ public sealed class GeneratedMember(string name, GeneratedNullability nullabilit
 
     /// <summary>Whether the generated accessor can set the member (<see cref="PropertyAccessor.CanSet"/>).</summary>
     public bool CanSet { get; } = canSet;
+
+    /// <summary>
+    /// <see langword="false"/> when the generator saw that no declaration of the property (its overrides and the
+    /// properties it hides included) has attributes, all of them being declared in the generating compilation, and that
+    /// the property has a setter (so no backing field's attributes count either); the model builder then skips looking for
+    /// mapping attributes such as <c>[Column]</c> by reflection.
+    /// </summary>
+    public bool MayHaveAttributes { get; } = mayHaveAttributes;
 }
 
 /// <summary>The nullability annotation of a member's type, as seen by the compiler.</summary>

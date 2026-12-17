@@ -178,7 +178,7 @@ namespace Rarugitu.EfMicro.Generator
 
         /// <summary>
         /// Registers every entity and complex type of the compilation from one module initializer, in the compact form of
-        /// <c>GeneratedCodeRegistry.RegisterEntity(Type, string, ...)</c>: start-up JIT-compiles one small method instead
+        /// <c>GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, ...)</c>: start-up JIT-compiles one small method instead
         /// of one per type, and creates no generic instantiation per type (cold start, PRD §9).
         /// </summary>
         public static string EmitEntityRegistrations(IReadOnlyList<EntityModel> entities)
@@ -211,10 +211,10 @@ namespace Rarugitu.EfMicro.Generator
                 }
 
                 sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterEntity(typeof(").Append(type).Append("), ")
+                    .Append(EntityFlags(entity)).Append(", ")
                     .Append(EncodeMembers(entity.Members)).Append(", ")
                     .Append("new global::System.Func<global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor>>(").Append(className).Append(".CreateAccessors), ")
-                    .Append(createInstance).Append(", ").Append(createConstructors).Append(", ")
-                    .Append(entity.IsComplete ? "true" : "false").Append(");\n");
+                    .Append(createInstance).Append(", ").Append(createConstructors).Append(");\n");
             }
 
             sb.Append("        }\n");
@@ -222,9 +222,23 @@ namespace Rarugitu.EfMicro.Generator
             return sb.ToString();
         }
 
+        /// <summary>The <c>GeneratedEntityFlags</c> of <paramref name="entity"/>.</summary>
+        private static string EntityFlags(EntityModel entity)
+        {
+            const string Flags = Internal + "GeneratedEntityFlags.";
+            return (entity.IsComplete, entity.MayHaveTypeAttributes) switch
+            {
+                (true, false) => Flags + "Complete | " + Flags + "DeclaresNoAttributes",
+                (true, true) => Flags + "Complete",
+                (false, false) => Flags + "DeclaresNoAttributes",
+                _ => Flags + "None",
+            };
+        }
+
         /// <summary>
-        /// The members as one string literal: for each, a flags character (<c>'A'</c> + nullability + 4 when settable), then
-        /// the name; members are separated by <c>\0</c> (see <c>GeneratedCodeRegistry.RegisterEntity(Type, string, ...)</c>).
+        /// The members as one string literal: for each, a flags character (<c>'A'</c> + nullability + 4 when settable + 8
+        /// when no declaration has attributes), then the name; members are separated by <c>\0</c> (see
+        /// <c>GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, ...)</c>).
         /// </summary>
         private static string EncodeMembers(IEnumerable<MemberModel> members)
         {
@@ -247,6 +261,11 @@ namespace Rarugitu.EfMicro.Generator
                 if (member.Setter != AccessKind.None)
                 {
                     flags |= 4;
+                }
+
+                if (!member.MayHaveAttributes)
+                {
+                    flags |= 8;
                 }
 
                 sb.Append((char)('A' + flags));

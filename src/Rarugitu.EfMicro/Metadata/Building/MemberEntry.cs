@@ -38,9 +38,22 @@ internal sealed class MemberEntry(string name, Type clrType, PropertyInfo? prope
     /// <summary>Whether <see cref="Kind"/> came from Fluent API configuration (which wins over attributes and conventions).</summary>
     public bool IsKindExplicit { get; set; }
 
+    /// <summary>
+    /// <see langword="false"/> when generated code says no declaration of the member has attributes
+    /// (<see cref="Internal.GeneratedMember.MayHaveAttributes"/>): attribute lookups then skip reflection.
+    /// </summary>
+    public bool MayHaveAttributes { get; init; } = true;
+
     public T? GetAttribute<T>()
         where T : Attribute
-        => (T?)Property?.GetCustomAttribute(typeof(T), inherit: true) ?? (T?)Field?.GetCustomAttribute(typeof(T), inherit: true);
+    {
+        if (!MayHaveAttributes)
+        {
+            return null;
+        }
+
+        return (T?)Property?.GetCustomAttribute(typeof(T), inherit: true) ?? (T?)Field?.GetCustomAttribute(typeof(T), inherit: true);
+    }
 
     public bool HasAttribute<T>()
         where T : Attribute

@@ -219,10 +219,10 @@ Added by the review fixes:
 ```csharp
 public static class GeneratedCodeRegistry                    // [EditorBrowsable(Never)]; thread-safe
 {
-    static void RegisterEntity([DAM(Entity)] Type type, string members,            // what generated code calls,
-        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,            // from one [ModuleInitializer]
-        Func<object?[], object>? createInstance,                                     // per assembly
-        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors, bool isComplete);
+    static void RegisterEntity([DAM(Entity)] Type type, GeneratedEntityFlags flags, // what generated code calls,
+        string members, Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties, // from one
+        Func<object?[], object>? createInstance,                                     // [ModuleInitializer] per assembly
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors);
     static void RegisterEntity<[DAM(Entity)] T>(GeneratedEntityInfo<T> info);   // the same, from an object
     static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info) where TContext : MicroContext;
     static void RegisterContextConfigurations(Type contextType, Action<ModelBuilder> applyConfigurations); // contexts generated code can't name
@@ -238,11 +238,20 @@ Entity registration: one EfMicro.Entities.g.cs per assembly has the only [Module
   constructor factories are static methods of one EntityInfo_<type> class per type (EfMicro.Entity.<type>.g.cs),
   which EFM1010 also looks for; types generated code can't name keep a module initializer there that only
   preserves their members for reflection.
+  - flags: Complete (IsComplete) and DeclaresNoAttributes: the type and its base types (other than object and
+      ValueType) are declared in the generating compilation and declare no attributes, so the model builder skips
+      looking for [Table], [Keyless], [PrimaryKey], [NotMapped] and [ComplexType] by reflection
+      (GeneratedEntityInfo.MayHaveTypeAttributes).
   - members: one string, parsed on first use. Per member a flags character, then the name; members are
       separated by '\0'. Flags = 'A' + nullability (0 Unknown, 1 NotNull, 2 Nullable) + 4 when the accessor can
-      set the member. The runtime rejects a malformed list with an error that asks for a rebuild; it must keep
-      accepting every list an older generator emitted (a library's generated code runs against the EF Micro
-      version the application resolves, which is never older).
+      set the member + 8 when the member declares no attributes (GeneratedMember.MayHaveAttributes = false): it has
+      a setter (so no backing field's attributes count) and every property of its name in the type's hierarchy
+      (overridden and hidden declarations included) is declared in the generating compilation without attributes.
+      MemberEntry.GetAttribute then returns null without reflection. Declarations from other assemblies are never
+      vouched for, as the assembly loaded at run time may differ from the one the generator saw. The runtime rejects
+      a malformed list with an error that asks for a rebuild; it must keep accepting every list an older generator
+      emitted (a library's generated code runs against the EF Micro version the application resolves, which is
+      never older).
   - createInstance: the factory when the type's only bindable constructor is public and parameterless (the
       common case); createConstructors describes the candidates otherwise; both null = "use reflection".
 GeneratedEntityInfo<T>(members, createProperties, constructors = null, isComplete = true)

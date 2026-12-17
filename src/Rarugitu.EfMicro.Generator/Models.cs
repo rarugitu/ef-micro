@@ -84,7 +84,8 @@ namespace Rarugitu.EfMicro.Generator
         EquatableArray<ConstructorModel> Constructors,
         bool HasConstructors,
         EquatableArray<string> PreservedOperators,
-        EquatableArray<string> SuppressedDiagnostics) : IEquatable<EntityModel>;
+        EquatableArray<string> SuppressedDiagnostics,
+        bool MayHaveTypeAttributes = true) : IEquatable<EntityModel>;
 
     internal enum NullabilityKind
     {
@@ -117,7 +118,8 @@ namespace Rarugitu.EfMicro.Generator
         CollectionKind Collection,
         string? CollectionElementType,
         GenericAccessorModel? GetterGeneric = null,
-        GenericAccessorModel? SetterGeneric = null) : IEquatable<MemberModel>;
+        GenericAccessorModel? SetterGeneric = null,
+        bool MayHaveAttributes = true) : IEquatable<MemberModel>;
 
     /// <summary>
     /// An <c>[UnsafeAccessor]</c> for a member declared on a constructed generic type (a generic base class, M-4). The

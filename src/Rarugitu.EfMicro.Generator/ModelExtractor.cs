@@ -536,7 +536,56 @@ namespace Rarugitu.EfMicro.Generator
                 constructors ?? EquatableArray<ConstructorModel>.Empty,
                 constructors is not null,
                 operators.ToEquatableArray(),
-                suppressions.ToEquatableArray());
+                suppressions.ToEquatableArray(),
+                MayHaveTypeAttributes(type, compilation));
+        }
+
+        /// <summary>
+        /// Whether the runtime could find attributes on <paramref name="type"/> (looked up with <c>inherit: true</c>, so on
+        /// its base types too): <see langword="false"/> only when it and its base types (other than <c>object</c> and
+        /// <c>ValueType</c>) are declared in this compilation and declare no attributes. A type declared elsewhere counts
+        /// as having them, as the assembly loaded at run time could differ from the one referenced here.
+        /// </summary>
+        private static bool MayHaveTypeAttributes(INamedTypeSymbol type, Compilation compilation)
+        {
+            for (var current = type; current is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) }; current = current.BaseType)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly) || !current.GetAttributes().IsEmpty)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Whether the runtime could find attributes on the member <paramref name="property"/> describes: it reads them
+        /// from the most derived declaration with <c>inherit: true</c> (so from the declarations it overrides too), and
+        /// from the backing field of a property without a setter. <see langword="false"/> only when the property has a
+        /// setter and every property of that name in the type's hierarchy is declared in this compilation without attributes
+        /// (which covers overridden and hidden declarations).
+        /// </summary>
+        private static bool MayHaveAttributes(INamedTypeSymbol type, IPropertySymbol property, IMethodSymbol? setter, Compilation compilation)
+        {
+            if (setter is null)
+            {
+                return true;
+            }
+
+            for (var current = type; current is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) }; current = current.BaseType)
+            {
+                foreach (var member in current.GetMembers(property.Name))
+                {
+                    if (member is IPropertySymbol { IsIndexer: false } declaration
+                        && (!SymbolEqualityComparer.Default.Equals(declaration.ContainingAssembly, compilation.Assembly) || !declaration.GetAttributes().IsEmpty))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -678,7 +727,8 @@ namespace Rarugitu.EfMicro.Generator
                 collection,
                 elementName,
                 getterGeneric,
-                setterGeneric);
+                setterGeneric,
+                MayHaveAttributes(type, property, setter, compilation));
         }
 
         private static NullabilityKind GetNullability(IPropertySymbol property)
