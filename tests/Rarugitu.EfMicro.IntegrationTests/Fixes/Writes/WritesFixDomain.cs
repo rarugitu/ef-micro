@@ -90,6 +90,14 @@ public class WfxClientKey
     public string Name { get; set; } = "";
 }
 
+/// <summary>Updating a row to the name 'slow' takes 5 seconds (a trigger), for cancellation tests.</summary>
+public class WfxSlow
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+}
+
 /// <summary>A keyless entity mapped to a table (MAP-8, W-10).</summary>
 public class WfxKeylessRow
 {
@@ -115,6 +123,8 @@ public sealed class WfxContext(MicroContextOptions options) : MicroContext(optio
     public MicroSet<WfxClientKey> WfxClientKeys { get; set; } = null!;
 
     public MicroSet<WfxKeylessRow> WfxKeylessRows { get; set; } = null!;
+
+    public MicroSet<WfxSlow> WfxSlow { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
         => modelBuilder.Entity<WfxKeylessRow>().HasNoKey();

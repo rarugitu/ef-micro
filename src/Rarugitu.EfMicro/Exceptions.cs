@@ -18,7 +18,11 @@ public class MicroException : Exception
     }
 }
 
-/// <summary>Thrown when a write (insert, update, delete) fails in the database.</summary>
+/// <summary>
+/// Thrown when a write fails in the database: an entity write (insert, update, delete) or an
+/// <c>ExecuteUpdateAsync</c>/<c>ExecuteDeleteAsync</c>. The provider exception is the <see cref="Exception.InnerException"/>;
+/// its message is copied only with sensitive data logging.
+/// </summary>
 public class MicroUpdateException : MicroException
 {
     public MicroUpdateException()

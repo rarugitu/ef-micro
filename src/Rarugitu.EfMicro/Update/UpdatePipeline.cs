@@ -788,30 +788,9 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
     /// </summary>
     private static Exception? Wrap(Exception exception, IEntityType entityType, object? entity, string verb, bool includeProviderMessage, CancellationToken cancellationToken)
     {
-        if (exception is not DbException dbException)
-        {
-            return null;
-        }
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return new OperationCanceledException("EF Micro: the write was canceled.", dbException, cancellationToken);
-        }
-
         var subject = entity is null ? $"'{entityType.DisplayName}' entities" : $"a '{entityType.DisplayName}'";
-        return new MicroUpdateException(
-            // Provider messages can contain data (e.g. SQL Server's "The duplicate key value is (...)"), so they are copied
-            // only with sensitive data logging; the provider exception is always the inner exception.
-            includeProviderMessage
-                ? $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed: {dbException.Message}"
-                : $"EF Micro: {verb} {subject} in '{entityType.TableName}' failed ({ErrorCode(dbException)}). See the inner exception for details.",
-            entityType.ClrType,
-            KeyValues(entityType, entity),
-            dbException);
+        return WriteErrors.Wrap(exception, $"{verb} {subject} in '{entityType.TableName}'", entityType.ClrType, KeyValues(entityType, entity), includeProviderMessage, cancellationToken);
     }
-
-    private static string ErrorCode(DbException exception)
-        => exception.SqlState is { Length: > 0 } sqlState ? "SQLSTATE " + sqlState : exception.GetType().Name;
 
     private static IReadOnlyList<object> Slice<TEntity>(IReadOnlyList<TEntity> list, int offset, int count)
         where TEntity : class

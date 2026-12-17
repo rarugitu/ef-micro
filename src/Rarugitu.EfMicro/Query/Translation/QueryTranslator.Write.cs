@@ -7,7 +7,10 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// <summary>ExecuteDelete/ExecuteUpdate (WRT-5): a translatable entity query turned into a set-based command.</summary>
 internal sealed partial class QueryTranslator
 {
-    public SqlCommandExpression TranslateWrite(Expression command)
+    public SqlCommandExpression TranslateWrite(Expression command) => TranslateWrite(command, out _);
+
+    /// <summary>Translates an ExecuteDelete/ExecuteUpdate; <paramref name="entityType"/> is the entity type written.</summary>
+    public SqlCommandExpression TranslateWrite(Expression command, out IEntityType entityType)
     {
         var (queryExpression, setters) = command switch
         {
@@ -26,7 +29,7 @@ internal sealed partial class QueryTranslator
                 $"Apply {operation} to a query such as db.Orders.Where(...), before any Select.");
         }
 
-        var entityType = entity.EntityType;
+        entityType = entity.EntityType;
         if (entityType.IsView)
         {
             throw TranslationErrors.Untranslatable(queryExpression, $"{operation} cannot target the view '{entityType.TableName}'.");

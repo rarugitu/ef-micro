@@ -145,10 +145,10 @@ internal sealed class QueryPipeline : IQueryPipeline
         var compilationContext = new QueryCompilationContext(services);
         var preprocessed = new QueryPreprocessor(compilationContext).Process(command);
         var translator = new QueryTranslator(compilationContext);
-        var sqlCommand = translator.TranslateWrite(preprocessed);
+        var sqlCommand = translator.TranslateWrite(preprocessed, out var entityType);
         sqlCommand = (SqlCommandExpression)new TypeMappingFinalizer(services.Provider.SqlExpressionFactory).Visit(sqlCommand)!;
         sqlCommand = WritePlan.PostProcess(sqlCommand, services.Provider);
-        return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray());
+        return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray(), entityType);
     }
 
     /// <summary>

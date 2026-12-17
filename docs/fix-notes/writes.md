@@ -40,3 +40,17 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
 - **Docs:** none required beyond PRD WRT-5 ("work on any query") staying true for inner joins; the docs agent may add to
   the ExecuteUpdate docs that values from navigations need a query of `Where` and inner joins only (no paging,
   DISTINCT, GROUP BY or optional navigations).
+
+## W-8 Set-based writes wrap provider errors
+
+- **Behavior:** a `DbException` from `ExecuteUpdateAsync`/`ExecuteDeleteAsync` is now thrown as `MicroUpdateException`
+  ("EF Micro: ExecuteUpdate on 'Order' ('Orders') failed (SQLSTATE 23514). See the inner exception for details.") with
+  the provider exception as `InnerException`, `EntityType` set and empty `KeyValues`. As for entity writes, the provider
+  message is copied only with `EnableSensitiveDataLogging()`, and a provider error caused by cancellation becomes
+  `OperationCanceledException`; other exceptions (including `OperationCanceledException`) pass through unchanged. The
+  error is still logged (DIA-1) before it is wrapped. Shared code: `Update/WriteErrors.cs`.
+- **Docs:** ARCHITECTURE §7 "Writes": the sentence "Provider errors are wrapped in `MicroUpdateException` …" applies to
+  `ExecuteUpdate`/`ExecuteDelete` too (say so). The `MicroUpdateException` XML/API docs and any README error-handling
+  section: "thrown when a write (entity write or ExecuteUpdate/ExecuteDelete) fails in the database".
+- **PRD §11:** EF Core throws the raw provider exception from `ExecuteUpdate`/`ExecuteDelete`; EF Micro wraps it in
+  `MicroUpdateException` (catch that, or inspect `InnerException`).

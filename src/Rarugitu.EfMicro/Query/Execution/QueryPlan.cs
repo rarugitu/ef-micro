@@ -296,9 +296,16 @@ internal sealed class WritePlan
     private readonly GeneratedSql? _sql;
     private readonly DatabaseProvider _provider;
 
-    public WritePlan(SqlCommandExpression command, DatabaseProvider provider, RuntimeParameter[] runtimeParameters)
+    public WritePlan(SqlCommandExpression command, DatabaseProvider provider, RuntimeParameter[] runtimeParameters, Metadata.IEntityType? entityType = null)
     {
         Command = command;
+        EntityType = entityType;
+        (Operation, TableName) = command switch
+        {
+            UpdateFromQueryCommand update => ("UPDATE", update.Target.Name),
+            DeleteFromQueryCommand delete => ("DELETE", delete.Target.Name),
+            _ => ("EXECUTE", null),
+        };
         _provider = provider;
         RuntimeParameters = runtimeParameters;
         var generator = provider.CreateQuerySqlGenerator();
@@ -311,6 +318,15 @@ internal sealed class WritePlan
     }
 
     public SqlCommandExpression Command { get; }
+
+    /// <summary>The entity type written, when known.</summary>
+    public Metadata.IEntityType? EntityType { get; }
+
+    /// <summary><c>UPDATE</c> or <c>DELETE</c>, for diagnostics.</summary>
+    public string Operation { get; }
+
+    /// <summary>The table written.</summary>
+    public string? TableName { get; }
 
     public string ParameterPrefix { get; }
 

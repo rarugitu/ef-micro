@@ -277,11 +277,26 @@ internal static class QueryExecutor
         catch (Exception e)
         {
             logger.CommandError(command, start, e);
+            if (WrapWriteError(e, plan, context, cancellationToken) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
             throw;
         }
 
         logger.CommandExecuted(command, start, affected);
         return affected;
+    }
+
+    /// <summary>W-8: provider errors of ExecuteUpdate/ExecuteDelete become <see cref="MicroUpdateException"/>, as for entity writes.</summary>
+    private static Exception? WrapWriteError(Exception exception, WritePlan plan, MicroContext context, CancellationToken cancellationToken)
+    {
+        var verb = plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate";
+        var what = plan.EntityType is { } entityType
+            ? $"{verb} on '{entityType.DisplayName}' ('{plan.TableName}')"
+            : $"{verb} on '{plan.TableName}'";
+        return Update.WriteErrors.Wrap(exception, what, plan.EntityType?.ClrType, null, context.Options.IsSensitiveDataLoggingEnabled, cancellationToken);
     }
 
     // ------------------------------------------------------------------ single results
