@@ -1428,11 +1428,45 @@ internal sealed partial class QueryTranslator
             return Sql.Like(match, pattern, escape is null ? null : Sql.ApplyTypeMapping(escape, match.TypeMapping));
         }
 
+        if (method.DeclaringType == typeof(string) && method.GetParameters().Any(p => p.ParameterType == typeof(StringComparison)))
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                "string methods with a StringComparison argument cannot be translated: the database compares text with the column's collation.",
+                "Remove the StringComparison argument (case sensitivity then follows the collation), or compare ToUpper()/ToLower() values.");
+        }
+
         if (method.DeclaringType == typeof(string) && !method.IsStatic && call.Object is not null && call.Arguments.Count == 1
-            && call.Arguments[0].Type == typeof(string)
+            && (call.Arguments[0].Type == typeof(string) || call.Arguments[0].Type == typeof(char))
             && method.Name is nameof(string.Contains) or nameof(string.StartsWith) or nameof(string.EndsWith))
         {
             return TranslateStringMatch(method.Name, TranslateSql(call.Object), call.Arguments[0]);
+        }
+
+        // string.Compare(a, b) and a.CompareTo(b): -1, 0 or 1 by the database collation.
+        if (method.DeclaringType == typeof(string) && method.ReturnType == typeof(int)
+            && ((method.Name == nameof(string.Compare) && method.IsStatic && call.Arguments.Count == 2)
+                || (method.Name == nameof(string.CompareTo) && !method.IsStatic && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(string))))
+        {
+            var (a, b) = method.IsStatic ? (call.Arguments[0], call.Arguments[1]) : (call.Object!, call.Arguments[0]);
+            return CompareStrings(TranslateSql(a), TranslateSql(b));
+        }
+
+        // s[i]: the one-character substring at i.
+        if (method.DeclaringType == typeof(string) && method.Name == "get_Chars" && call.Object is not null && call.Arguments.Count == 1)
+        {
+            var text = TranslateSql(call.Object);
+            var index = TranslateSql(call.Arguments[0]);
+            if (text.TypeMapping?.Converter is null && index.TypeMapping?.Converter is null)
+            {
+                foreach (var translator in _context.Provider.MethodTranslators)
+                {
+                    if (translator.Translate(text, SubstringMethod, [index, Sql.Constant(1, typeof(int))], Sql) is { } substring)
+                    {
+                        return Sql.Convert(substring, call.Type, MappingFor(call, typeof(char)));
+                    }
+                }
+            }
         }
 
         if (method.Name == nameof(object.Equals) && method.ReturnType == typeof(bool))
@@ -1476,6 +1510,19 @@ internal sealed partial class QueryTranslator
             arguments[i] = TranslateSql(call.Arguments[i]);
         }
 
+        // char overloads of string methods (IndexOf('a'), Replace('a', 'b'), Trim('a')): the char as a one-character string.
+        if (method.DeclaringType == typeof(string) && !method.IsStatic)
+        {
+            var parameters = method.GetParameters();
+            for (var i = 0; i < arguments.Length; i++)
+            {
+                if (parameters[i].ParameterType == typeof(char))
+                {
+                    arguments[i] = CharAsText(arguments[i], call.Arguments[i]);
+                }
+            }
+        }
+
         if (instance?.TypeMapping?.Converter is null && arguments.All(a => a.TypeMapping?.Converter is null))
         {
             foreach (var translator in _context.Provider.MethodTranslators)
@@ -1491,6 +1538,51 @@ internal sealed partial class QueryTranslator
             call,
             $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.",
             "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+    }
+
+    private static readonly MethodInfo SubstringMethod = typeof(string).GetMethod(nameof(string.Substring), [typeof(int), typeof(int)])!;
+
+    /// <summary>A char argument as a one-character string.</summary>
+    private SqlExpression CharAsText(SqlExpression value, Expression argument)
+        => value switch
+        {
+            SqlConstantExpression { Value: char c } => new SqlConstantExpression(c.ToString(), typeof(string), null),
+            SqlConstantExpression { Value: null } => new SqlConstantExpression(null, typeof(string), null),
+            _ when argument is QueryParameterExpression parameter => DerivedParameter(parameter, "text", typeof(string), v => v.ToString()),
+            _ => Sql.Convert(value, typeof(string), _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string))),
+        };
+
+    /// <summary>
+    /// <c>string.Compare(a, b)</c>: <c>CASE WHEN a = b THEN 0 WHEN a &lt; b THEN -1 ELSE 1 END</c> with C#'s nulls (null sorts
+    /// first). The order is the database collation's, as for the other string comparisons.
+    /// </summary>
+    private SqlExpression CompareStrings(SqlExpression left, SqlExpression right)
+    {
+        var mapping = left.TypeMapping ?? right.TypeMapping ?? _context.SqlFactory.TypeMappingSource.FindMapping(typeof(string));
+        left = Sql.ApplyTypeMapping(left, mapping)!;
+        right = Sql.ApplyTypeMapping(right, mapping)!;
+        var intMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(int));
+        SqlConstantExpression Number(int value) => new(value, typeof(int), intMapping);
+        var (leftNullable, rightNullable) = (SqlNullability.IsNullable(left), SqlNullability.IsNullable(right));
+        var clauses = new List<CaseWhenClause>();
+        if (leftNullable && rightNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.AndAlso(Sql.IsNull(left), Sql.IsNull(right)), Number(0)));
+        }
+
+        if (leftNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.IsNull(left), Number(-1)));
+        }
+
+        if (rightNullable)
+        {
+            clauses.Add(new CaseWhenClause(Sql.IsNull(right), Number(1)));
+        }
+
+        clauses.Add(new CaseWhenClause(Sql.Equal(left, right), Number(0)));
+        clauses.Add(new CaseWhenClause(Sql.LessThan(left, right), Number(-1)));
+        return Sql.Case(clauses, Number(1));
     }
 
     private static Expression UnwrapObjectConversion(Expression expression)
@@ -1593,8 +1685,9 @@ internal sealed partial class QueryTranslator
         var factory = Sql;
         switch (value)
         {
-            case SqlConstantExpression { Value: string text }:
+            case SqlConstantExpression { Value: string or char } constant:
             {
+                var text = constant.Value.ToString()!;
                 var escaped = factory.EscapeLikePattern(text);
                 var pattern = Wrap(kind, escaped);
                 var escape = escaped != text ? factory.LikeEscapeCharacter : null;
@@ -1611,7 +1704,12 @@ internal sealed partial class QueryTranslator
                 var pattern = _context.AddRuntimeParameter(
                     name,
                     typeof(string),
-                    (_, values) => values.GetValueOrDefault(sourceName) is string s ? Wrap(kind, factory.EscapeLikePattern(s)) : null,
+                    (_, values) => values.GetValueOrDefault(sourceName) switch
+                    {
+                        string s => Wrap(kind, factory.EscapeLikePattern(s)),
+                        char c => Wrap(kind, factory.EscapeLikePattern(c.ToString())),
+                        _ => null,
+                    },
                     parameter.IsNullable);
                 var escape = factory.LikeEscapeCharacter;
                 return factory.Like(instance, pattern, escape is null ? null : factory.ApplyTypeMapping(escape, instance.TypeMapping));
@@ -1803,7 +1901,13 @@ internal sealed partial class QueryTranslator
     private Expression TranslateSingleResultReference(MethodCallExpression call)
     {
         var query = TranslateSequence(call);
-        var owner = FindOwner(call.Arguments[0]) ?? throw TranslationErrors.Untranslatable(call, "this single-result subquery has no outer query to attach to.");
+        // A subquery over another set (db.Customers.First(c => c.Id == o.CustomerId)) attaches to the query of the
+        // outer row it is correlated with.
+        var owner = FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call)
+                    ?? throw TranslationErrors.Untranslatable(
+                        call,
+                        "this single-result subquery is not correlated with the outer query.",
+                        "Run it as a separate query before this one, or select the value in the subquery: db.X.Where(...).Select(x => x.Name).First().");
         if (query.Projection is ScalarBinding)
         {
             return new ScalarBinding(ToScalarSql(query, call), call.Type);
@@ -1835,6 +1939,14 @@ internal sealed partial class QueryTranslator
         }
     }
 
+    /// <summary>The one outer query whose entities <paramref name="expression"/> refers to; <see langword="null"/> when none or several.</summary>
+    private static ShapedQuery? FindCorrelatedOwner(Expression expression)
+    {
+        var finder = new OwnerFinder();
+        finder.Visit(expression);
+        return finder.Ambiguous ? null : finder.Owner;
+    }
+
     private static ShapedQuery? FindEntityOwner(Expression expression)
     {
         var finder = new OwnerFinder();
@@ -1846,11 +1958,15 @@ internal sealed partial class QueryTranslator
     {
         public ShapedQuery? Owner { get; private set; }
 
+        /// <summary>Entities of more than one query were found.</summary>
+        public bool Ambiguous { get; private set; }
+
         public override Expression? Visit(Expression? node)
         {
             if (node is EntityBinding entity)
             {
                 Owner ??= entity.Owner;
+                Ambiguous |= !ReferenceEquals(Owner, entity.Owner);
                 return node;
             }
 
@@ -1946,6 +2062,21 @@ internal sealed partial class QueryTranslator
                 return name == nameof(Enumerable.Any) ? Sql.GreaterThan(count, Sql.Constant(0, typeof(int))) : count;
             }
 
+            case nameof(Enumerable.All) when call.Arguments.Count == 2:
+            {
+                // No row of the group fails the condition: COUNT(CASE WHEN cond THEN NULL ELSE 1 END) = 0 (a NULL
+                // condition fails, as C# reads it as false).
+                var condition = TranslatePredicate(Bind(GetLambda(call, 1), element));
+                var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+                SqlExpression failing = Sql.Case([new CaseWhenClause(condition, new SqlConstantExpression(null, typeof(int), one.TypeMapping))], one);
+                if (predicate is not null)
+                {
+                    failing = CaseWhen(predicate, failing);
+                }
+
+                return Sql.Equal(Sql.Count(isLong: false, failing), Sql.Constant(0, typeof(int)));
+            }
+
             case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average):
             {
                 var valueExpression = call.Arguments.Count == 2 ? TranslateProjection(Bind(GetLambda(call, 1), element)) : element;
@@ -1967,7 +2098,7 @@ internal sealed partial class QueryTranslator
                 throw TranslationErrors.Untranslatable(
                     call,
                     $"'{name}' cannot be applied to the elements of a group.",
-                    "Use Count, LongCount, Sum, Min, Max, Average or Any on groups.");
+                    "Use Count, LongCount, Sum, Min, Max, Average, Any or All on groups.");
         }
     }
 

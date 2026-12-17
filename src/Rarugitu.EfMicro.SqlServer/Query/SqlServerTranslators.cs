@@ -169,10 +169,13 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
         var mapping = instance.TypeMapping;
         switch (name)
         {
-            case nameof(string.ToUpper) when arguments.Count == 0:
+            case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
                 return f.Function("UPPER", [instance], typeof(string), mapping);
-            case nameof(string.ToLower) when arguments.Count == 0:
+            case nameof(string.ToLower) or nameof(string.ToLowerInvariant) when arguments.Count == 0:
                 return f.Function("LOWER", [instance], typeof(string), mapping);
+            case nameof(string.Trim) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                // TRIM(chars FROM x) (SQL Server 2017); TrimStart/TrimEnd(char) would need SQL Server 2022's LTRIM/RTRIM(x, chars).
+                return new SqlTemplateExpression("TRIM({0} FROM {1})", [f.ApplyTypeMapping(arguments[0], mapping)!, instance], typeof(string), mapping);
             case nameof(string.Trim) when arguments.Count == 0:
                 return f.Function("LTRIM", [f.Function("RTRIM", [instance], typeof(string), mapping)], typeof(string), mapping);
             case nameof(string.TrimStart) when arguments.Count == 0:

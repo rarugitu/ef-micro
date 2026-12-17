@@ -146,6 +146,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         var preprocessed = new QueryPreprocessor(compilationContext).Process(command);
         var translator = new QueryTranslator(compilationContext);
         var sqlCommand = translator.TranslateWrite(preprocessed);
+        compilationContext.ValidateIgnoredQueryFilters();
         sqlCommand = (SqlCommandExpression)new TypeMappingFinalizer(services.Provider.SqlExpressionFactory).Visit(sqlCommand)!;
         sqlCommand = WritePlan.PostProcess(sqlCommand, services.Provider);
         return new WritePlan(sqlCommand, services.Provider, compilationContext.RuntimeParameters.Values.ToArray());
@@ -245,7 +246,11 @@ internal sealed class QueryPipeline : IQueryPipeline
         var preprocessed = new QueryPreprocessor(compilationContext).Process(query);
         var translator = new QueryTranslator(compilationContext);
         var shaped = translator.Translate(preprocessed);
-        return new PlanCompiler(translator).Compile(shaped);
+        var plan = new PlanCompiler(translator).Compile(shaped);
+
+        // After the plan: Include joins (built by the plan compiler) apply filters too.
+        compilationContext.ValidateIgnoredQueryFilters();
+        return plan;
     }
 }
 

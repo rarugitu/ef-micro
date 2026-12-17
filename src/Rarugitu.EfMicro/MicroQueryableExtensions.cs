@@ -355,7 +355,11 @@ public static class MicroQueryableExtensions
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(IgnoreQueryFilters).Method, source);
 
-    /// <summary>Disables the named global query filters for this query (FLT-4).</summary>
+    /// <summary>
+    /// Disables the named global query filters for this query (FLT-4). Each name must be the name of a filter of an
+    /// entity type the query uses; otherwise running the query throws <see cref="InvalidOperationException"/>
+    /// listing the filter names that are known.
+    /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source, IReadOnlyCollection<string> filterKeys)
         where TEntity : class
     {

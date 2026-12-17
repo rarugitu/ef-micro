@@ -146,3 +146,43 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
     rounds half to even by default.
 - **Docs:** providers.md (D-19) function table: enum/bool to text, `(char)n`, Convert.ToInt32 rounding; PRD §11 rows for
   the documented differences above.
+
+## Q-14 Missing translations and poor messages
+
+- **Translated now (both providers):**
+  - `string.Compare(a, b)`, `a.CompareTo(b)`: `CASE WHEN a = b THEN 0 WHEN a < b THEN -1 ELSE 1 END`, with C#'s nulls
+    (null sorts first, two nulls are equal) when a side is nullable. Order follows the column collation, like `<`/`>`
+    on strings. Overloads with `ignoreCase`/culture are not translated.
+  - `char` overloads: `Contains/StartsWith/EndsWith(char)` (LIKE with an escaped one-character pattern; a captured char
+    becomes a derived parameter), `IndexOf(char)`, `Replace(char, char)`, `Trim(char)` (`btrim(x, 'c')` /
+    `TRIM('c' FROM x)`, SQL Server 2017+). `TrimStart/TrimEnd(char)` translate on PostgreSQL (`ltrim`/`rtrim`);
+    SQL Server needs 2022's `LTRIM(x, chars)`, so there they are evaluated on the client in the final projection and
+    are a translation error elsewhere. `Trim(params char[])` with several chars is not translated.
+  - `s[i]` → `substring(s, i + 1, 1)` cast to the char mapping.
+  - `ToUpperInvariant`/`ToLowerInvariant` → `upper`/`lower` (`UPPER`/`LOWER`).
+  - `g.All(pred)` (also after `g.Where(...)`) in a group projection → `COUNT(CASE WHEN pred THEN NULL ELSE 1 END) = 0`
+    (a NULL condition fails, as in C#).
+  - A single-result subquery over another set used through its members
+    (`db.Customers.First(c => c.Id == o.CustomerId).Name`) joins to the query of the outer row it is correlated with
+    (LEFT JOIN LATERAL / OUTER APPLY). If it refers to rows of several outer queries, or none, the error now says it
+    "is not correlated with the outer query" and suggests a fix.
+  - Already fixed by earlier tasks: `c.Name + '!'` (Q-12), `~n.I` (Q-4), date differences `.TotalDays`/`TotalHours`/
+    `TotalMinutes`/`TotalSeconds`/`TotalMilliseconds` (Q-11), `Sum` of byte (M-1).
+- **Clear errors now:**
+  - String methods with a `StringComparison` argument: "cannot be translated: the database compares text with the
+    column's collation" with a hint (EF Core also rejects them).
+  - `FindAsync(null)` → `ArgumentNullException`; `FindAsync(new object?[] { null })` → `ArgumentException` naming the
+    key part (was a wrapped `NullReferenceException`).
+  - `IgnoreQueryFilters(names)` with a name that no entity type in the query has as a filter name throws
+    `InvalidOperationException` when the query is compiled, listing the named filters of the entity types in the query
+    (checked after the plan, so filters applied by Include count). EF Core ignores unknown names silently.
+- **Not translated, clear error kept:** `.ToArray()` in a collection projection ("arrays are not supported as collection
+  projections. Use ToList() (or ToHashSet())"). Collections are created when the parent row is shaped and filled while
+  later rows stream; an array would need the element count first, i.e. deferring the parent's construction in the
+  shaper. EF Core supports it.
+- **Docs:** providers.md (D-19) function table: Compare/CompareTo, char overloads, indexer, invariant casing,
+  `Trim(char)` (SQL Server 2017+), `TrimStart/TrimEnd(char)` PostgreSQL only, `g.All`; README/querying docs: a
+  correlated `First()` over another set in a projection; `IgnoreQueryFilters(names)` validates names (FLT-4 text);
+  `FindAsync` argument exceptions.
+- **EF Core differences (PRD §11):** unknown `IgnoreQueryFilters` names throw (EF Core ignores them); `.ToArray()`
+  inside a projection is rejected (EF Core supports it); `TrimStart/TrimEnd(char)` not translated on SQL Server.

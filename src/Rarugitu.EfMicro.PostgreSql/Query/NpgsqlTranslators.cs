@@ -172,10 +172,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
         var mapping = instance.TypeMapping;
         switch (name)
         {
-            case nameof(string.ToUpper) when arguments.Count == 0:
+            case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
                 return f.Function("upper", [instance], typeof(string), mapping);
-            case nameof(string.ToLower) when arguments.Count == 0:
+            case nameof(string.ToLower) or nameof(string.ToLowerInvariant) when arguments.Count == 0:
                 return f.Function("lower", [instance], typeof(string), mapping);
+            case nameof(string.Trim) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("btrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
+            case nameof(string.TrimStart) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("ltrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
+            case nameof(string.TrimEnd) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("rtrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
             case nameof(string.Trim) when arguments.Count == 0:
                 return f.Function("btrim", [instance], typeof(string), mapping);
             case nameof(string.TrimStart) when arguments.Count == 0:
