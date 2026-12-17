@@ -132,3 +132,24 @@ usable there: the stub exists only for types generated code cannot name.
 **Docs to change.** `docs/PRD.md` MAP-6 and `docs/ARCHITECTURE.md` §8 (Properties: "[UnsafeAccessor] for
 private/protected/init setters ...") : add "including members declared on generic base classes (through a generic
 accessor class); members of base classes from other assemblies that the generator cannot see use reflection".
+
+## A-4: driver dependencies of the 10.x packages
+
+**Behavior now.** `Rarugitu.EfMicro.PostgreSql` 10.x depends on `Npgsql` 10.0.4 (latest 10.0.x; the version
+`Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 uses) instead of 11.0.0. `Rarugitu.EfMicro.SqlServer` 10.x depends on
+`Microsoft.Data.SqlClient` 6.1.8 (what `Microsoft.EntityFrameworkCore.SqlServer` 10.0.16 depends on) instead of 8.0.0.
+Both are minimum versions (NuGet default), like EF Core's own dependencies. Checked: `dotnet list package
+--include-transitive` on both providers and a packed consumer app that also references
+`Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 and `Microsoft.EntityFrameworkCore.SqlServer` 10.0.16 resolves Npgsql
+10.0.4, SqlClient 6.1.8 and `Microsoft.Extensions.*` 10.0.16; nothing 11.x. Nuspecs: PostgreSql → `Npgsql 10.0.4`,
+SqlServer → `Microsoft.Data.SqlClient 6.1.8`. The `Microsoft.Bcl.Cryptography` security pin is removed: SqlClient 6.1.8
+does not depend on it, and `dotnet list package --vulnerable --include-transitive` reports nothing without it. All code
+builds against the older drivers and the full suite passes (PostgreSQL integration tests on Npgsql 10.0.4; SQL Server
+tests run only in CI, so SqlClient 6.1.8 at run time is confirmed only there).
+
+**Rule (for RELEASING.md / README "Packages").** Each package major follows the .NET major, and so do the driver
+majors: the 10.x packages use the driver majors EF Core 10 uses (Npgsql 10, SqlClient 6.1); the 11.x packages move to
+the EF Core 11 ones.
+
+**Docs to change.** README and `docs/PRD.md` wherever the driver versions are named (Npgsql 11 / SqlClient 8 → Npgsql
+10.0.x / SqlClient 6.1.x for the 10.x packages); `docs/RELEASING.md` if it mentions the crypto pin.
