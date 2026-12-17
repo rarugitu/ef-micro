@@ -67,6 +67,17 @@ internal sealed partial class QueryTranslator
             translatedSetters.Add((column, value));
         }
 
+        // CON-2 (W-7): an application-managed version counter is incremented like UpdateAsync does, unless a setter sets
+        // it explicitly, so an UpdateAsync of an entity read before this statement fails with a concurrency conflict.
+        if (setters is not null
+            && entityType.ConcurrencyToken is { ConcurrencyTokenKind: ConcurrencyTokenKind.VersionCounter } counter
+            && entity.Columns[counter] is ColumnExpression counterColumn
+            && !translatedSetters.Any(s => s.Column.Name == counterColumn.Name && s.Column.TableAlias == counterColumn.TableAlias))
+        {
+            var one = Sql.Constant(counter.ClrType == typeof(long) ? 1L : 1, counter.ClrType, counter.TypeMapping);
+            translatedSetters.Add((counterColumn, Sql.MakeBinary(SqlBinaryOperator.Add, counterColumn, one)));
+        }
+
         // TagWith (QRY-12): the tags travel on the command's source and are rendered before the statement (W-9).
         IReadOnlyList<string> tags = _context.Tags.ToArray();
         var select = query.Select;

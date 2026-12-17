@@ -162,6 +162,16 @@ public class WritesUnitVersioned
     public int Version { get; set; }
 }
 
+public class WritesUnitBigVersioned
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    [ConcurrencyCheck]
+    public long Version { get; set; }
+}
+
 public class WritesUnitPlain
 {
     public int Id { get; set; }
@@ -214,6 +224,8 @@ public sealed class WritesUnitContext(MicroContextOptions options) : MicroContex
     public MicroSet<WritesUnitVersioned> Versioned { get; set; } = null!;
 
     public MicroSet<WritesUnitPlain> Plain { get; set; } = null!;
+
+    public MicroSet<WritesUnitBigVersioned> BigVersioned { get; set; } = null!;
 
     public MicroSet<WritesUnitCustomer> Customers { get; set; } = null!;
 

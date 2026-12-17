@@ -73,3 +73,17 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   ExecuteUpdate/ExecuteDelete". **PRD §11:** EF Core allows `ExecuteDelete`/`ExecuteUpdate` on keyless entity types
   mapped to tables; EF Micro rejects every write to keyless types. Use a keyed entity type (or raw ADO.NET) for such
   tables.
+
+## W-7 ExecuteUpdate and version counters
+
+- **Decision (made):** `ExecuteUpdateAsync` increments the entity type's application-managed version counter
+  (`[ConcurrencyCheck]` int/long, CON-2) in the same statement (`SET … "Version" = "o"."Version" + 1`), unless a
+  `SetProperty` call sets that property itself (then the given value or expression is used as is). So an `UpdateAsync`
+  or `DeleteAsync` of an entity read before the `ExecuteUpdateAsync` fails with `MicroConcurrencyException` instead of
+  silently overwriting the set-based change. Applies to the simple and the key-subquery forms. Row versions
+  (`rowversion`/`xmin`) already change in the database by themselves. `ExecuteDeleteAsync` is unaffected.
+- **Docs:** PRD CON-2 should say the counter is also incremented by `ExecuteUpdateAsync` (unless set explicitly). PRD
+  §11 currently recommends combining `ExecuteUpdateAsync` and a token; update the wording: "`ExecuteUpdateAsync`
+  increments version counters, so later `UpdateAsync` calls with stale entities fail". **Difference from EF Core**
+  (PRD §11): EF Core's `ExecuteUpdate` does not touch concurrency tokens; EF Micro increments version counters (EF Core
+  has no client-managed counters of this kind).
