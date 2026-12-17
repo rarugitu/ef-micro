@@ -5,7 +5,7 @@ using Rarugitu.EfMicro.Storage;
 namespace Rarugitu.EfMicro;
 
 /// <summary>
-/// A transaction started with <see cref="MicroContext.BeginTransactionAsync"/> (TX-2), or the wrapper of an external
+/// A transaction started with <see cref="MicroContext.BeginTransactionAsync(CancellationToken)"/> (TX-2), or the wrapper of an external
 /// ADO.NET transaction passed to <see cref="MicroContext.UseTransaction"/> (TX-4). Every operation on the context uses it
 /// until it is committed or rolled back. Disposing a transaction the context started without committing rolls back;
 /// disposing the wrapper of an external transaction only stops the context from using it (its owner commits, rolls back

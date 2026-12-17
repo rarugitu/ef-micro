@@ -62,7 +62,7 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     public IModel Model => Services.Model;
 
     /// <summary>
-    /// The transaction every operation uses, if any: the one started with <see cref="BeginTransactionAsync"/>, or a
+    /// The transaction every operation uses, if any: the one started with <see cref="BeginTransactionAsync(CancellationToken)"/>, or a
     /// wrapper of the external transaction passed to <see cref="UseTransaction"/> (committing or rolling back the wrapper
     /// acts on the external transaction; disposing it only stops the context from using it).
     /// </summary>
@@ -99,8 +99,17 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
         return new MicroSet<TEntity>(this);
     }
 
-    /// <summary>Starts a transaction; every operation on this context uses it until it ends (TX-2).</summary>
-    public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel = IsolationLevel.Unspecified, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Starts a transaction with the database's default isolation level; every operation on this context uses it until it
+    /// ends (TX-2).
+    /// </summary>
+    public Task<MicroTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
+        => Connections.BeginTransactionAsync(IsolationLevel.Unspecified, cancellationToken);
+
+    /// <summary>
+    /// Starts a transaction with the given isolation level; every operation on this context uses it until it ends (TX-2).
+    /// </summary>
+    public Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
         => Connections.BeginTransactionAsync(isolationLevel, cancellationToken);
 
     /// <summary>

@@ -193,3 +193,18 @@ constructor parameter now fails at construction instead of silently running with
   `CurrentTransaction`; the caller still owns it.
 - `docs/ARCHITECTURE.md` §5 Connections: "`UseTransaction` wraps the external transaction in a non-owning
   `MicroTransaction` (`CurrentTransaction`)".
+
+## D-2: `BeginTransactionAsync(CancellationToken)` (code part)
+
+**Behavior now** (EF Core's shape): two overloads,
+`BeginTransactionAsync(CancellationToken cancellationToken = default)` and
+`BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)`. The PRD sample
+`await db.BeginTransactionAsync(ct)` now compiles. Source compatible for existing calls (`()`, `(level)`,
+`(level, ct)`, `(cancellationToken: ct)`); the old method keeps its binary signature (only its `isolationLevel`
+default was removed). XML crefs updated.
+
+**Docs to change (docs agent)**
+
+- `docs/ARCHITECTURE.md:66` (API listing): replace the single signature with the two overloads above.
+- `docs/PRD.md:305` TX-2: "`BeginTransactionAsync(isolationLevel?)`" → "`BeginTransactionAsync([isolationLevel], [cancellationToken])`"
+  or list both overloads. `docs/PRD.md:219` sample is now correct as is.
