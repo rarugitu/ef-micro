@@ -35,7 +35,7 @@ As of 2026-12-16, version `10.0.0-alpha` is on nuget.org. This document describe
 | Area | Status |
 |---|---|
 | §8 functional requirements | Every **Must** item is implemented and has tests on both providers. **PRV-4** (provider-specific functions such as `ILIKE`, Could) is not implemented: only `MicroFunctions.Like` exists. **DIA-3** (analyzers, Should) is partial: model errors and multiple collection Includes are reported, but not precompilation status or untranslatable expressions. |
-| §9 performance | Measured in [benchmarks.md](benchmarks.md). Query by key, 100-row list, Count and DTO projection meet the "≤ EF Core NoTracking" target. The insert, context-creation and package-size targets are met too. **Cold start misses its target:** 3.8× faster than EF Core, the target is 5×. All re-run after the review fixes (`bc6e657`). The **precompiled-query target can't be measured**, because precompilation isn't built. Benchmarks run manually, **not in CI**. |
+| §9 performance | Measured in [benchmarks.md](benchmarks.md). Query by key, 100-row list, Count and DTO projection meet the "≤ EF Core NoTracking" target. The insert, context-creation and package-size targets are met too. Cold start has no ratio target any more (the 5× target was unreachable): EF Micro is about 4.2× faster than EF Core 10 without a compiled model, about 5.3× with ReadyToRun. The other numbers were re-run after the review fixes (`bc6e657`). The **precompiled-query target can't be measured**, because precompilation isn't built. Benchmarks run manually, **not in CI**. |
 | §9 NativeAOT | The library has zero trim/AOT warnings, and the NativeAOT sample passes on PostgreSQL and SQL Server in CI. Applications can still get warnings from anonymous-type, object-initializer and array-literal query expressions, and from the SQL Server client; see the README's [NativeAOT notes](https://github.com/rarugitu/ef-micro#nativeaot-notes). |
 | §9 quality | Provider tests run against real databases in CI. **EF Core's Northwind query tests are not ported yet.** |
 | §10 architecture | Source-generated metadata, property accessors and constructor factories: done, with a reflection fallback for types the generator can't name or see. Query shapers are compiled with `Expression.Compile` under the JIT and interpreted under NativeAOT. **Build-time query precompilation with interceptors is not implemented**: every query goes through the runtime translator and its plan cache ([ARCHITECTURE.md](ARCHITECTURE.md) §8 has the design note). |
@@ -370,11 +370,13 @@ The targets below are initial values. BenchmarkDotNet measures them against real
 |---|---|
 | Precompiled query, warm (1 row by key; 100-row list) | Mean time ≤ Dapper + 5%; allocations ≤ Dapper |
 | Dynamically composed query, warm plan cache | ≤ EF Core 10 `NoTracking` (time and allocations) |
-| Cold start (context creation + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model |
+| Cold start (context creation + first query, 100-entity model) | No ratio target: measured and reported against EF Core 10 without a compiled model, and kept from regressing. The original target, ≥ 5×, was dropped as unreachable (see below). |
 | `InsertAsync` (1 row) / `InsertRangeAsync` (1,000 rows) | ≤ Dapper + 10% / ≤ EF Core 10 `AddRange` + `SaveChanges` |
 | Context instance creation | No model work; allocation-light |
 | Package size (core + one provider) | < 1 MB of IL |
 | Dependencies | Only the ADO.NET provider and `Microsoft.Extensions.*.Abstractions` (DI, Logging). The driver majors follow the .NET major, as for EF Core's providers: the 10.x packages depend on Npgsql 10.0.x and Microsoft.Data.SqlClient 6.1.x. |
+
+**Cold start, realistically.** The first query pays for the ADO.NET provider's own start-up, which no library on top of it can avoid. In the reference measurement, Npgsql alone reaches its first result in about 70 ms, Dapper in about 91 ms, EF Micro in about 114 ms and EF Core 10 in about 483 ms. That makes EF Micro about **4.2×** faster than EF Core. 5× would mean finishing within about 6 ms of Dapper while also building a 100-entity model and translating LINQ, and the remaining time is JIT compilation spread over hundreds of methods. With EF Micro's assemblies compiled ahead of time (`PublishReadyToRun`), it measured 5.3×; under NativeAOT, start-up is a few milliseconds. Numbers and analysis: [benchmarks.md](benchmarks.md#cold-start-work-fb121dd).
 
 ### Native AOT and trimming
 
