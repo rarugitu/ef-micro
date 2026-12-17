@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Npgsql;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.PostgreSql.Storage;
 using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.PostgreSql.Query;
@@ -44,7 +45,9 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
         var parameter = node.ValuesParameter!;
         var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the collection parameter '{parameter.Name}' has no type mapping.");
         AddCollectionParameter(parameter, new CollectionParameterSource(parameter.Name, CollectionParameterKind.Array, 0, mapping, SkipNulls: false));
-        var array = ParameterPrefix + parameter.Name;
+        var array = mapping is NpgsqlStringTypeMapping { IsUntyped: true }
+            ? $"CAST({ParameterPrefix}{parameter.Name} AS {mapping.StoreType}[])"
+            : ParameterPrefix + parameter.Name;
         var nullable = SqlNullability.IsNullable(node.Item);
         if (!node.IsNegated)
         {
@@ -121,9 +124,11 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
         var parameter = (NpgsqlParameter)command.CreateParameter();
         parameter.ParameterName = name;
         parameter.Value = array;
-        if (mapping.ProviderClrType == typeof(DateTime) && mapping.StoreType.StartsWith("timestamp with", StringComparison.Ordinal))
+        // Arrays have the element's column type (S-3: citext compares case-insensitively, jsonb is not text, timestamp is
+        // not timestamptz). Untyped elements are sent as text[] and cast to the column's array type in the SQL.
+        if (mapping is INpgsqlTypedMapping { NpgsqlDbType: { } elementType } && elementType != NpgsqlTypes.NpgsqlDbType.Unknown)
         {
-            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz;
+            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | elementType;
         }
 
         return parameter;

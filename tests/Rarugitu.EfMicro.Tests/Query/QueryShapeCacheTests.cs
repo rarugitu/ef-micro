@@ -126,8 +126,9 @@ public sealed class QueryShapeCacheTests
         Assert.Equal(all, allAgain);
         Assert.Equal(all, allLast);
         Assert.DoesNotContain("10", all);
-        Assert.Contains("\"Price\" < 10", cheap);
-        Assert.Contains("\"Price\" < 5", cheaper);
+        Assert.Contains("-- @__0='10'", cheap);
+        Assert.Contains("\"Price\" < @__0", cheap);
+        Assert.Contains("-- @__0='5'", cheaper);
     }
 
     [Fact]

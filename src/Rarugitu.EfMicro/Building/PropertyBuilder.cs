@@ -23,7 +23,14 @@ public class PropertyBuilder<TProperty>
         return this;
     }
 
-    /// <summary>Sets the store type, e.g. <c>nvarchar(100)</c> or <c>jsonb</c>.</summary>
+    /// <summary>
+    /// Sets the store type, e.g. <c>varchar(100)</c>, <c>decimal(19,4)</c> or <c>jsonb</c> (like <c>[Column(TypeName = ...)]</c>).
+    /// The name selects how values are sent (S-3): its facets (length, precision and scale) override <c>HasMaxLength</c>,
+    /// <c>IsUnicode</c> and <c>HasPrecision</c>, and parameters get the matching type (SQL Server <c>varchar</c>,
+    /// <c>datetime</c>, <c>money</c>, ...; PostgreSQL <c>jsonb</c>, <c>timestamp without time zone</c>, <c>date</c>, ...).
+    /// A name the provider does not know keeps the CLR type's mapping; on PostgreSQL, strings are then sent untyped
+    /// so the database reads them as the column's type (native enums, <c>citext</c>).
+    /// </summary>
     public virtual PropertyBuilder<TProperty> HasColumnType(string? typeName)
     {
         Property.ConfiguredColumnType = typeName;

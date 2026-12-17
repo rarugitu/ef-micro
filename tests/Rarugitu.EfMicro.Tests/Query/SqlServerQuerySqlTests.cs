@@ -12,9 +12,11 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Where_with_bool_column_and_literal),
             """
+            DECLARE @__0 nvarchar(100) = N'x';
+
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[IsActive] = CAST(1 AS bit) AND [a].[Name] = N'x'
+            WHERE [a].[IsActive] = CAST(1 AS bit) AND [a].[Name] = @__0
             """);
 
     [Fact]
@@ -74,9 +76,11 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Negated_conjunction_uses_De_Morgan_with_null_checks),
             """
+            DECLARE @__0 nvarchar(4000) = N'PL';
+
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[Country] <> N'PL' OR [a].[Country] IS NULL OR [a].[Rating] <= 3E0 OR [a].[Rating] IS NULL
+            WHERE [a].[Country] <> @__0 OR [a].[Country] IS NULL OR [a].[Rating] <= 3E0 OR [a].[Rating] IS NULL
             """);
 
     [Fact]
@@ -150,9 +154,12 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Contains_on_literal_array_uses_constants),
             """
+            DECLARE @__0_0 nvarchar(4000) = N'PL';
+            DECLARE @__0_1 nvarchar(4000) = N'DE';
+
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[Country] IN (N'PL', N'DE')
+            WHERE [a].[Country] IN (@__0_0, @__0_1)
             """);
 
     [Fact]
@@ -195,10 +202,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(String_matching_escapes_parameters_and_literals),
             """
             DECLARE @__name_0_contains nvarchar(100) = N'%a\%b\_c\[d%';
+            DECLARE @__0 nvarchar(100) = N'ab%';
 
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[Name] LIKE @__name_0_contains ESCAPE N'\' AND [a].[Name] LIKE N'ab%' AND RIGHT([a].[Country], LEN([a].[Name])) = [a].[Name]
+            WHERE [a].[Name] LIKE @__name_0_contains ESCAPE N'\' AND [a].[Name] LIKE @__0 AND RIGHT([a].[Country], LEN([a].[Name])) = [a].[Name]
             """);
 
     [Fact]
@@ -207,10 +215,15 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(String_functions_and_concatenation),
             """
-            SELECT UPPER([a].[Name]) AS [U], CAST(LEN([a].[Name]) AS int) AS [L], SUBSTRING([a].[Name], 2, 2) AS [S], CHARINDEX(N'x', [a].[Name]) - 1 AS [I], REPLACE([a].[Name], N'a', N'b') AS [R], LTRIM(RTRIM([a].[Name])) AS [T], CASE
+            DECLARE @__0 nvarchar(100) = N'x';
+            DECLARE @__1 nvarchar(100) = N'a';
+            DECLARE @__2 nvarchar(100) = N'b';
+            DECLARE @__3 nvarchar(100) = N'-';
+
+            SELECT UPPER([a].[Name]) AS [U], CAST(LEN([a].[Name]) AS int) AS [L], SUBSTRING([a].[Name], 2, 2) AS [S], CHARINDEX(@__0, [a].[Name]) - 1 AS [I], REPLACE([a].[Name], @__1, @__2) AS [R], LTRIM(RTRIM([a].[Name])) AS [T], CASE
                 WHEN [a].[Country] IS NULL OR [a].[Country] = N'' THEN CAST(1 AS bit)
                 ELSE CAST(0 AS bit)
-            END AS [E], [a].[Name] + N'-' + COALESCE([a].[Country], N'') + CAST([a].[Id] AS nvarchar(max)) AS [C]
+            END AS [E], [a].[Name] + @__3 + COALESCE([a].[Country], N'') + CAST([a].[Id] AS nvarchar(max)) AS [C]
             FROM [Authors] AS [a]
             """);
 
@@ -221,10 +234,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(Math_functions),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 10.0;
 
             SELECT ABS([b].[Price]) AS [A], ROUND([b].[Price], 1) AS [R], FLOOR([b].[Price]) AS [F], CASE
-                WHEN [b].[Price] >= 10.0 THEN [b].[Price]
-                ELSE 10.0
+                WHEN [b].[Price] >= @__0 THEN [b].[Price]
+                ELSE @__0
             END AS [M]
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
@@ -261,9 +275,11 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Like_function),
             """
+            DECLARE @__0 nvarchar(100) = N'%x%';
+
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[Name] LIKE N'%x%'
+            WHERE [a].[Name] LIKE @__0
             """);
 
     [Fact]
@@ -272,7 +288,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Equality_with_a_nullable_parameter),
             """
-            DECLARE @__nullName_0 nvarchar(max) = NULL;
+            DECLARE @__nullName_0 nvarchar(4000) = NULL;
 
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
@@ -285,9 +301,13 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Coalesce_and_conditional),
             """
-            SELECT COALESCE([a].[Country], N'none') AS [N], CASE
-                WHEN [a].[Rating] > 3E0 THEN N'good'
-                ELSE N'bad'
+            DECLARE @__0 nvarchar(4000) = N'none';
+            DECLARE @__1 nvarchar(4000) = N'good';
+            DECLARE @__2 nvarchar(4000) = N'bad';
+
+            SELECT COALESCE([a].[Country], @__0) AS [N], CASE
+                WHEN [a].[Rating] > 3E0 THEN @__1
+                ELSE @__2
             END AS [C]
             FROM [Authors] AS [a]
             """);
@@ -427,11 +447,12 @@ public sealed class SqlServerQuerySqlTests
             nameof(Reference_navigation_in_where_is_an_inner_join),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 nvarchar(100) = N'x';
 
             SELECT [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
             FROM [Books] AS [b]
             INNER JOIN [Authors] AS [a] ON [b].[AuthorId] = [a].[Id]
-            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = N'x'
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = @__0
             """);
 
     [Fact]
@@ -458,13 +479,14 @@ public sealed class SqlServerQuerySqlTests
             nameof(Collection_navigation_any_is_EXISTS),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 10.0;
 
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
             WHERE EXISTS (
                 SELECT 1
                 FROM [Books] AS [b]
-                WHERE [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 10.0
+                WHERE [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > @__0
             )
             """);
 
@@ -523,6 +545,7 @@ public sealed class SqlServerQuerySqlTests
             """
             DECLARE @__p_0 int = 5;
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 5.0;
 
             SELECT [a0].[Id], [a0].[Name], [a0].[Country], [a0].[IsActive], [a0].[IsVip], [a0].[Rating], [a0].[Born], [a0].[Contact_Email], [a0].[Contact_Phone], [b].[Id], [b].[AuthorId], [b].[Title], [b].[Price], [b].[Pages], [b].[IsAvailable], [b].[Genre], [b].[PublishedAt], [b].[IsDeleted], [b].[TenantId]
             FROM (
@@ -530,7 +553,7 @@ public sealed class SqlServerQuerySqlTests
                 FROM [Authors] AS [a]
                 ORDER BY [a].[Name], [a].[Id]
             ) AS [a0]
-            LEFT JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 5.0
+            LEFT JOIN [Books] AS [b] ON [a0].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > @__0
             ORDER BY [a0].[Name], [a0].[Id], [b].[Title], [b].[Id]
             """);
 
@@ -618,9 +641,10 @@ public sealed class SqlServerQuerySqlTests
             nameof(GroupBy_with_aggregates_and_conditional_count),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 10.0;
 
             SELECT [b].[AuthorId], COUNT(*) AS [Count], MAX([b].[Price]) AS [Max], COUNT(CASE
-                WHEN [b].[Price] < 10.0 THEN 1
+                WHEN [b].[Price] < @__0 THEN 1
             END) AS [Cheap]
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
@@ -683,10 +707,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(Collection_projection),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 1.0;
 
             SELECT [a].[Name], [a].[Id], [b].[Id], [b].[Title]
             FROM [Authors] AS [a]
-            LEFT JOIN [Books] AS [b] ON [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 1.0
+            LEFT JOIN [Books] AS [b] ON [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > @__0
             ORDER BY [a].[Id], [b].[Id]
             """);
 
@@ -747,10 +772,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(SelectMany_with_filtered_navigation_and_result_selector),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 3.0;
 
             SELECT [a].[Name], [b].[Title]
             FROM [Authors] AS [a]
-            INNER JOIN [Books] AS [b] ON [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 3.0
+            INNER JOIN [Books] AS [b] ON [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > @__0
             """);
 
     [Fact]
@@ -888,9 +914,11 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Complex_type_member_and_projection),
             """
+            DECLARE @__0 nvarchar(4000) = N'x';
+
             SELECT [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
-            WHERE [a].[Contact_Email] = N'x'
+            WHERE [a].[Contact_Email] = @__0
             """);
 
     [Fact]
@@ -1044,10 +1072,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(ExecuteDelete_applies_filters),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 5.0;
 
             DELETE FROM [b]
             FROM [Books] AS [b]
-            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] < 5.0;
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] < @__0;
             SELECT @@ROWCOUNT;
             """);
 
@@ -1058,11 +1087,12 @@ public sealed class SqlServerQuerySqlTests
             nameof(ExecuteDelete_with_navigation),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 nvarchar(100) = N'x';
 
             DELETE FROM [b]
             FROM [Books] AS [b]
             INNER JOIN [Authors] AS [a] ON [b].[AuthorId] = [a].[Id]
-            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = N'x';
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = @__0;
             SELECT @@ROWCOUNT;
             """);
 
@@ -1100,13 +1130,16 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Concat_keeps_constant_members_per_branch),
             """
+            DECLARE @__0 nvarchar(4000) = N'first';
+            DECLARE @__1 nvarchar(4000) = N'second';
+
             SELECT [a1].[Id], [a1].[Kind]
             FROM (
-                SELECT [a].[Id], N'first' AS [Kind]
+                SELECT [a].[Id], @__0 AS [Kind]
                 FROM [Authors] AS [a]
                 WHERE [a].[Id] = 1
                 UNION ALL
-                SELECT [a0].[Id], N'second' AS [Kind]
+                SELECT [a0].[Id], @__1 AS [Kind]
                 FROM [Authors] AS [a0]
                 WHERE [a0].[Id] = 2
             ) AS [a1]
@@ -1118,7 +1151,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Conditional_of_converted_enum_compared_with_a_column),
             """
-            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+            DECLARE @__kind_0 nvarchar(4000) = N'Workshop';
 
             SELECT [e].[Id]
             FROM [Events] AS [e]
@@ -1134,7 +1167,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(ExecuteUpdate_conditional_converted_enum),
             """
-            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+            DECLARE @__kind_0 nvarchar(4000) = N'Workshop';
 
             UPDATE [e]
             SET [e].[Kind] = CASE
@@ -1455,10 +1488,11 @@ public sealed class SqlServerQuerySqlTests
             nameof(DateTime_UTC_literal),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 datetime2 = '2020-01-01T00:00:00.0000000';
 
             SELECT [b].[Id]
             FROM [Books] AS [b]
-            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[PublishedAt] > '2020-01-01T00:00:00.0000000'
+            WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[PublishedAt] > @__0
             """);
 
     [Fact]
@@ -1668,9 +1702,10 @@ public sealed class SqlServerQuerySqlTests
             """
             DECLARE @__Value_0 decimal(10,2) = 9.5;
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 nvarchar(200) = N'!';
 
             UPDATE [b]
-            SET [b].[Price] = @__Value_0, [b].[Title] = [b].[Title] + N'!'
+            SET [b].[Price] = @__Value_0, [b].[Title] = [b].[Title] + @__0
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Pages] > 3;
             SELECT @@ROWCOUNT;
@@ -1698,7 +1733,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(ExecuteUpdate_complex_member_and_converted_value),
             """
-            DECLARE @__Value_0 nvarchar(max) = NULL;
+            DECLARE @__Value_0 nvarchar(4000) = NULL;
             DECLARE @__Value_1 int = 1;
 
             UPDATE [a]
@@ -1743,12 +1778,15 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Converted_bool_negated_and_in_conditional_projection),
             """
+            DECLARE @__0 nvarchar(4000) = N'vip';
+            DECLARE @__1 nvarchar(4000) = N'regular';
+
             SELECT CASE
                 WHEN [a].[IsVip] <> 1 THEN CAST(1 AS bit)
                 ELSE CAST(0 AS bit)
             END AS [NotVip], CASE
-                WHEN [a].[IsVip] = 1 THEN N'vip'
-                ELSE N'regular'
+                WHEN [a].[IsVip] = 1 THEN @__0
+                ELSE @__1
             END AS [Label]
             FROM [Authors] AS [a]
             """);
@@ -1821,11 +1859,12 @@ public sealed class SqlServerQuerySqlTests
             nameof(Count_with_predicate_over_navigation),
             """
             DECLARE @__ef_filter_TenantId_0 int = 1;
+            DECLARE @__0 decimal(10,2) = 10.0;
 
             SELECT (
                 SELECT COUNT(*)
                 FROM [Books] AS [b]
-                WHERE [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > 10.0
+                WHERE [a].[Id] = [b].[AuthorId] AND [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] > @__0
             )
             FROM [Authors] AS [a]
             """);

@@ -123,9 +123,11 @@ public class SqlServerSqlTests
 
         Assert.Equal(
             """
+            DECLARE @__0 nvarchar(4000) = N'Pen';
+
             SELECT TOP(2) [p].[ProductId], [p].[product_name], [p].[Price], [p].[IsActive], [p].[Category]
             FROM [Products] AS [p]
-            WHERE [p].[product_name] = N'Pen'
+            WHERE [p].[product_name] = @__0
             """,
             sql);
     }
@@ -135,9 +137,11 @@ public class SqlServerSqlTests
     {
         Assert.Equal(
             """
+            DECLARE @__0 decimal(10,3) = 5.0;
+
             SELECT COUNT(*)
             FROM [Products] AS [p]
-            WHERE [p].[Price] > 5.0
+            WHERE [p].[Price] > @__0
             """,
             _db.Products.Sql(q => q.Count(p => p.Price > 5)));
 
@@ -181,9 +185,11 @@ public class SqlServerSqlTests
 
         Assert.Equal(
             """
+            DECLARE @__0 nvarchar(4000) = N'Oslo';
+
             SELECT [c].[Id], [c].[Name], [c].[Email], [c].[Address_City], [c].[Address_PostCode]
             FROM [Customers] AS [c]
-            WHERE [c].[Address_City] = N'Oslo' AND [c].[Email] IS NOT NULL
+            WHERE [c].[Address_City] = @__0 AND [c].[Email] IS NOT NULL
             """,
             sql);
     }
@@ -195,9 +201,11 @@ public class SqlServerSqlTests
 
         Assert.Equal(
             """
+            DECLARE @__0 decimal(18,2) = 100.0;
+
             SELECT COUNT(*)
             FROM [Orders] AS [o]
-            WHERE [o].[IsPriority] = CAST(1 AS bit) OR ([o].[IsPriority] = CAST(0 AS bit) AND [o].[Total] > 100.0)
+            WHERE [o].[IsPriority] = CAST(1 AS bit) OR ([o].[IsPriority] = CAST(0 AS bit) AND [o].[Total] > @__0)
             """,
             sql);
     }

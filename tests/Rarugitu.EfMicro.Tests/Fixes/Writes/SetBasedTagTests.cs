@@ -49,7 +49,7 @@ public sealed class SetBasedTagTests
             db.Orders.TagWith("purge").Where(o => o.Total == 0).DeleteSql());
         Assert.Equal(
             """
-            DECLARE @__Value_0 nvarchar(max) = NULL;
+            DECLARE @__Value_0 nvarchar(4000) = NULL;
 
             -- reset
 

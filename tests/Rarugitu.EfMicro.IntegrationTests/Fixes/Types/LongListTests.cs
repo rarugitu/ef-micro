@@ -1,0 +1,52 @@
+namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Types;
+
+/// <summary>
+/// Q-13: lists of more than ~2,000 values (one JSON array read with OPENJSON on SQL Server, an array on PostgreSQL)
+/// must match the same rows as short lists: date/time values keep every digit, decimals are not rounded to the column.
+/// </summary>
+public abstract class LongListTests(TypesFixture fixture)
+{
+    private const int Length = 2500;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private TypesValueDb Db() => new(fixture.Options<TypesValueDb>());
+
+    /// <summary><paramref name="match"/> after <see cref="Length"/> - 1 values that match no row.</summary>
+    private static List<T> LongList<T>(Func<int, T> filler, T match) => [.. Enumerable.Range(1, Length - 1).Select(filler), match];
+
+    [Fact]
+    public async Task Date_and_time_values_keep_every_digit()
+    {
+        await using var db = Db();
+        var times = LongList(i => new TimeOnly(20, 0).Add(TimeSpan.FromSeconds(i)), new TimeOnly(4, 5, 6, 250));
+        var days = LongList(i => new DateOnly(2001, 1, 1).AddDays(i), new DateOnly(2031, 2, 4));
+        var spans = LongList(i => TimeSpan.FromHours(10).Add(TimeSpan.FromSeconds(i)), new TimeSpan(2, 0, 30));
+        var instants = LongList(i => new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(i), new DateTime(2031, 2, 3, 4, 5, 6, 500, DateTimeKind.Utc));
+        var offsets = LongList(i => new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(i), new DateTimeOffset(2031, 2, 3, 7, 5, 6, TimeSpan.FromHours(2)));
+
+        Assert.Equal([2], await db.TypesValues.Where(v => times.Contains(v.Time)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => days.Contains(v.Day)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => spans.Contains(v.Span)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => instants.Contains(v.At)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => offsets.Contains(v.AtOffset)).Select(v => v.Id).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Decimal_values_are_not_rounded_to_the_column()
+    {
+        await using var db = Db();
+        var near = LongList(i => 100_000m + i, 10.50001m);
+        var exact = LongList(i => 100_000m + i, 10.5m);
+
+        Assert.Empty(await db.TypesValues.Where(v => near.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([1], await db.TypesValues.Where(v => exact.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => !exact.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
+    }
+}
+
+[Collection(TypesPostgreSqlCollection.Name)]
+public sealed class PostgreSqlLongListTests(TypesPostgreSqlFixture fixture) : LongListTests(fixture);
+
+[Collection(TypesSqlServerCollection.Name)]
+public sealed class SqlServerLongListTests(TypesSqlServerFixture fixture) : LongListTests(fixture);

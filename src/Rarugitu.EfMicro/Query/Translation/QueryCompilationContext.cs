@@ -3,6 +3,7 @@ using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.Query.Translation;
 
@@ -25,6 +26,7 @@ internal sealed class QueryCompilationContext(ContextServices services)
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
     private int _filterParameterCount;
+    private int _constantParameterCount;
 
     public ContextServices Services { get; } = services;
 
@@ -67,6 +69,19 @@ internal sealed class QueryCompilationContext(ContextServices services)
         => IgnoreAllQueryFilters
             ? []
             : entityType.QueryFilters.Where(f => f.Name is null || !IgnoredQueryFilters.Contains(f.Name));
+
+    /// <summary>
+    /// Registers a parameter holding the value of a constant, or the values of a list of constants (S-5): <c>__0</c>,
+    /// <c>__1</c>, ... Other parameter names start with <c>__</c> and a letter or underscore (<c>__name_N</c>,
+    /// <c>__ef_filter_name_N</c>, and names derived from them such as list elements <c>__ids_0_3</c>), so these names, and
+    /// the element names derived from them (<c>__0_3</c>), never collide with them.
+    /// </summary>
+    public SqlParameterExpression AddConstantParameter(object value, Type type, TypeMapping? typeMapping)
+    {
+        var name = "__" + _constantParameterCount++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        RuntimeParameters.TryAdd(name, new RuntimeParameter(name, (_, _) => value));
+        return new SqlParameterExpression(name, type, typeMapping, isNullable: false);
+    }
 
     /// <summary>Registers a runtime parameter (once per name) and returns its SQL parameter.</summary>
     public SqlParameterExpression AddRuntimeParameter(string name, Type type, Func<MicroContext, IReadOnlyDictionary<string, object?>, object?> compute, bool isNullable = true)
