@@ -100,7 +100,8 @@ internal sealed class ConstantParameterizer(QueryCompilationContext context, boo
 
     /// <summary>
     /// Equal constants share a parameter. Stricter than <see cref="object.Equals(object)"/> where equal values still send
-    /// different data: a <see cref="DateTime"/>'s Kind, a <see cref="DateTimeOffset"/>'s offset and a <see langword="decimal"/>'s scale.
+    /// different data (<see cref="ConstantValueEquality"/>, the same rules as the plan and shape cache keys): a
+    /// <see cref="DateTime"/>'s Kind, a <see cref="DateTimeOffset"/>'s offset and a <see langword="decimal"/>'s scale.
     /// </summary>
     private readonly struct ConstantKey(object value, Type type, TypeMapping mapping) : IEquatable<ConstantKey>
     {
@@ -114,17 +115,10 @@ internal sealed class ConstantParameterizer(QueryCompilationContext context, boo
             => ReferenceEquals(Mapping, other.Mapping)
                && Type == other.Type
                && Value.GetType() == other.Value.GetType()
-               && (Value, other.Value) switch
-               {
-                   (DateTime a, DateTime b) => a.Ticks == b.Ticks && a.Kind == b.Kind,
-                   (DateTimeOffset a, DateTimeOffset b) => a.EqualsExact(b),
-                   (decimal a, decimal b) => a == b && a.Scale == b.Scale,
-                   (byte[] a, byte[] b) => ReferenceEquals(a, b),
-                   var (a, b) => a.Equals(b),
-               };
+               && (Value is byte[] ? ReferenceEquals(Value, other.Value) : ConstantValueEquality.Equal(Value, other.Value));
 
         public override bool Equals(object? obj) => obj is ConstantKey other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(Value is byte[] ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Value) : Value.GetHashCode(), Type, Mapping);
+        public override int GetHashCode() => HashCode.Combine(Value is byte[] ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Value) : ConstantValueEquality.Hash(Value), Type, Mapping);
     }
 }

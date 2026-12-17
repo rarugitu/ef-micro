@@ -12,7 +12,8 @@ namespace Rarugitu.EfMicro.Query;
 /// nor hashes and compares the parameterized tree.
 /// <para>
 /// One read-only pass over the expression (<see cref="Analyzer"/>) finds the subtrees the extractor would turn into
-/// parameters ("slots", in extraction order) and hashes the rest: literal constants by value, slots by structure and
+/// parameters ("slots", in extraction order) and hashes the rest: literal constants by value (with the rules of
+/// <see cref="ConstantValueEquality"/>), slots by structure and
 /// types only. A hit compares the expression with the cached one under the same rules and evaluates the slots with
 /// <see cref="ParameterExtractor.EvaluateValue"/>, so values are computed exactly as before. On a miss the regular
 /// extractor runs; its parameters must come from the same nodes as the analysis's slots, otherwise the shape is not
@@ -353,7 +354,7 @@ internal sealed class QueryShapeCache : IObservedQueryCache
                     Child(ref info, unary.Operand);
                     break;
                 case ConstantExpression constant:
-                    info.Effective = Combine(info.Effective, constant.Value is null or System.Collections.IEnumerable and not string ? 0 : constant.Value.GetHashCode());
+                    info.Effective = Combine(info.Effective, constant.Value is null or System.Collections.IEnumerable and not string ? 0 : ConstantValueEquality.Hash(constant.Value));
                     break;
                 case ParameterExpression parameter:
                     info.MinRef = BindingDepth(parameter);
@@ -722,7 +723,7 @@ internal sealed class QueryShapeCache : IObservedQueryCache
                 return ReferenceEquals(a, b);
             }
 
-            return a.Equals(b);
+            return ConstantValueEquality.Equal(a, b);
         }
 
         private bool CompareNew(NewExpression a, NewExpression b)
