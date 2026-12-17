@@ -179,4 +179,24 @@ public abstract partial class QshapeTests
         });
         AssertSameRows(expected, actual);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Q3_Child_left_join_on_a_plain_collection_keeps_rows_without_a_match(bool split)
+    {
+        await using var db = Fixture.Create();
+        var actual = await Mode(db.QsCustomers.Select(c => new
+        {
+            c.Id,
+            L = c.Orders.SelectMany(o => db.QsShippers.Where(s => s.Id == o.ShipperId).DefaultIfEmpty(), (o, s) => new { o.Id, S = (int?)s!.Id }).ToList(),
+        }), split).ToListAsync(Ct);
+
+        var expected = Customers.Select(c => new
+        {
+            c.Id,
+            L = c.Orders.SelectMany(o => Shippers.Where(s => s.Id == o.ShipperId).DefaultIfEmpty(), (o, s) => new { o.Id, S = s == null ? null : (int?)s.Id }).ToList(),
+        });
+        AssertSameRows(expected, actual);
+    }
 }
