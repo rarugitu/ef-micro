@@ -69,3 +69,20 @@ belong in PRD §11.
   base class too (generic or not, same or another assembly), and that an override redeclaring only the getter uses
   the inherited setter. README "entity shapes": DDD base classes such as `EntityBase<TKey> { TKey Id { get; private
   set; } }` are supported.
+
+## M-3 Computed get-only properties make the model invalid
+
+- **Fix:** `ModelFinalizer.IsComputed` (used by `Classify`): a property that would be a scalar or complex property is
+  ignored by convention when it has no setter, no backing field and no constructor parameter with its name
+  (case-insensitive) on any constructor, unless it is configured with the Fluent API (`Property(...)`, which keeps the
+  existing "must be bound to constructor parameters" error). Navigations are not affected (get-only collection
+  navigations stay mapped, see M-2). The generator and reflection paths use the same inputs (the generated member's
+  `CanSet` or the reflected setter/backing field; the generated or reflected constructors' parameter names), so they
+  agree; no generator change was needed.
+- To agree with the generator, the reflection path now accepts a conventional field (`_camel`, `_Name`, `m_camel`)
+  only when its type equals the property type (`int Tags => _tags.Count` with `List<string> _tags` is computed).
+  This also means `IReadOnlyCollection<T> Kids => _kids.AsReadOnly()` no longer uses `_kids` as its backing field on
+  the reflection path (it never did with the generator); qexec's M-2 fix decides how such navigations are filled.
+- **Docs:** MAP-5 / README entity shapes: "properties without a setter or backing field (computed properties such as
+  `FullName => First + " " + Last`) are not mapped, unless a constructor parameter has the same name; configure one
+  with `Property(...)` only together with such a constructor parameter". Same as EF Core, nothing for PRD §11.

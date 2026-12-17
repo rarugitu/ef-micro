@@ -128,6 +128,34 @@ internal sealed class ModelFinalizer
         }
     }
 
+    /// <summary>
+    /// M-3: a get-only property with no setter, no backing field and no constructor parameter to bind it to (a computed
+    /// property such as <c>FullName =&gt; First + " " + Last</c>) is not mapped by convention, as in EF Core. Fluent API
+    /// configuration still maps it (and then needs a constructor parameter). Generated and reflected members use the same
+    /// rule: whether the member can be set, and the constructors' parameter names.
+    /// </summary>
+    private static bool IsComputed(TypeBase owner, MemberEntry member)
+    {
+        if (member.Property is null || member.IsKindExplicit)
+        {
+            return false;
+        }
+
+        var canSet = owner.Generated?.FindMember(member.Name) is { } generated ? generated.CanSet : member.CanSetByReflection;
+        if (canSet)
+        {
+            return false;
+        }
+
+        if (owner.Generated?.Constructors is { } constructors)
+        {
+            return !constructors.Any(c => c.ParameterNames.Any(n => string.Equals(n, member.Name, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        return !owner.ClrType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Any(c => c.GetParameters().Any(p => string.Equals(p.Name, member.Name, StringComparison.OrdinalIgnoreCase)));
+    }
+
     private MemberKind Classify(TypeBase owner, MemberEntry member, Queue<TypeBase> queue)
     {
         var type = Unwrap(member.ClrType);
@@ -138,12 +166,12 @@ internal sealed class ModelFinalizer
 
         if (IsScalarType(type))
         {
-            return MemberKind.Scalar;
+            return IsComputed(owner, member) ? MemberKind.Ignored : MemberKind.Scalar;
         }
 
         if (IsComplexType(type))
         {
-            return MemberKind.Complex;
+            return IsComputed(owner, member) ? MemberKind.Ignored : MemberKind.Complex;
         }
 
         if (owner is EntityType)

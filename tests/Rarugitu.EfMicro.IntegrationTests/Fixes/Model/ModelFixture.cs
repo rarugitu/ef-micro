@@ -161,12 +161,14 @@ internal static class ModelSchema
     public const string PostgreSql = """
         CREATE TABLE "mf_tenant_orders" ("Id" serial PRIMARY KEY, "TenantId" int NOT NULL, "Name" text NOT NULL);
         CREATE TABLE "mf_invoices" ("Id" serial PRIMARY KEY, "Code" text NOT NULL, "Version" int NOT NULL);
+        CREATE TABLE "mf_people" ("Id" serial PRIMARY KEY, "First" text NOT NULL, "Last" text NOT NULL);
 
         """;
 
     public const string SqlServer = """
         CREATE TABLE [mf_tenant_orders] ([Id] int IDENTITY PRIMARY KEY, [TenantId] int NOT NULL, [Name] nvarchar(200) NOT NULL);
         CREATE TABLE [mf_invoices] ([Id] int IDENTITY PRIMARY KEY, [Code] nvarchar(100) NOT NULL, [Version] int NOT NULL);
+        CREATE TABLE [mf_people] ([Id] int IDENTITY PRIMARY KEY, [First] nvarchar(100) NOT NULL, [Last] nvarchar(100) NOT NULL);
 
         """;
 }
