@@ -186,3 +186,15 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   `FindAsync` argument exceptions.
 - **EF Core differences (PRD §11):** unknown `IgnoreQueryFilters` names throw (EF Core ignores them); `.ToArray()`
   inside a projection is rejected (EF Core supports it); `TrimStart/TrimEnd(char)` not translated on SQL Server.
+
+## M-10 Members of an optional struct complex type
+
+- **Fixed:** for `Size? Opt`, `b.Opt.HasValue` is `NOT (Opt_W IS NULL AND Opt_H IS NULL)` (the same test as
+  `b.Opt != null`), and `b.Opt.Value` binds to the struct over the same columns, so `b.Opt.Value.W` and
+  `Select(b => b.Opt.Value)` work in filters, orderings and projections.
+- **Behavior:** in a filter, `b.Opt.Value.W > 2` on a row without a value is NULL, so the row is excluded (C# would
+  throw). In a projection, `b.Opt.Value` or `b.Opt.Value.W` of a row without a value throws the usual "the query
+  returned NULL for ... of the non-nullable type" error (C# throws `InvalidOperationException` too).
+- **Docs:** the complex types section (MAP complex properties): optional struct members are queryable through
+  `HasValue`/`Value`.
+- **EF Core differences:** none intended (filters follow SQL NULL semantics, as for other nullable members).

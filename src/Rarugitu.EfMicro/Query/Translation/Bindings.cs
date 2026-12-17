@@ -76,7 +76,8 @@ internal sealed class EntityBinding : BindingExpression
 }
 
 /// <summary>A complex type value (VAL-1) read from columns of its owner's table.</summary>
-internal sealed class ComplexBinding(IComplexProperty property, IReadOnlyDictionary<IProperty, SqlExpression> columns, bool isNullable) : BindingExpression
+internal sealed class ComplexBinding(IComplexProperty property, IReadOnlyDictionary<IProperty, SqlExpression> columns, bool isNullable, Type? type = null)
+    : BindingExpression
 {
     public IComplexProperty ComplexProperty { get; } = property;
 
@@ -87,7 +88,8 @@ internal sealed class ComplexBinding(IComplexProperty property, IReadOnlyDiction
 
     public bool IsNullable { get; } = isNullable;
 
-    public override Type Type => ComplexProperty.ClrType;
+    /// <summary>The property's type, or the struct itself for <c>.Value</c> of an optional struct (<c>b.Opt.Value</c>).</summary>
+    public override Type Type { get; } = type ?? property.ClrType;
 }
 
 /// <summary>A collection navigation of an entity (<c>c.Orders</c>); a source for subqueries (REL-2).</summary>

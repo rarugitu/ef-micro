@@ -251,6 +251,19 @@ internal sealed partial class QueryTranslator
                     return new ComplexBinding(nested, complex.Columns, complex.IsNullable || nested.IsNullable);
                 }
 
+                // An optional struct (Size? Opt): Opt.HasValue is "some column is not NULL" (as Opt != null); Opt.Value
+                // is the struct, whose members read the same columns.
+                if (Nullable.GetUnderlyingType(complex.Type) is { } structType && member.DeclaringType == complex.Type)
+                {
+                    switch (member.Name)
+                    {
+                        case nameof(Nullable<int>.HasValue):
+                            return new ScalarBinding(Sql.Not(StructuralEquality(complex, Expression.Constant(null, complex.Type), origin)), typeof(bool));
+                        case nameof(Nullable<int>.Value):
+                            return new ComplexBinding(complex.ComplexProperty, complex.Columns, complex.IsNullable, structType);
+                    }
+                }
+
                 throw TranslationErrors.Untranslatable(origin, $"'{complex.ComplexType.DisplayName}.{member.Name}' is not a mapped property.");
             }
 
