@@ -89,6 +89,20 @@ namespace Rarugitu.EfMicro.Generator
                 }
             });
 
+            // One module initializer registers every entity and complex type of the assembly (cold start: one method to
+            // JIT-compile instead of one per type).
+            var entityRegistrations = contexts
+                .Select(static (models, _) => MergeEntities(models).Where(e => e.IsAccessible).ToEquatableArray())
+                .Combine(enabled);
+
+            context.RegisterSourceOutput(entityRegistrations, static (spc, pair) =>
+            {
+                if (pair.Right && pair.Left.Count > 0)
+                {
+                    spc.AddSource(SourceEmitter.EntityRegistrationsHintName, SourceEmitter.EmitEntityRegistrations(pair.Left.Items));
+                }
+            });
+
             // Value types that queries may project into collections, for NativeAOT (one output per assembly).
             var collectionElements = context.SyntaxProvider
                 .CreateSyntaxProvider(

@@ -219,14 +219,32 @@ Added by the review fixes:
 ```csharp
 public static class GeneratedCodeRegistry                    // [EditorBrowsable(Never)]; thread-safe
 {
-    static void RegisterEntity<[DAM(Entity)] T>(GeneratedEntityInfo<T> info);   // called from [ModuleInitializer]
+    static void RegisterEntity([DAM(Entity)] Type type, string members,            // what generated code calls,
+        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,            // from one [ModuleInitializer]
+        Func<object?[], object>? createInstance,                                     // per assembly
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors, bool isComplete);
+    static void RegisterEntity<[DAM(Entity)] T>(GeneratedEntityInfo<T> info);   // the same, from an object
     static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info) where TContext : MicroContext;
     static void RegisterContextConfigurations(Type contextType, Action<ModelBuilder> applyConfigurations); // contexts generated code can't name
     static void RegisterCollectionElement<T>();              // value types projected into collections (NativeAOT)
-    static bool TryGetEntity<[DAM(Entity)] T>(out GeneratedEntityInfo<T>? info);
+    static bool TryGetEntity<[DAM(Entity)] T>(out GeneratedEntityInfo? info);
     static bool TryGetContext<TContext>(out GeneratedContextInfo<TContext>? info);
     // internal: FindEntity(Type) / FindContext(Type), used by the model builder
 }
+Entity registration: one EfMicro.Entities.g.cs per assembly has the only [ModuleInitializer], which calls the
+  compact RegisterEntity once per entity and complex type that generated code can name, in ordinal order of the
+  types' full names. Start-up JIT-compiles that one method and creates no generic instantiation per type, instead
+  of one module initializer and one GeneratedEntityInfo<T> per type (cold start, PRD §9). The accessors and
+  constructor factories are static methods of one EntityInfo_<type> class per type (EfMicro.Entity.<type>.g.cs),
+  which EFM1010 also looks for; types generated code can't name keep a module initializer there that only
+  preserves their members for reflection.
+  - members: one string, parsed on first use. Per member a flags character, then the name; members are
+      separated by '\0'. Flags = 'A' + nullability (0 Unknown, 1 NotNull, 2 Nullable) + 4 when the accessor can
+      set the member. The runtime rejects a malformed list with an error that asks for a rebuild; it must keep
+      accepting every list an older generator emitted (a library's generated code runs against the EF Micro
+      version the application resolves, which is never older).
+  - createInstance: the factory when the type's only bindable constructor is public and parameterless (the
+      common case); createConstructors describes the candidates otherwise; both null = "use reflection".
 GeneratedEntityInfo<T>(members, createProperties, constructors = null, isComplete = true)
   (or GeneratedEntityInfo<T>(properties, constructors, isComplete) with the accessors created up front)
   - Members: GeneratedMember(name, nullability, canSet) per accessor, which is all the model builder reads. The

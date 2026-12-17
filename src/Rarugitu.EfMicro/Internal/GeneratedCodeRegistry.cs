@@ -33,8 +33,48 @@ public static class GeneratedCodeRegistry
     public static void RegisterEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>(GeneratedEntityInfo<T> info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        Entities.AddOrUpdate(typeof(T), info, (_, existing) => existing.IsComplete && !info.IsComplete ? existing : info);
+        Register(typeof(T), info);
     }
+
+    /// <summary>
+    /// Registers generated information for <paramref name="type"/> in the compact form the generator emits: one call per
+    /// type, all from one module initializer per assembly, so start-up JIT-compiles one small method instead of one per
+    /// type and creates no generic instantiation per type (cold start, PRD §9). The same precedence rule applies as for
+    /// <see cref="RegisterEntity{T}(GeneratedEntityInfo{T})"/>.
+    /// </summary>
+    /// <param name="type">The entity or complex type.</param>
+    /// <param name="members">
+    /// The mappable members, in the order <paramref name="createProperties"/> returns their accessors, separated by
+    /// <c>'\0'</c>. Each member is one flags character followed by its name; the flags character is <c>'A'</c> plus
+    /// the member's <see cref="GeneratedNullability"/> (0 to 2), plus 4 when the generated accessor can set the member.
+    /// Parsed on first use.
+    /// </param>
+    /// <param name="createProperties">Creates the accessors (see <see cref="GeneratedEntityInfo.Properties"/>); called once, on first use.</param>
+    /// <param name="createInstance">
+    /// The factory of the type's only bindable constructor when that is a public parameterless constructor; otherwise
+    /// <see langword="null"/>.
+    /// </param>
+    /// <param name="createConstructors">
+    /// Creates the bindable constructors when <paramref name="createInstance"/> does not describe them; called once, on
+    /// first use. When both are <see langword="null"/>, the constructors are inspected by reflection.
+    /// </param>
+    /// <param name="isComplete">Whether the type was declared in the generating compilation (see <see cref="GeneratedEntityInfo.IsComplete"/>).</param>
+    public static void RegisterEntity(
+        [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+        string members,
+        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
+        Func<object?[], object>? createInstance,
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
+        bool isComplete)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(members);
+        ArgumentNullException.ThrowIfNull(createProperties);
+        Register(type, new CompactGeneratedEntityInfo(type, members, createProperties, createInstance, createConstructors, isComplete));
+    }
+
+    private static void Register(Type type, GeneratedEntityInfo info)
+        => Entities.AddOrUpdate(type, info, (_, existing) => existing.IsComplete && !info.IsComplete ? existing : info);
 
     public static void RegisterContext<TContext>(GeneratedContextInfo<TContext> info)
         where TContext : MicroContext
@@ -65,9 +105,10 @@ public static class GeneratedCodeRegistry
         ContextConfigurations[contextType] = applyConfigurations;
     }
 
-    public static bool TryGetEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>([NotNullWhen(true)] out GeneratedEntityInfo<T>? info)
+    /// <summary>The generated information registered for <typeparamref name="T"/>, in either form.</summary>
+    public static bool TryGetEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>([NotNullWhen(true)] out GeneratedEntityInfo? info)
     {
-        info = Entities.TryGetValue(typeof(T), out var found) ? found as GeneratedEntityInfo<T> : null;
+        info = Entities.GetValueOrDefault(typeof(T));
         return info is not null;
     }
 
@@ -102,7 +143,12 @@ public static class GeneratedCodeRegistry
 public abstract class GeneratedEntityInfo
 {
     private IReadOnlyList<GeneratedPropertyAccessor>? _properties;
-    private Func<IReadOnlyList<GeneratedPropertyAccessor>>? _createProperties;
+    private readonly Func<IReadOnlyList<GeneratedPropertyAccessor>>? _createProperties;
+    private IReadOnlyList<GeneratedMember>? _members;
+    private readonly string? _encodedMembers;
+    private IReadOnlyList<GeneratedConstructor>? _constructors;
+    private readonly Func<object?[], object>? _createInstance;
+    private readonly Func<IReadOnlyList<GeneratedConstructor>>? _createConstructors;
 
     private protected GeneratedEntityInfo(
         [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
@@ -119,8 +165,8 @@ public abstract class GeneratedEntityInfo
             members[i] = new GeneratedMember(properties[i].Name, properties[i].Nullability, properties[i].CanSet);
         }
 
-        Members = members;
-        Constructors = constructors;
+        _members = members;
+        _constructors = constructors;
         IsComplete = isComplete;
     }
 
@@ -134,9 +180,26 @@ public abstract class GeneratedEntityInfo
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(createProperties);
         Type = type;
-        Members = members;
+        _members = members;
         _createProperties = createProperties;
-        Constructors = constructors;
+        _constructors = constructors;
+        IsComplete = isComplete;
+    }
+
+    /// <summary>The compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+    private protected GeneratedEntityInfo(
+        [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+        string encodedMembers,
+        Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
+        Func<object?[], object>? createInstance,
+        Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
+        bool isComplete)
+    {
+        Type = type;
+        _encodedMembers = encodedMembers;
+        _createProperties = createProperties;
+        _createInstance = createInstance;
+        _createConstructors = createInstance is null ? createConstructors : null;
         IsComplete = isComplete;
     }
 
@@ -158,13 +221,14 @@ public abstract class GeneratedEntityInfo
     /// What building a model needs to know about the members <see cref="Properties"/> covers, without creating the accessors:
     /// the same members, by name.
     /// </summary>
-    public IReadOnlyList<GeneratedMember> Members { get; }
+    public IReadOnlyList<GeneratedMember> Members => _members ?? ParseMembers();
 
     /// <summary>
     /// The instance constructors the runtime may bind (MAP-5), or <see langword="null"/> to inspect constructors by reflection.
     /// The runtime applies the same selection rules as for reflected constructors.
     /// </summary>
-    public IReadOnlyList<GeneratedConstructor>? Constructors { get; }
+    public IReadOnlyList<GeneratedConstructor>? Constructors
+        => _constructors ?? (_createInstance is null && _createConstructors is null ? null : CreateConstructors());
 
     /// <summary>
     /// Whether the information was generated from the type's own source, so every member was visible to the generator.
@@ -189,6 +253,43 @@ public abstract class GeneratedEntityInfo
     {
         var created = _createProperties!() ?? throw new InvalidOperationException($"EF Micro: the generated accessors of '{Type.Name}' are missing.");
         return Interlocked.CompareExchange(ref _properties, created, null) ?? created;
+    }
+
+    /// <summary>Parses the compact member list (see <see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+    private IReadOnlyList<GeneratedMember> ParseMembers()
+    {
+        var encoded = _encodedMembers!;
+        GeneratedMember[] parsed;
+        if (encoded.Length == 0)
+        {
+            parsed = [];
+        }
+        else
+        {
+            var entries = encoded.Split('\0');
+            parsed = new GeneratedMember[entries.Length];
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var entry = entries[i];
+                var flags = entry.Length > 1 ? entry[0] - 'A' : -1;
+                if (flags is < 0 or > 7)
+                {
+                    throw new InvalidOperationException($"EF Micro: the generated member list of '{Type.Name}' is not valid ('{entry}'). Rebuild the project with the source generator of the same EF Micro version.");
+                }
+
+                parsed[i] = new GeneratedMember(entry[1..], (GeneratedNullability)(flags & 3), (flags & 4) != 0);
+            }
+        }
+
+        return Interlocked.CompareExchange(ref _members, parsed, null) ?? parsed;
+    }
+
+    private IReadOnlyList<GeneratedConstructor> CreateConstructors()
+    {
+        IReadOnlyList<GeneratedConstructor> created = _createInstance is { } createInstance
+            ? [new GeneratedConstructor([], Type.EmptyTypes, createInstance)]
+            : _createConstructors!() ?? throw new InvalidOperationException($"EF Micro: the generated constructors of '{Type.Name}' are missing.");
+        return Interlocked.CompareExchange(ref _constructors, created, null) ?? created;
     }
 
     internal GeneratedPropertyAccessor? FindAccessor(string name)
@@ -233,6 +334,16 @@ public sealed class GeneratedEntityInfo<[DynamicallyAccessedMembers(DynamicTypes
     {
     }
 }
+
+/// <summary>Generated metadata registered in the compact form (<see cref="GeneratedCodeRegistry.RegisterEntity(Type, string, Func{IReadOnlyList{GeneratedPropertyAccessor}}, Func{object?[], object}?, Func{IReadOnlyList{GeneratedConstructor}}?, bool)"/>).</summary>
+internal sealed class CompactGeneratedEntityInfo(
+    [DynamicallyAccessedMembers(DynamicTypes.Entity)] Type type,
+    string members,
+    Func<IReadOnlyList<GeneratedPropertyAccessor>> createProperties,
+    Func<object?[], object>? createInstance,
+    Func<IReadOnlyList<GeneratedConstructor>>? createConstructors,
+    bool isComplete)
+    : GeneratedEntityInfo(type, members, createProperties, createInstance, createConstructors, isComplete);
 
 /// <summary>A mappable member as the model builder sees it (<see cref="GeneratedEntityInfo.Members"/>).</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
