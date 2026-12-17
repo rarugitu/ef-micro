@@ -238,3 +238,14 @@ a user-supplied connection and with interceptors.
 PRD TX-2), say instead: "only when a command in the transaction failed (and no savepoint undid it), or other code could
 use the transaction (its `DbTransaction` was read, a user-supplied connection, `UseTransaction`, command interceptors)".
 The `MicroTransaction.DbTransaction` XML doc now says reading it makes the PostgreSQL commit check first.
+
+## W-6 follow-up: the per-scope guard only for connections that enlist
+
+**Behavior now.** Inside a `TransactionScope`, the per-scope TX-3 guard is taken only when the operation's new connection
+enlists in the scope (`DatabaseProvider.EnlistsInAmbientTransaction`, i.e. not `Enlist=false`). A connection that does
+not enlist runs outside the scope, so overlapping operations on such connections work as without a scope (e.g. updating
+rows while streaming them), instead of the TX-3 error W-6 introduced. A user-supplied connection keeps its
+one-connection guard; its error says "transaction" only when the connection is (or will be) enlisted.
+
+**Docs to change.** Where the W-6 entry says overlapping operations in one scope throw TX-3, add "on connections that
+enlist in the scope (not with `Enlist=false`)".

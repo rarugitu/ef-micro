@@ -69,7 +69,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: ambient is not null);
+            EnterGuard(inTransaction: ambient is not null && WillBeEnlisted(provider, userConnection));
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -93,15 +93,12 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        if (ambient is not null)
-        {
-            EnterAmbientGuard(ambient);
-        }
-
         DbConnection? connection = null;
+        System.Transactions.Transaction? guarded = null;
         try
         {
             connection = CreateConnection(provider);
+            guarded = EnterAmbientGuardIfEnlisting(provider, connection, ambient);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -111,11 +108,11 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
                 await connection.DisposeAsync().ConfigureAwait(false);
             }
 
-            ExitAmbientGuard(ambient);
+            ExitAmbientGuard(guarded);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded);
     }
 
     public ConnectionLease Lease()
@@ -135,7 +132,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         var ambient = System.Transactions.Transaction.Current;
         if (provider.Connection is { } userConnection)
         {
-            EnterGuard(inTransaction: ambient is not null);
+            EnterGuard(inTransaction: ambient is not null && WillBeEnlisted(provider, userConnection));
             try
             {
                 var wasClosed = userConnection.State != ConnectionState.Open;
@@ -159,25 +156,22 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             }
         }
 
-        if (ambient is not null)
-        {
-            EnterAmbientGuard(ambient);
-        }
-
         DbConnection? connection = null;
+        System.Transactions.Transaction? guarded = null;
         try
         {
             connection = CreateConnection(provider);
+            guarded = EnterAmbientGuardIfEnlisting(provider, connection, ambient);
             connection.Open();
         }
         catch
         {
             connection?.Dispose();
-            ExitAmbientGuard(ambient);
+            ExitAmbientGuard(guarded);
             throw;
         }
 
-        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, ambient);
+        return new ConnectionLease(this, connection, null, LeaseKind.Owned, ambient is null ? AmbientEnlistment.None : AmbientEnlistment.OnOpen, guarded);
     }
 
     public async Task<MicroTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken)
@@ -428,6 +422,29 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     private const string SecondOperationInTransaction =
         "A second operation was started on this context instance while a transaction is active. Operations in a transaction share one connection, so await each operation before starting the next one (TX-3).";
+
+    /// <summary>
+    /// Takes the per-scope guard (W-6) for a new connection that will enlist in <paramref name="ambient"/> when opened,
+    /// and returns the transaction to release it for. A connection that does not enlist (<c>Enlist=false</c>) runs
+    /// outside the scope, as without one, so operations on such connections may overlap (CTX-4).
+    /// </summary>
+    private System.Transactions.Transaction? EnterAmbientGuardIfEnlisting(
+        Providers.DatabaseProvider provider,
+        DbConnection connection,
+        System.Transactions.Transaction? ambient)
+    {
+        if (ambient is null || !provider.EnlistsInAmbientTransaction(connection))
+        {
+            return null;
+        }
+
+        EnterAmbientGuard(ambient);
+        return ambient;
+    }
+
+    /// <summary>Whether a user connection runs in the ambient transaction: an open one is enlisted explicitly, a closed one when it opens.</summary>
+    private static bool WillBeEnlisted(Providers.DatabaseProvider provider, DbConnection connection)
+        => connection.State == ConnectionState.Open || provider.EnlistsInAmbientTransaction(connection);
 
     /// <summary>
     /// W-6: operations in one ambient transaction must not overlap. Each opens its own connection, so a second one
