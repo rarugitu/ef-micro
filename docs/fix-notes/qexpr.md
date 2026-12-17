@@ -68,3 +68,21 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   (the message is the general projection error).
 - **Docs:** the PRD §11 row already says "Rejected"; it should also name ordering and Min/Max, not only comparisons.
   Mapping docs on `HasConversion<string>()` for enums: ordering and Min/Max are rejected.
+
+## Q-8 Required navigations to filtered entities
+
+- **Behavior (PRD REL-2, EF Core):** a required reference navigation (on the dependent, required FK) whose target has a
+  query filter is now an INNER JOIN to the filtered derived table, so a dependent whose principal is filtered out is
+  filtered out too, in projections, filters, aggregates and `Include`. Before, it was a LEFT JOIN and the required
+  navigation came back null. Optional navigations and principal-to-dependent references stay LEFT JOIN.
+- **EF Core difference (PRD §11):** EF Micro adds the reference join to the query it is used in, so when the
+  navigation is used after `Skip`/`Take` (`q.OrderBy(…).Take(10).Select(r => r.Doc.Title)`, `…Take(10).Include(r => r.Doc)`)
+  the filtered INNER JOIN applies before the paging and pages stay full; EF Core joins after the paging (pages may be
+  short). No model-build warning is emitted (EF Core logs "required end of a relationship with a query filter"); the
+  optional warning was not added because model building has no logger.
+- **Tests changed:** `PostgreSqlQuerySqlTests`/`SqlServerQuerySqlTests.Navigation_chain_in_projection_to_a_filtered_entity`
+  (now INNER JOINs) and `LibraryQueryTests.Navigations_in_where_select_orderby_and_aggregates` /
+  `Branching_and_deep_ThenInclude_including_many_to_many` (reviews of filtered books are no longer returned with a null
+  `Book`).
+- **Docs:** query filters docs (FLT) and REL-2: say that required navigations to filtered entities filter the
+  dependents out (and recommend making the relationship optional when that is not wanted).

@@ -24,14 +24,15 @@ public abstract partial class LibraryQueryTests
             .ToListAsync(Ct);
         var reviewsOfAlice = await db.Reviews.CountAsync(r => r.Book!.Author!.Name == "Alice", Ct);
 
-        // Review 5 is on a soft-deleted book and review 6 on another tenant's book: the filtered book is null.
+        // Review 5 is on a soft-deleted book and review 6 on another tenant's book: Review.Book is required, so the
+        // reviews of filtered-out books are filtered out too (INNER JOIN, as in EF Core; Q-8).
         var reviewTitles = await db.Reviews.OrderBy(r => r.Id).Select(r => r.Book!.Title).ToListAsync(Ct);
         var totals = await db.Authors.OrderBy(a => a.Id).Select(a => new { a.Id, Total = a.Books.Sum(b => b.Price), Max = a.Books.Max(b => (decimal?)b.Price) }).ToListAsync(Ct);
 
         Assert.Equal(["Alpha", "Beta 100%", "Gamma_[x]"], alices.Select(a => a.Title));
         Assert.All(alices, a => Assert.Equal("Alice", a.Name));
         Assert.Equal(3, reviewsOfAlice);
-        Assert.Equal(new string?[] { "Alpha", "Alpha", "Beta 100%", "Delta's", null, null }, reviewTitles);
+        Assert.Equal(new string?[] { "Alpha", "Alpha", "Beta 100%", "Delta's" }, reviewTitles);
         Assert.Equal([35.75m, 15.00m, 7.12m, 0m, 0m], totals.Select(t => t.Total));
         Assert.Null(totals[3].Max);
         Assert.Equal([1, 2, 3], await AuthorIds(db.Authors.Where(a => a.Books.Count >= 1)));
@@ -102,7 +103,10 @@ public abstract partial class LibraryQueryTests
         Assert.Same(books[0].Tags.Single(t => t.TagId == 1).Tag, books[2].Tags.Single().Tag);
         Assert.Equal("Alice", reviews[0].Book!.Author!.Name);
         Assert.Same(reviews[0].Book, reviews[1].Book);
-        Assert.Null(reviews[4].Book);
+
+        // Reviews 5 and 6 are on filtered-out books: the required navigation filters them out (Q-8).
+        Assert.Equal([1, 2, 3, 4], reviews.Select(r => r.Id));
+        Assert.All(reviews, r => Assert.NotNull(r.Book));
     }
 
     [Fact]
