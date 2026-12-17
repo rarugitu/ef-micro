@@ -4,7 +4,7 @@ This page holds the measured results for the performance and footprint targets i
 
 > **Status: preliminary.** The query and cold-start numbers come from a performance pass: the same benchmarks ran back to back on the same machine and the same day, first at commit `40429f9` (**before**) and then on branch `perf-pass` (**after**). They are local quick runs (BenchmarkDotNet `ShortRun`) in an arm64 development sandbox, plus a default-job re-run of the warm-query scenarios after the pass. The insert and context-creation numbers are older (commit `0f8fa1c`) and were not re-run. Don't publish any of them as the 1.0 numbers: PRD §13 asks for reproducible runs on CI hardware.
 >
-> **Stale since the review fixes.** Every number on this page was measured before the fixes for the review of `b863a0d` (see [REVIEW-FIX-STATUS.md](REVIEW-FIX-STATUS.md)). Those fixes changed query translation (constants sent as parameters, pushdown into derived tables, lateral joins), materialization, the write path (a savepoint per write inside transactions, `SELECT @@ROWCOUNT` on SQL Server, row-count checks) and the driver (Npgsql 11.0.0 → 10.0.4). The numbers below are the last measured values, kept as such; none of them describes the current code. **Re-run all benchmarks, the cold-start harness and `aot-size.sh` before releasing 10.0.0.**
+> **Stale since the review fixes.** Every number on this page was measured before the fixes for the review of `b863a0d` (see [REVIEW-FIX-STATUS.md](REVIEW-FIX-STATUS.md)). Those fixes changed query translation (constants sent as parameters, pushdown into derived tables, lateral joins), materialization, the write path (a savepoint per write inside transactions, `SELECT @@ROWCOUNT` on SQL Server, row-count checks) and the driver (Npgsql 11.0.0 → 10.0.4). The numbers below are the last measured values, kept as such; none of them describes the current code, except the cold start, which was measured again after the fixes (commit `c90c3e2`, see [After the review fixes](#after-the-review-fixes)). **Re-run the other benchmarks and `aot-size.sh` before releasing 10.0.0.**
 
 ## Environment
 
@@ -46,7 +46,7 @@ Results are for the **after** state. Time verdicts use the default-job re-run; a
 | Dynamic query: Count with filter | same | Default job: 625.9 µs / 4.36 KB vs EF Core 639.9 µs / 8.61 KB | **PASS** |
 | Dynamic query: DTO projection | same | Default job: 268.8 µs / 21.20 KB vs EF Core 280.6 µs / 47.71 KB | **PASS** |
 | Dynamic query: Include collection | same | Quick run: 223.0 µs / 105.31 KB vs EF Core 307.2 µs / 125.28 KB | **PASS** |
-| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | 3.97× (in-process 121.0 ms vs 479.8 ms); 3.68× by process wall time. Before the pass: 3.32× (144.1 ms vs 478.0 ms). | **FAIL** |
+| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | After the review fixes (`c90c3e2`): 3.89× (in-process 122.4 ms vs 475.6 ms); 3.60× by process wall time. After the pass: 3.97× (121.0 ms vs 479.8 ms); before it: 3.32× (144.1 ms vs 478.0 ms). | **FAIL** |
 | `InsertAsync` (1 row) | ≤ Dapper + 10% | 1.01× (117.2 µs vs 116.2 µs), 1.14× alloc (commit `0f8fa1c`, not re-run) | **PASS** |
 | `InsertRangeAsync` (1,000 rows) | ≤ EF Core 10 `AddRange` + `SaveChanges` | 15.0 ms / 2.4 MB vs EF Core 20.8 ms / 9.5 MB, 0.72× (commit `0f8fa1c`, not re-run) | **PASS** |
 | Context instance creation | No model work; allocation-light | 24.0 ns, 192 B (EF Core: 570.5 ns, 1,056 B) (commit `0f8fa1c`, not re-run) | **PASS** |
@@ -128,6 +128,19 @@ Where the remaining time goes, measured with `System.Runtime.JitInfo` and the JI
 - **The first query is mostly JIT.** It JIT-compiles about 2,600 methods; the Npgsql floor process compiles about 1,900. EF Micro's own query pipeline (translation, SQL generation, plan compilation, execution) accounts for most of the difference, about 18 ms. A second query of a new shape on another entity type, with the code already compiled, takes 1.9 ms; repeating the first query takes 1.1 ms.
 - **The model build is half JIT, half first-use reflection.** About 370 methods are compiled (11 ms of JIT). Building the same model again in the same process takes 3.5 ms.
 - Precompiled queries (PRD §10) would skip translation and its JIT for precompiled call sites; ReadyToRun images of EF Micro would remove most of the rest. Neither was done in this pass: the first is not implemented, and the second would give EF Micro a packaging advantage the other libraries don't get in this benchmark.
+
+#### After the review fixes
+
+Measured on 2026-12-17 at commit `c90c3e2`, with the same harness and command (`--runs 15`), in the same kind of arm64 development sandbox, against `postgres:15` in a local container. One run, not back to back with the numbers above.
+
+| Probe | Process wall time | In-process | Phases (median, ms) |
+|---|---:|---:|---|
+| Npgsql (floor) | 85.0 [81.7–95.2] | 70.4 [67.9–78.2] | query 70.4 |
+| Dapper | 102.0 [99.4–108.5] | 88.7 [86.4–94.0] | query 88.7 |
+| **EF Micro** | **136.2 [133.5–237.5]** | **122.4 [120.7–213.1]** | load 8.3, options 0.8, context 1.8, model 25.4, query 86.6 |
+| EF Core 10 (no compiled model) | 490.7 [475.6–627.7] | 475.6 [460.5–601.9] | load 1.8, options 8.4, context 45.9, model 247.8, query 169.4 |
+
+EF Core / EF Micro: **3.89×** in-process and 3.60× by process wall time, against a target of ≥ 5×: still FAIL. The total barely moved from the pass (121.0 ms). The model phase grew from 19.6 ms to 25.4 ms, possibly from the validation checks the review fixes added (facets, lengths, filters, collection shapes), while the first query got slightly faster (90.6 → 86.6 ms); the phases were not profiled again, so the cause is not confirmed. 5× needs an in-process total of about 95 ms, 25 ms above the Npgsql floor, where EF Micro now adds 52 ms and Dapper 18 ms. The remaining levers are the ones above: generating the finished model at build time instead of building and validating it at start-up, a cheaper first execution of the result shaper than `Expression.Compile` (interpretation), and precompiled queries.
 
 ## NativeAOT and footprint
 

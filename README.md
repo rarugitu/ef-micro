@@ -163,7 +163,7 @@ The driver majors are the ones EF Core 10 uses, so an app that also references E
 - [Migrating from EF Core](https://github.com/rarugitu/ef-micro/blob/main/docs/migrating-from-ef-core.md): API mapping, what isn't supported, and behavior differences.
 - [Providers](https://github.com/rarugitu/ef-micro/blob/main/docs/providers.md): translated members and operators per provider, store types, and provider limits.
 - [Architecture](https://github.com/rarugitu/ef-micro/blob/main/docs/ARCHITECTURE.md): how the implementation is organized.
-- [Benchmarks](https://github.com/rarugitu/ef-micro/blob/main/docs/benchmarks.md): the last measured numbers against Dapper, EF Core 10 and linq2db, with the PRD targets (measured before the review fixes; to be re-run before 10.0.0).
+- [Benchmarks](https://github.com/rarugitu/ef-micro/blob/main/docs/benchmarks.md): the last measured numbers against Dapper, EF Core 10 and linq2db, with the PRD targets (the cold start measured again after the review fixes, 3.9× against the 5× target; the others measured before them, to be re-run before 10.0.0).
 - [Diagnostics](https://github.com/rarugitu/ef-micro/blob/main/docs/diagnostics.md): the EFM10xx build-time diagnostics, and runtime errors and warnings.
 - [Releasing](https://github.com/rarugitu/ef-micro/blob/main/docs/RELEASING.md): versioning and how packages reach nuget.org.
 
