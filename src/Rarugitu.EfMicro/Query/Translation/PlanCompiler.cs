@@ -71,10 +71,21 @@ internal sealed class PlanCompiler
 
         var statement = AddStatement(root);
         var level = new Level(statement, root.Identifier);
-        // Min/Max/Average over no rows return NULL: read it as such and let the executor throw "no elements".
-        var body = root is { Cardinality: ResultCardinality.Scalar, ThrowOnEmptyScalar: true, Projection: ScalarBinding scalar }
-            ? ReadScalar(scalar, level, null, allowNull: true)
-            : Build(root.Projection, level);
+        Expression body;
+        Func<ShaperContext, object?[], object?>? finish = null;
+        if (hasCollections && NeedsDeferral(root.Projection))
+        {
+            // Client code reads collections that later rows fill: run it once the whole result was read (QRY-8).
+            (body, finish) = BuildDeferred(root.Projection, level);
+        }
+        else
+        {
+            // Min/Max/Average over no rows return NULL: read it as such and let the executor throw "no elements".
+            body = root is { Cardinality: ResultCardinality.Scalar, ThrowOnEmptyScalar: true, Projection: ScalarBinding scalar }
+                ? ReadScalar(scalar, level, null, allowNull: true)
+                : Build(root.Projection, level);
+        }
+
         var rootKeyOrdinals = hasCollections && !_split ? root.Identifier!.Select(e => statement.Ordinal(e)).ToArray() : [];
         if (RootEntity(body) is { References.Count: 0, Collections.Count: 0, IsNullable: false } rootEntity && _nodes.Count == 0
             && root.Select is { Tables: [TableExpression], GroupBy.Count: 0 } && !rootEntity.EntityType.IsView)
@@ -106,6 +117,7 @@ internal sealed class PlanCompiler
         {
             Statements = statements,
             Shaper = shaper,
+            Finish = finish,
             Nodes = nodes,
             Mode = !hasCollections ? ShapingMode.Simple : _split ? ShapingMode.Split : ShapingMode.SingleQueryCollections,
             RootKeyOrdinals = rootKeyOrdinals,
@@ -120,9 +132,73 @@ internal sealed class PlanCompiler
 
     // ------------------------------------------------------------------ shaper building
 
-    private Expression Build(Expression projection, Level level) => new ShaperBuilder(this, level).Visit(projection)!;
+    private Expression Build(Expression projection, Level level) => new ShaperBuilder(this, level, null).Visit(projection)!;
 
-    private sealed class ShaperBuilder(PlanCompiler compiler, Level level) : ExpressionVisitor
+    /// <summary>
+    /// Whether the client code of <paramref name="projection"/> may read a collection that the following rows fill (a
+    /// collection projection or an entity with included collections passed to a method, constructor or member
+    /// initializer). Anonymous types only store their values, so they need no deferral.
+    /// </summary>
+    private static bool NeedsDeferral(Expression projection)
+        => projection switch
+        {
+            BindingExpression or QueryParameterExpression or ConstantExpression => false,
+            NewExpression { Members: not null } @new => @new.Arguments.Any(NeedsDeferral),
+            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs, Method: null } convert
+                => NeedsDeferral(convert.Operand),
+            _ => QueryTranslator.HasCollections(projection),
+        };
+
+    /// <summary>
+    /// Splits a shaper whose client code must wait for the following rows (QRY-8): the returned expression reads every
+    /// value of the current row into an array (entities, scalars, started collections); <c>Finish</c> runs the client
+    /// code over that array once all rows of the result were read and its collections are complete.
+    /// </summary>
+    private (Expression Capture, Func<ShaperContext, object?[], object?> Finish) BuildDeferred(Expression projection, Level level)
+    {
+        var capture = new Capture();
+        var client = new ShaperBuilder(this, level, capture).Visit(projection)!;
+        var finish = Expression.Lambda<Func<ShaperContext, object?[], object?>>(
+                client.Type == typeof(object) ? client : Expression.Convert(client, typeof(object)),
+                ContextParameter,
+                capture.Values)
+            .Compile(preferInterpretation: !RuntimeFeature.IsDynamicCodeCompiled);
+
+        // values = new object[n]; values[0] = <first value>; ...; return values. (NewArrayInit needs dynamic code.)
+        var values = Expression.Variable(typeof(object?[]), "values");
+        var statements = new List<Expression>(capture.Reads.Count + 2)
+        {
+            Expression.Assign(values, Expression.Call(ShaperRuntime.NewValuesMethod, Expression.Constant(capture.Reads.Count))),
+        };
+        for (var i = 0; i < capture.Reads.Count; i++)
+        {
+            statements.Add(Expression.Assign(Expression.ArrayAccess(values, Expression.Constant(i)), capture.Reads[i]));
+        }
+
+        statements.Add(values);
+        return (Expression.Block(typeof(object?[]), [values], statements), finish);
+    }
+
+    /// <summary>The row values a deferred shaper reads (<see cref="BuildDeferred"/>) and the parameter its client code reads them from.</summary>
+    private sealed class Capture
+    {
+        public ParameterExpression Values { get; } = Expression.Parameter(typeof(object?[]), "values");
+
+        /// <summary>The reads of the current row, each typed <see cref="object"/>.</summary>
+        public List<Expression> Reads { get; } = [];
+
+        /// <summary>Adds a read of the current row; returns the expression that reads its value back, typed <see cref="object"/>.</summary>
+        public Expression Add(Expression read)
+        {
+            var slot = Expression.ArrayIndex(Values, Expression.Constant(Reads.Count));
+            Reads.Add(read.Type == typeof(object) ? read : Expression.Convert(read, typeof(object)));
+            return slot;
+        }
+
+        public Expression Add(Expression read, Type type) => Expression.Convert(Add(read), type);
+    }
+
+    private sealed class ShaperBuilder(PlanCompiler compiler, Level level, Capture? capture) : ExpressionVisitor
     {
         private string? _nameHint;
 
@@ -131,17 +207,17 @@ internal sealed class PlanCompiler
             switch (node)
             {
                 case ScalarBinding scalar:
-                    return compiler.ReadScalar(scalar, level, _nameHint);
+                    return capture is null ? compiler.ReadScalar(scalar, level, _nameHint) : compiler.CaptureScalar(scalar, level, _nameHint, capture);
                 case EntityBinding entity:
-                    return Expression.Convert(
+                    return Read(
                         Expression.Call(ShaperRuntime.EntityMethod, ContextParameter, ReaderParameter, Expression.Constant(compiler.BuildEntity(entity, entity.Includes, level))),
                         entity.Type);
                 case ComplexBinding complex:
-                    return Expression.Convert(
+                    return Read(
                         Expression.Call(ShaperRuntime.ComplexMethod, ReaderParameter, Expression.Constant(compiler.BuildComplex(complex, level))),
                         complex.Type);
                 case CollectionBinding collection:
-                    return Expression.Convert(
+                    return Read(
                         Expression.Call(ShaperRuntime.StartCollectionMethod, ContextParameter, ReaderParameter, Expression.Constant(compiler.BuildCollection(collection, level))),
                         collection.Type);
                 case QueryParameterExpression parameter:
@@ -180,6 +256,9 @@ internal sealed class PlanCompiler
         }
 
         protected override Expression VisitExtension(Expression node) => node;
+
+        /// <summary>A value read from the current row, or from the captured values when the client code is deferred.</summary>
+        private Expression Read(Expression read, Type type) => capture is null ? Expression.Convert(read, type) : capture.Add(read, type);
     }
 
     private Expression ReadScalar(ScalarBinding scalar, Level level, string? nameHint, bool allowNull = false)
@@ -202,7 +281,7 @@ internal sealed class PlanCompiler
         }
 
         var nonNullable = type.IsValueType && Nullable.GetUnderlyingType(type) is null;
-        var description = sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
+        var description = Describe(sql, nameHint);
         if (ShaperRuntime.TypedGetter(mapping, target) is { } getter)
         {
             // reader.IsDBNull(n) ? default/throw : reader.GetX(n): no boxing, same values and errors as ShaperRuntime.Read.
@@ -232,6 +311,30 @@ internal sealed class PlanCompiler
             Expression.Call(ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type))),
             type);
     }
+
+    /// <summary>
+    /// Captures a scalar for deferred client code (<see cref="BuildDeferred"/>): the row value is read as an object (null
+    /// for NULL) and converted when the client code runs, so a NULL read into a non-nullable type fails only if the client
+    /// code uses it, as it would have when shaping the row directly.
+    /// </summary>
+    private Expression CaptureScalar(ScalarBinding scalar, Level level, string? nameHint, Capture capture)
+    {
+        var slot = capture.Add(ReadScalar(scalar, level, nameHint, allowNull: true));
+        var type = scalar.Type;
+        if (!type.IsValueType || Nullable.GetUnderlyingType(type) is not null)
+        {
+            return Expression.Convert(slot, type);
+        }
+
+        var description = Describe(Sql.ApplyDefaultTypeMapping(scalar.Sql), nameHint);
+        return Expression.Condition(
+            Expression.ReferenceEqual(slot, Expression.Constant(null)),
+            Expression.Throw(Expression.Call(ShaperRuntime.NullResultMethod, Expression.Constant(description), Expression.Constant(type, typeof(Type))), type),
+            Expression.Convert(slot, type));
+    }
+
+    private static string Describe(SqlExpression sql, string? nameHint)
+        => sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
 
     private static bool IsCondition(SqlExpression sql)
         => sql is SqlBinaryExpression { IsCondition: true } or SqlUnaryExpression { IsCondition: true } or SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not }
@@ -340,7 +443,17 @@ internal sealed class PlanCompiler
             Collection = CollectionFactory.For(collection.Type, collection.ElementType),
         };
         _nodes[index] = node;
-        node.Element = CompileShaper(Build(projection, childLevel));
+        if (NeedsDeferral(projection))
+        {
+            var (capture, finish) = BuildDeferred(projection, childLevel);
+            node.Element = CompileShaper(capture);
+            node.Finish = finish;
+        }
+        else
+        {
+            node.Element = CompileShaper(Build(projection, childLevel));
+        }
+
         return index;
     }
 

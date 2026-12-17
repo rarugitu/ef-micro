@@ -204,6 +204,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -255,6 +256,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -396,7 +398,8 @@ internal static class QueryExecutor
 
 /// <summary>
 /// Groups the rows of a single query with collection joins: rows arrive ordered by the root identifier, so a result is
-/// complete when the identifier changes (it is streamed then). Collections are filled from every row.
+/// complete when the identifier changes (it is streamed then). Collections are filled from every row; client code that
+/// reads them runs when the result is complete (QRY-8).
 /// </summary>
 internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shaper)
 {
@@ -413,7 +416,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
         {
             if (_hasCurrent)
             {
-                completed = _current;
+                completed = plan.Complete(shaper, _current);
                 done = true;
                 shaper.ClearNodeStates();
             }
@@ -429,7 +432,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
 
     public bool TryComplete(out object? last)
     {
-        last = _current;
+        last = _hasCurrent ? plan.Complete(shaper, _current) : null;
         return _hasCurrent;
     }
 }

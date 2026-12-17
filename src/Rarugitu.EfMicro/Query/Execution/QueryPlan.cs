@@ -256,6 +256,12 @@ internal sealed class QueryPlan
 
     public required Func<ShaperContext, DbDataReader, object?> Shaper { get; init; }
 
+    /// <summary>
+    /// The client code of the projection when it must wait for the result's collections (QRY-8): then <see cref="Shaper"/>
+    /// returns the values read from the result's first row, and this runs over them once all its rows were read.
+    /// </summary>
+    public Func<ShaperContext, object?[], object?>? Finish { get; init; }
+
     public required CollectionNode[] Nodes { get; init; }
 
     public required ShapingMode Mode { get; init; }
@@ -288,6 +294,31 @@ internal sealed class QueryPlan
 
     public ShaperContext CreateShaperContext(QueryContext queryContext)
         => new(queryContext, Nodes.Length) { Nodes = Nodes };
+
+    /// <summary>
+    /// Completes a result whose rows were all read (QRY-8): finishes the collections being filled, then runs the deferred
+    /// client code of the projection.
+    /// </summary>
+    public object? Complete(ShaperContext shaper, object? shaped)
+    {
+        shaper.CompleteCollections();
+        return Finish is null ? shaped : Finish(shaper, (object?[])shaped!);
+    }
+
+    /// <summary>Completes the results of a split query, after all its statements were read.</summary>
+    public void CompleteAll(ShaperContext shaper, List<object?> results)
+    {
+        shaper.CompleteCollections();
+        if (Finish is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            results[i] = Finish(shaper, (object?[])results[i]!);
+        }
+    }
 }
 
 /// <summary>A compiled ExecuteUpdate/ExecuteDelete (WRT-5).</summary>

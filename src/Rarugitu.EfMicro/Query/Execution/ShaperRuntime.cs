@@ -26,6 +26,12 @@ internal sealed class CollectionNode
 
     public Func<ShaperContext, DbDataReader, object?> Element { get; set; } = null!;
 
+    /// <summary>
+    /// The client code of the element projection when it reads collections of its own (QRY-8): <see cref="Element"/> then
+    /// returns the values read from the element's row, and this builds the element once the result is complete.
+    /// </summary>
+    public Func<ShaperContext, object?[], object?>? Finish { get; set; }
+
     /// <summary>The included navigation, or <see langword="null"/> for a collection projection.</summary>
     public INavigation? Navigation { get; init; }
 
@@ -34,15 +40,19 @@ internal sealed class CollectionNode
 }
 
 /// <summary>The elements collected so far for one parent.</summary>
-internal sealed class CollectionState(object collection, CollectionFactory.Accessor accessor, object? owner)
+internal sealed class CollectionState(object collection, CollectionFactory.Accessor accessor, object? owner, bool deferred = false)
 {
     private HashSet<object>? _seen;
+    private List<object?>? _pending;
 
     public object Collection { get; } = collection;
 
     public object? Owner { get; } = owner;
 
-    /// <summary>Adds a projected element once per element identifier.</summary>
+    /// <summary>
+    /// Adds a projected element once per element identifier. When the element's client code is deferred
+    /// (<see cref="CollectionNode.Finish"/>), the values read from its row are kept until <see cref="Finish"/>.
+    /// </summary>
     public bool TryAdd(object key, Func<object?> element)
     {
         _seen ??= new HashSet<object>(KeyComparer.Instance);
@@ -51,8 +61,31 @@ internal sealed class CollectionState(object collection, CollectionFactory.Acces
             return false;
         }
 
-        accessor.Add(Collection, element());
+        if (deferred)
+        {
+            (_pending ??= []).Add(element());
+        }
+        else
+        {
+            accessor.Add(Collection, element());
+        }
+
         return true;
+    }
+
+    /// <summary>Builds the deferred elements, in row order, and adds them to the collection.</summary>
+    public void Finish(ShaperContext context, Func<ShaperContext, object?[], object?> finish)
+    {
+        if (_pending is not { } pending)
+        {
+            return;
+        }
+
+        _pending = null;
+        foreach (var values in pending)
+        {
+            accessor.Add(Collection, finish(context, (object?[])values!));
+        }
     }
 
     /// <summary>Adds an entity once (identity resolution makes the same row the same instance).</summary>
@@ -109,6 +142,27 @@ internal sealed class ShaperContext
 
     /// <summary>Per collection node: the state of each parent, keyed by the parent's row identifier.</summary>
     public Dictionary<object, CollectionState>[] NodeStates { get; }
+
+    /// <summary>
+    /// Completes the collections of the results read so far (QRY-8): runs the deferred client code of collection elements,
+    /// deepest collections first (a nested collection's node comes after its parent's), so element code sees complete
+    /// nested collections.
+    /// </summary>
+    public void CompleteCollections()
+    {
+        for (var i = Nodes.Length - 1; i >= 0; i--)
+        {
+            if (Nodes[i].Finish is not { } finish)
+            {
+                continue;
+            }
+
+            foreach (var state in NodeStates[i].Values)
+            {
+                state.Finish(this, finish);
+            }
+        }
+    }
 
     public void ClearNodeStates()
     {
@@ -184,6 +238,7 @@ internal static class ShaperRuntime
     public static readonly MethodInfo StartCollectionMethod = typeof(ShaperRuntime).GetMethod(nameof(StartCollection))!;
     public static readonly MethodInfo ParameterMethod = typeof(ShaperRuntime).GetMethod(nameof(Parameter))!;
     public static readonly MethodInfo NullResultMethod = typeof(ShaperRuntime).GetMethod(nameof(NullResult))!;
+    public static readonly MethodInfo NewValuesMethod = typeof(ShaperRuntime).GetMethod(nameof(NewValues))!;
     public static readonly MethodInfo IsDBNullMethod = typeof(DbDataReader).GetMethod(nameof(DbDataReader.IsDBNull), [typeof(int)])!;
 
     /// <summary>The typed <see cref="DbDataReader"/> getters, by the CLR type they return.</summary>
@@ -223,6 +278,9 @@ internal static class ShaperRuntime
         };
         return model == targetType && TypedGetters.TryGetValue(mapping.ProviderClrType, out var getter) ? getter : null;
     }
+
+    /// <summary>The array a deferred shaper reads the values of a row into (an expression cannot create arrays without dynamic code).</summary>
+    public static object?[] NewValues(int count) => new object?[count];
 
     /// <summary>The error for a NULL read into a non-nullable result (see <see cref="ReadNotNull"/>).</summary>
     public static Exception NullResult(string description, Type targetType)
@@ -361,7 +419,7 @@ internal static class ShaperRuntime
     {
         var node = context.Nodes[nodeIndex];
         var collection = node.Collection!.Create();
-        var state = new CollectionState(collection, node.Collection, owner: null);
+        var state = new CollectionState(collection, node.Collection, owner: null, deferred: node.Finish is not null);
         if (KeyReader.Read(reader, node.RegisterKeyOrdinals) is { } key)
         {
             context.NodeStates[nodeIndex][key] = state;
