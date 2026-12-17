@@ -39,6 +39,8 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
 
     public DbTransaction? ExternalTransaction => _externalTransaction;
 
+    internal Providers.DatabaseProvider Provider => context.Options.Provider!;
+
     public async ValueTask<ConnectionLease> LeaseAsync(CancellationToken cancellationToken)
     {
         context.CheckDisposed();
@@ -307,6 +309,8 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// <summary>Whether the operation runs inside a user or explicit transaction (else multi-statement writes need their own, TX-1).</summary>
     public bool InTransaction => Transaction is not null;
 
+    internal Providers.DatabaseProvider Provider => _manager.Provider;
+
     /// <summary>
     /// Makes a multi-statement write atomic as a whole (TX-1, WRT-2). Without a transaction an implicit one is started
     /// and committed by <see cref="AtomicWrite.CommitAsync"/>. Inside the user's transaction a savepoint is used instead,
@@ -318,22 +322,12 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     {
         if (Transaction is { } transaction)
         {
-            // DbTransaction.SupportsSavepoints is not reliable (SqlClient reports false but implements Save), so try.
-            try
-            {
-                await transaction.SaveAsync(AtomicWrite.SavepointName, cancellationToken).ConfigureAwait(false);
-            }
-            catch (NotSupportedException)
-            {
-                return new AtomicWrite(this, null, AtomicWriteKind.None);
-            }
-
-            return new AtomicWrite(this, transaction, AtomicWriteKind.Savepoint);
+            return await BeginSavepointAsync(transaction, cancellationToken).ConfigureAwait(false);
         }
 
         if (System.Transactions.Transaction.Current is not null)
         {
-            return new AtomicWrite(this, null, AtomicWriteKind.None);
+            return AtomicWrite.None;
         }
 
         var implicitTransaction = await Connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -341,7 +335,41 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         return new AtomicWrite(this, implicitTransaction, AtomicWriteKind.Implicit);
     }
 
+    /// <summary>
+    /// Protects a single-statement write inside the user's transaction with a savepoint, so a failure undoes only that
+    /// write and the transaction stays usable: on PostgreSQL a failed statement otherwise aborts the whole transaction.
+    /// Where the provider allows it the savepoint statements travel in the write's own command
+    /// (<see cref="AtomicWrite.Wrap"/>), so a successful write costs no extra round trip. Outside a transaction nothing
+    /// is needed: one statement is atomic on its own.
+    /// </summary>
+    public ValueTask<AtomicWrite> BeginStatementSavepointAsync(CancellationToken cancellationToken)
+    {
+        if (Transaction is not { } transaction)
+        {
+            return new ValueTask<AtomicWrite>(AtomicWrite.None);
+        }
+
+        return Provider.SupportsSavepointStatements
+            ? new ValueTask<AtomicWrite>(new AtomicWrite(this, transaction, AtomicWriteKind.SavepointInCommand))
+            : BeginSavepointAsync(transaction, cancellationToken);
+    }
+
     internal void EndImplicitTransaction() => Transaction = null;
+
+    private async ValueTask<AtomicWrite> BeginSavepointAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        // DbTransaction.SupportsSavepoints is not reliable (SqlClient reports false but implements Save), so try.
+        try
+        {
+            await transaction.SaveAsync(AtomicWrite.SavepointName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (NotSupportedException)
+        {
+            return AtomicWrite.None;
+        }
+
+        return new AtomicWrite(this, transaction, AtomicWriteKind.Savepoint);
+    }
 
     public DbCommand CreateCommand(string commandText, int? commandTimeout)
     {
@@ -425,30 +453,68 @@ internal enum AtomicWriteKind
     /// <summary>An implicit transaction owned by the write.</summary>
     Implicit,
 
-    /// <summary>A savepoint in the user's transaction.</summary>
+    /// <summary>A savepoint in the user's transaction, created with <see cref="DbTransaction.SaveAsync"/>.</summary>
     Savepoint,
+
+    /// <summary>
+    /// A savepoint in the user's transaction whose <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c> statements are sent in
+    /// the write's own command (<see cref="AtomicWrite.Wrap"/>); only a failure costs a round trip.
+    /// </summary>
+    SavepointInCommand,
 }
 
-/// <summary>The atomicity of one multi-statement write (see <see cref="ConnectionLease.BeginAtomicWriteAsync"/>).</summary>
+/// <summary>
+/// The atomicity of one write: an implicit transaction or a savepoint (see <see cref="ConnectionLease.BeginAtomicWriteAsync"/>
+/// and <see cref="ConnectionLease.BeginStatementSavepointAsync"/>). Disposing it without <see cref="CommitAsync"/> undoes
+/// the write.
+/// </summary>
 internal sealed class AtomicWrite : IAsyncDisposable
 {
     public const string SavepointName = "__EFMicroSavepoint";
 
-    private readonly ConnectionLease _lease;
+    /// <summary>Nothing to do (no transaction, an ambient one, or no savepoint support); shared, as it has no state.</summary>
+    internal static readonly AtomicWrite None = new(null, null, AtomicWriteKind.None);
+
+    private readonly ConnectionLease? _lease;
     private readonly DbTransaction? _transaction;
     private readonly AtomicWriteKind _kind;
     private bool _completed;
+    private Exception? _failure;
 
-    internal AtomicWrite(ConnectionLease lease, DbTransaction? transaction, AtomicWriteKind kind)
+    internal AtomicWrite(ConnectionLease? lease, DbTransaction? transaction, AtomicWriteKind kind)
     {
         _lease = lease;
         _transaction = transaction;
         _kind = kind;
     }
 
+    /// <summary>The command text to send: for <see cref="AtomicWriteKind.SavepointInCommand"/> between <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>.</summary>
+    public string Wrap(string commandText)
+    {
+        if (_kind != AtomicWriteKind.SavepointInCommand)
+        {
+            return commandText;
+        }
+
+        var provider = _lease!.Provider;
+        return provider.CreateSavepointSql(SavepointName) + "\n" + commandText + "\n" + provider.ReleaseSavepointSql(SavepointName);
+    }
+
+    /// <summary>
+    /// Records why the write failed. Call it before disposing: with <see cref="AtomicWriteKind.SavepointInCommand"/> the
+    /// savepoint exists only when the command reached the database, and rolling back to a savepoint that does not exist
+    /// would itself abort a PostgreSQL transaction.
+    /// </summary>
+    public void Fail(Exception exception) => _failure ??= exception;
+
     /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
     public async ValueTask CommitAsync(CancellationToken cancellationToken)
     {
+        if (_completed)
+        {
+            return;
+        }
+
         _completed = true;
         switch (_kind)
         {
@@ -459,7 +525,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
                 finally
                 {
-                    _lease.EndImplicitTransaction();
+                    _lease!.EndImplicitTransaction();
                     await _transaction!.DisposeAsync().ConfigureAwait(false);
                 }
 
@@ -470,7 +536,10 @@ internal sealed class AtomicWrite : IAsyncDisposable
         }
     }
 
-    /// <summary>Rolls back when <see cref="CommitAsync"/> was not called. Rollback errors are swallowed so the original error surfaces.</summary>
+    /// <summary>
+    /// Undoes the write when <see cref="CommitAsync"/> was not called, and forgets the savepoint. Rollback errors are
+    /// swallowed so the original error surfaces.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (_completed)
@@ -492,7 +561,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
                 finally
                 {
-                    _lease.EndImplicitTransaction();
+                    _lease!.EndImplicitTransaction();
                     await _transaction!.DisposeAsync().ConfigureAwait(false);
                 }
 
@@ -501,6 +570,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 try
                 {
                     await _transaction!.RollbackAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
+                    await _transaction.ReleaseAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception e) when (e is DbException or InvalidOperationException)
                 {
@@ -508,6 +578,39 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
 
                 break;
+            case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure):
+                var provider = _lease!.Provider;
+                try
+                {
+                    await using var command = _lease.CreateCommand(
+                        provider.RollbackToSavepointSql(SavepointName) + "\n" + provider.ReleaseSavepointSql(SavepointName),
+                        provider.CommandTimeout);
+                    await command.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is DbException or InvalidOperationException)
+                {
+                    // The savepoint statement itself failed (the transaction was already aborted) or the connection
+                    // broke: the transaction stays failed, and committing it throws.
+                }
+
+                break;
         }
+    }
+
+    /// <summary>
+    /// Whether the failed command was executed by the database: a database error (it carries a SQLSTATE) or a command
+    /// timeout. Errors raised before sending (interceptors, parameter values, a cancellation before the start) are not.
+    /// </summary>
+    private static bool ReachedDatabase(Exception? exception)
+    {
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            if (e is TimeoutException || e is DbException { SqlState.Length: > 0 })
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -77,6 +77,34 @@ public abstract class DatabaseProvider
     public virtual void ValidateModel(IModel model, ICollection<string> errors)
     {
     }
+
+    /// <summary>
+    /// Whether savepoint statements can be sent in the same command as a write. A single-row write inside a transaction
+    /// is protected by a savepoint, so a failure undoes only that write (TX-1); with this enabled the savepoint costs no
+    /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>
+    /// before the write instead.
+    /// </summary>
+    public virtual bool SupportsSavepointStatements => false;
+
+    /// <summary>The statement, ending with <c>;</c>, that creates a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string CreateSavepointSql(string name) => "SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string ReleaseSavepointSql(string name) => "RELEASE SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>The statement, ending with <c>;</c>, that rolls back to a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string RollbackToSavepointSql(string name) => "ROLLBACK TO SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>
+    /// Commits a transaction started with <c>BeginTransactionAsync</c> or passed to <c>UseTransaction</c> (TX-2). A
+    /// provider whose database can end a transaction without committing it, and without an error, must detect that here
+    /// and throw: PostgreSQL answers <c>COMMIT</c> with <c>ROLLBACK</c> after a statement in the transaction failed.
+    /// </summary>
+    public virtual Task CommitTransactionAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        return transaction.CommitAsync(cancellationToken);
+    }
 }
 
 /// <summary>Translates a method call to SQL, or returns <see langword="null"/> when it does not handle it (QRY-4).</summary>

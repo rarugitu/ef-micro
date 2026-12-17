@@ -62,6 +62,40 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
 
     public override string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
+    /// <summary>Npgsql splits a command into statements, so the savepoint of a single-row write rides along with it.</summary>
+    public override bool SupportsSavepointStatements => true;
+
+    /// <summary>
+    /// After any failed statement PostgreSQL aborts the transaction and answers a later <c>COMMIT</c> with
+    /// <c>ROLLBACK</c>, without an error; Npgsql reports that as a successful commit. A statement in an aborted
+    /// transaction fails with 25P02, so one is run first: the commit then either really commits or throws.
+    /// </summary>
+    public override async Task CommitTransactionAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        var connection = transaction.Connection
+                         ?? throw new InvalidOperationException("EF Micro: the transaction has already completed (its Connection is null).");
+        await using (var probe = connection.CreateCommand())
+        {
+            probe.Transaction = transaction;
+            probe.CommandText = "SELECT 1";
+            try
+            {
+                await probe.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+            {
+                throw new InvalidOperationException(
+                    "EF Micro: the transaction cannot be committed because a command in it failed, and PostgreSQL then aborts the whole transaction (SQLSTATE 25P02). "
+                    + "It has been rolled back and nothing in it was saved. EF Micro's own writes undo a failure through a savepoint; "
+                    + "for other commands, roll back to a savepoint after the failure (MicroTransaction.RollbackToSavepointAsync) to keep the transaction usable.",
+                    e);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public override void ValidateModel(IModel model, ICollection<string> errors)
     {
         foreach (var entityType in model.EntityTypes)
