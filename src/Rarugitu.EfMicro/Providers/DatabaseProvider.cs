@@ -115,6 +115,16 @@ public abstract class DatabaseProvider
     /// </summary>
     public virtual bool SupportsSavepointStatements => false;
 
+    /// <summary>
+    /// Whether a command on a connection with a local transaction must be given that transaction, or fails before it is
+    /// sent (SqlClient: "… requires the command to have a transaction …"). When <see langword="true"/>, an
+    /// <see cref="InvalidOperationException"/> from a command on the user-supplied connection, outside any transaction
+    /// EF Micro knows about, is reported as a transaction that was not passed to <c>UseTransaction</c> (TX-4), with the
+    /// provider's exception as the inner exception. The default is <see langword="false"/>: the provider runs such
+    /// commands in the connection's transaction (Npgsql).
+    /// </summary>
+    public virtual bool RequiresTransactionOnCommands => false;
+
     /// <summary>The statement, ending with <c>;</c>, that creates a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
     public virtual string CreateSavepointSql(string name) => "SAVEPOINT " + DelimitIdentifier(name) + ";";
 

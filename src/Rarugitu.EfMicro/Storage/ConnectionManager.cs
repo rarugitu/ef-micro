@@ -567,10 +567,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         catch (InvalidOperationException e) when (_kind != LeaseKind.Owned)
         {
             // Npgsql: "A transaction is already in progress"; SqlClient: "does not support parallel transactions".
-            throw new InvalidOperationException(
-                "EF Micro: InsertRangeAsync could not start its transaction on the DbConnection this context was configured with: the connection most likely has a transaction "
-                + "that EF Micro does not know about. Pass it to UseTransaction(transaction) so EF Micro's commands run in it (TX-4).",
-                e);
+            throw UnregisteredTransaction("InsertRangeAsync could not start its transaction", e);
         }
 
         Transaction = implicitTransaction;
@@ -601,6 +598,34 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
             ? new ValueTask<AtomicWrite>(new AtomicWrite(this, transaction, AtomicWriteKind.SavepointInCommand))
             : BeginSavepointAsync(transaction, cancellationToken);
     }
+
+    /// <summary>
+    /// W-13: the exception to throw instead of <paramref name="exception"/>, raised while executing a command of
+    /// <paramref name="operation"/>, when it may mean that the user-supplied connection has a transaction EF Micro was
+    /// not given (<c>UseTransaction</c>): an <see cref="InvalidOperationException"/> on a connection that was
+    /// already open, outside any transaction EF Micro knows about, from a provider that requires the transaction on
+    /// every command (<see cref="Providers.DatabaseProvider.RequiresTransactionOnCommands"/>, SqlClient). Otherwise
+    /// <see langword="null"/>. Costs nothing until a command fails.
+    /// </summary>
+    public Exception? ExplainCommandError(Exception exception, string operation)
+        => exception is InvalidOperationException
+           && _kind == LeaseKind.Shared
+           && Transaction is null
+           && _enlistment == AmbientEnlistment.None
+           && Provider.RequiresTransactionOnCommands
+            ? UnregisteredTransaction(operation + " could not run its command", exception)
+            : null;
+
+    /// <summary>
+    /// The provider's message is kept: the same exception type also reports other misuse of the connection (another
+    /// reader still open on it), which only the message tells apart (and providers localize it). Such client-side
+    /// messages carry no data.
+    /// </summary>
+    private static InvalidOperationException UnregisteredTransaction(string what, Exception inner)
+        => new(
+            $"EF Micro: {what} on the DbConnection this context was configured with: {inner.Message.TrimEnd()} "
+            + "If the connection has a transaction that EF Micro does not know about, pass it to UseTransaction(transaction) so EF Micro's commands run in it (TX-4).",
+            inner);
 
     internal void EndImplicitTransaction() => Transaction = null;
 

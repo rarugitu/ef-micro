@@ -71,6 +71,9 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
         return new SqlConnectionStringBuilder(connection.ConnectionString).Enlist;
     }
 
+    /// <summary>SqlClient rejects a command without the transaction its connection has.</summary>
+    public override bool RequiresTransactionOnCommands => true;
+
     /// <summary>
     /// The SQL Server error number (<see cref="SqlException.Number"/>, e.g. <c>2627</c>), as the OpenTelemetry database
     /// semantic conventions ask for SQL Server's <c>error.type</c> and <c>db.response.status_code</c> (A-5).

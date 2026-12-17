@@ -33,6 +33,13 @@ public class TxFixProviderTests
     }
 
     [Fact]
+    public void Only_SqlClient_requires_the_transaction_on_every_command()
+    {
+        Assert.True(new SqlServerDatabaseProvider().RequiresTransactionOnCommands);
+        Assert.False(new NpgsqlDatabaseProvider().RequiresTransactionOnCommands);
+    }
+
+    [Fact]
     public void Savepoint_statements_are_sent_with_the_write_only_on_PostgreSQL()
     {
         var postgres = new NpgsqlDatabaseProvider();

@@ -50,7 +50,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
         try
         {
-            await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
+            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -121,7 +121,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 }
 
                 var info = new CommandInfo(rows > 1 ? "BATCH INSERT" : "INSERT", plan.Table.Name, rows);
-                await ExecuteInsertAsync(context, plans.EntityType, plan, command, Slice(list, offset, rows), generated, offset, info, cancellationToken)
+                await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, Slice(list, offset, rows), generated, offset, info, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -142,6 +142,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
     // null for InsertAsync.
     private static async Task ExecuteInsertAsync(
         MicroContext context,
+        ConnectionLease lease,
         IEntityType entityType,
         InsertPlan plan,
         DbCommand command,
@@ -217,6 +218,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync") is { } explained)
+            {
+                throw explained;
+            }
+
             var failed = current >= 0 ? current : entities.Count == 1 ? 0 : -1;
             if (Wrap(
                     e,
@@ -633,6 +639,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             savepoint.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync") is { } explained)
+            {
+                throw explained;
+            }
+
             if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
