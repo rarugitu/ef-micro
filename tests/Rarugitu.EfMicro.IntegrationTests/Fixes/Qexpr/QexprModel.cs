@@ -69,6 +69,10 @@ public class QxNum
 
     public byte? OptB { get; set; }
 
+    public short? OptS { get; set; }
+
+    public float? OptF { get; set; }
+
     public sbyte SB { get; set; }
 
     public ushort US { get; set; }
@@ -145,42 +149,42 @@ public static class QexprSeed
             Id = 1, I = 7, J = 3, K = -2, N = null, Dec = 12.75m, Dbl = 2.5, Name = "Alice", Note = null, Active = true, P = null, Q = true,
             Tier = QxTier.Gold, OptTier = null, TextTier = QxTier.Gold, Flags = QxFlags.Red | QxFlags.Blue, Day = null,
             At = Utc(2024, 1, 10, 8, 30, 0), MaybeAt = Utc(2024, 1, 9, 8, 0, 0), Span = new TimeSpan(1, 30, 0),
-            B = 5, OptB = null, SB = -3, US = 600, Grade = 'A', G = null, Opt = null,
+            B = 5, OptB = null, OptS = null, OptF = 1.5f, SB = -3, US = 600, Grade = 'A', G = null, Opt = null,
         },
         new()
         {
             Id = 2, I = -5, J = 2, K = 9, N = 4, Dec = -3.5m, Dbl = -1.75, Name = "Bob", Note = "x", Active = false, P = true, Q = false,
             Tier = QxTier.Bronze, OptTier = QxTier.Silver, TextTier = QxTier.Bronze, Flags = QxFlags.None, Day = new DateOnly(2024, 2, 29),
             At = Utc(2024, 3, 1, 0, 0, 0), MaybeAt = null, Span = new TimeSpan(0, 0, 10),
-            B = 200, OptB = 9, SB = 7, US = 2, Grade = 'C', G = G1, Opt = new QxSize(3, 4),
+            B = 200, OptB = 9, OptS = -300, OptF = null, SB = 7, US = 2, Grade = 'C', G = G1, Opt = new QxSize(3, 4),
         },
         new()
         {
             Id = 3, I = 12, J = -4, K = 5, N = null, Dec = 0.5m, Dbl = 0.49, Name = "Cy", Note = "x", Active = true, P = false, Q = null,
             Tier = QxTier.Silver, OptTier = QxTier.Gold, TextTier = QxTier.Silver, Flags = QxFlags.Red, Day = new DateOnly(2023, 12, 31),
             At = Utc(2023, 12, 31, 23, 59, 59), MaybeAt = Utc(2023, 12, 30, 12, 0, 0), Span = new TimeSpan(23, 59, 59),
-            B = 17, OptB = 1, SB = 0, US = 0, Grade = 'B', G = G2, Opt = new QxSize(0, 0),
+            B = 17, OptB = 1, OptS = 7, OptF = -0.25f, SB = 0, US = 0, Grade = 'B', G = G2, Opt = new QxSize(0, 0),
         },
         new()
         {
             Id = 4, I = 0, J = 6, K = -7, N = 0, Dec = 99.9999m, Dbl = 1000, Name = "Dee", Note = null, Active = false, P = null, Q = null,
             Tier = QxTier.Gold, OptTier = null, TextTier = QxTier.Gold, Flags = QxFlags.Blue, Day = new DateOnly(2024, 1, 1),
             At = Utc(2024, 6, 15, 12, 0, 0), MaybeAt = null, Span = TimeSpan.Zero,
-            B = 0, OptB = 1, SB = -128, US = 65535, Grade = 'B', G = G1, Opt = new QxSize(5, 1),
+            B = 0, OptB = 1, OptS = null, OptF = null, SB = -128, US = 65535, Grade = 'B', G = G1, Opt = new QxSize(5, 1),
         },
         new()
         {
             Id = 5, I = 1, J = 1, K = 1, N = -2, Dec = -0.5m, Dbl = -2.5, Name = "Eve", Note = "y", Active = true, P = true, Q = true,
             Tier = QxTier.Bronze, OptTier = QxTier.Bronze, TextTier = QxTier.Bronze, Flags = QxFlags.None, Day = null,
             At = Utc(2024, 1, 10, 9, 0, 0), MaybeAt = Utc(2024, 1, 10, 9, 0, 0), Span = new TimeSpan(0, 45, 0),
-            B = 255, OptB = null, SB = 127, US = 1000, Grade = 'E', G = null, Opt = null,
+            B = 255, OptB = null, OptS = 32000, OptF = 3f, SB = 127, US = 1000, Grade = 'E', G = null, Opt = null,
         },
         new()
         {
             Id = 6, I = -9, J = -8, K = 3, N = 7, Dec = 7.25m, Dbl = 3.7, Name = "Fay", Note = "", Active = false, P = false, Q = true,
             Tier = QxTier.Silver, OptTier = null, TextTier = QxTier.Silver, Flags = QxFlags.None, Day = new DateOnly(2024, 2, 29),
             At = Utc(2024, 2, 29, 18, 15, 30), MaybeAt = Utc(2024, 3, 2, 18, 15, 30), Span = new TimeSpan(12, 0, 0),
-            B = 17, OptB = 200, SB = 1, US = 600, Grade = 'D', G = G2, Opt = new QxSize(2, 8),
+            B = 17, OptB = 200, OptS = 0, OptF = null, SB = 1, US = 600, Grade = 'D', G = G2, Opt = new QxSize(2, 8),
         },
     ];
 

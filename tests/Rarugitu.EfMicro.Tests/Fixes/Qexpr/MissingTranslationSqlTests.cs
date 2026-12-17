@@ -17,7 +17,7 @@ public sealed class MissingTranslationSqlTests
 
     [Theory]
     [InlineData("PostgreSql", "strpos(\"q\".\"Name\", @__1) - 1 AS \"E\", replace(\"q\".\"Name\", @__1, @__2) AS \"F\", btrim(\"q\".\"Name\", @__3) AS \"G\", CAST(substring(\"q\".\"Name\", 1, 1) AS character varying(1)) AS \"H\"", "upper(\"q\".\"Name\") AS \"J\"")]
-    [InlineData("SqlServer", "CHARINDEX(@__1, [q].[Name]) - 1 AS [E], REPLACE([q].[Name], @__1, @__2) AS [F], TRIM(@__3 FROM [q].[Name]) AS [G], CAST(SUBSTRING([q].[Name], 1, 1) AS nvarchar(1)) AS [H]", "UPPER([q].[Name]) AS [J]")]
+    [InlineData("SqlServer", "CAST(CHARINDEX(@__1, [q].[Name]) AS int) - 1 AS [E], REPLACE([q].[Name], @__1, @__2) AS [F], TRIM(@__3 FROM [q].[Name]) AS [G], CAST(SUBSTRING([q].[Name], 1, 1) AS nvarchar(1)) AS [H]", "UPPER([q].[Name]) AS [J]")]
     public void Char_overloads_indexer_and_invariant_casing(string provider, string chars, string upper)
     {
         using var db = QxuContext.Create(provider);
