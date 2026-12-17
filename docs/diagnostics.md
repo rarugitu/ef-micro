@@ -12,7 +12,7 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1004](#efm1004) | Warning | Several collection navigations are included in one query |
 | [EFM1005](#efm1005) | Info | Database function called outside a query |
 | [EFM1006](#efm1006) | Warning | Composite key declared with several `[Key]` attributes |
-| [EFM1007](#efm1007) | Info | Entity type configuration cannot be applied automatically |
+| [EFM1007](#efm1007) | Info | Entity type configuration is not applied automatically |
 | [EFM1008](#efm1008) | Warning | Many-to-many relationship without a join entity |
 | [EFM1009](#efm1009) | Info | Type is mapped by reflection |
 | [EFM1010](#efm1010) | Info | Type from another assembly is mapped partly by reflection |
@@ -88,19 +88,20 @@ The runtime warning (event ID 20504, `Rarugitu.EfMicro.Query.MultipleCollectionI
 
 ## EFM1007
 
-**Entity type configuration cannot be applied automatically** (MAP-3).
+**Entity type configuration is not applied automatically** (MAP-3).
 
 The source generator replaces `ApplyConfigurationsFromAssembly`. For each context and each entity type the context reaches, it applies the `IEntityTypeConfiguration<T>` classes for that type declared in the context's assembly, before `OnModelCreating` runs:
 
 - **Order.** When several classes configure one entity type, they are applied in ordinal order of their fully qualified names (`Ns.AConfig` before `Ns.BConfig`); where they conflict, the last one wins. Fluent API calls in `OnModelCreating` run after all of them and win.
-- **Classes applied by hand.** When the context configures an entity type with a configuration class itself, no class is applied automatically for that entity type in that context (other contexts are not affected). The generator recognizes `modelBuilder.ApplyConfiguration(x)` with any argument (`new X()`, a variable, a field, a factory method) and a direct `x.Configure(modelBuilder.Entity<T>())`, in the context, its base contexts, and helper or extension methods in the same project that receive the `ModelBuilder` or an `EntityTypeBuilder<T>` (up to 3 calls deep).
-- **Once per class and entity type.** `ModelBuilder.ApplyConfiguration` applies a class to an entity type once: applying an instance of the same class to the same entity type again does nothing, so `Configure` never runs twice. If the context applies a class in a form the generator can't follow (a delegate, a method in another assembly, more than 3 calls deep), the automatic application still happens, and so do the other automatic classes for that entity type. Apply configurations in `OnModelCreating`, or in helpers in the same project, to keep the rule exact.
+- **Classes applied by hand.** When the context configures an entity type with a configuration class itself, no class is applied automatically for that entity type in that context (other contexts are not affected). The generator recognizes `modelBuilder.ApplyConfiguration(x)` with any argument (`new X()`, a variable, a field, a factory method) and a direct `x.Configure(modelBuilder.Entity<T>())`, in the context, its base contexts, and helper or extension methods in the same project that receive the `ModelBuilder` or an `EntityTypeBuilder<T>` (up to 3 calls deep). A base context's `OnModelCreating` counts only when every override below it calls `base.OnModelCreating(...)`. The check reads each method as a whole, not per execution path: an `ApplyConfiguration` in one branch of a helper that every context calls (`if (archive) b.ApplyConfiguration(new ArchiveConfig())`) counts as a hand application for every context that calls the helper, so none of them gets the automatic classes for that entity type.
+- **Repeats of automatic applications.** `ModelBuilder.ApplyConfiguration` skips a call only when the generated code already applied that class to that entity type for the context. So when the context applies an automatically applied class in a form the generator can't follow (a delegate, a method in another assembly, more than 3 calls deep), `Configure` doesn't run twice; but the other automatic classes for that entity type still apply. A hidden direct `x.Configure(builder)` call of an automatically applied class does run it a second time. Every other application runs, as in EF Core, including the same class twice or two instances with different constructor arguments. Apply configurations in `OnModelCreating`, or in helpers in the same project, to keep the rule exact.
 
 The generator can only apply a class when it:
 
 - is not abstract or generic,
-- is accessible to other types in the assembly (not a `private` or `protected` nested class) and not `file`-local, and
-- has a parameterless constructor (any accessibility).
+- is accessible to other types in the assembly (not a `private` or `protected` nested class) and not `file`-local,
+- has a parameterless constructor (any accessibility), and
+- has no constructor with parameters (a primary constructor counts; a record's copy constructor doesn't). Such a class is meant to be created by the application, which passes the arguments.
 
 EFM1007 reports such a class only when the assembly doesn't create or apply it anywhere (no `new X(...)`, no `ApplyConfiguration` with an `X`, no `Configure` call on an `X`); once it does, the diagnostic disappears. Apply these classes yourself with `modelBuilder.ApplyConfiguration(new MyConfiguration(...))`.
 
@@ -148,7 +149,8 @@ These come from the model builder, the translator and the write pipeline at run 
 
 | Cause | What to do |
 |---|---|
-| A query filter reaches the context instance through a method, property getter, delegate or constructor of another object (`config.CurrentTenant()`), or through a method call that returns a context. Every instance would use the first instance's values (FLT-3). | Reference the context itself in the filter lambda (`o => o.TenantId == db.TenantId`), or pass the context to the configuration class or helper. |
+| A query filter reaches the context instance through a method, property getter, delegate or constructor of another object (`config.CurrentTenant()`), however deep in the captured objects, or through a method call that returns a context. Every instance would use the first instance's values (FLT-3). The search covers up to 100,000 reachable objects; beyond that a value is treated as not holding the context. | Reference the context itself in the filter lambda (`o => o.TenantId == db.TenantId`), or pass the context to the configuration class or helper. |
+| A query filter uses a captured query typed `IEnumerable<T>` (`IEnumerable<int> allowed = Memberships.Where(...).Select(...)`). | Declare it `IQueryable<T>`: it is then inlined as a subquery that runs with the executing context's values. |
 | A query filter with `applyToWrites: true` uses a navigation (FLT-5). | Filter on the entity's own columns. |
 | A navigation has no FK property because the one its name matches is already the FK of another relationship. | Add a separate FK property (`PayerId`) or configure `HasForeignKey`. |
 | A complex type contains itself, directly or through another complex type. | Map the type as an entity type with a navigation, or exclude the property. |
@@ -169,7 +171,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | A bitwise operator on a value stored through a converter in a non-integer column. | |
 | `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in a `GroupBy` key or in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
-| Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup, or project the elements into a class. |
+| Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |
 | `FindAsync(null)` throws `ArgumentNullException`; `FindAsync(new object?[] { null })` throws `ArgumentException` naming the key part. | |
 | A query combines queryables of different context instances (a captured `otherDb.Items`, a `Concat` with another instance's set). | Thrown before any SQL is sent, as in EF Core. Use one context instance per query. |
 | The non-generic `IQueryProvider.CreateQuery`/`Execute` (dynamic LINQ libraries). | `NotSupportedException`: use `CreateQuery<TElement>`/`Execute<TResult>` or the generic `Queryable` operators. |
@@ -198,9 +200,10 @@ These come from the model builder, the translator and the write pipeline at run 
 | Cause | Notes |
 |---|---|
 | The `MicroContext` constructor gets options built for another context type. | Give each context a constructor that takes `MicroContextOptions<TContext>`. |
-| A second operation starts on a context while a transaction is active, including an ambient `TransactionScope` (TX-3). | Commit, rollback and savepoint calls count as operations. |
+| A second operation starts on a context while a transaction is active, including an ambient `TransactionScope` on connections that enlist in it (TX-3). | Commit, rollback and savepoint calls count as operations. `Enlist=false` connections are not guarded. |
 | A context or transaction is disposed while an operation still runs in the transaction. | The transaction is rolled back, and its connection released, when that operation ends or its enumerator is disposed. |
 | PostgreSQL: `CommitAsync` after a command in the transaction failed. | The transaction was already rolled back by PostgreSQL; nothing in it was saved. Inner exception: `PostgresException` 25P02. |
+| PostgreSQL: a query, `ExecuteUpdate` or `ExecuteDelete` failed in a `TransactionScope` and the database aborted the transaction. | EF Micro rolls the ambient transaction back: later operations in the scope fail, and disposing the completed scope throws `TransactionAbortedException` (inner: `InvalidOperationException` "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction ..."). Failed writes don't cause this: they have savepoints. |
 | `InsertRangeAsync` can't start its transaction on a user `DbConnection` that has a transaction EF Micro doesn't know about. | Pass the transaction to `UseTransaction` (TX-4). |
 
 ### Log events

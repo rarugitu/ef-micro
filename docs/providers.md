@@ -205,7 +205,7 @@ Captured variables are always parameters. Constants written in the query, built 
 
 These stay literals: `null`, `bool`, integers, floating-point numbers, enums (numbers or names), the empty string, and constants EF Micro adds to a translation itself: the `0` in `COALESCE(SUM(x), 0)`, the `LIKE` escape character, enum names and `'True'`/`'False'` in the `CASE` of `ToString()`, the numbers of the round-half-to-even rule, `'epoch'` in `date_part` and `'00:00:00'` in `DATEDIFF_BIG`, the default of `GetValueOrDefault()`, and the `''` of null-safe concatenation. Values written in the query are parameters even when a translation uses them, such as the `'e'` in `Contains('e')`, `IndexOf('e')` or `Trim('e')`. A number literal next to a `tinyint`, `smallint` or `real` value in `COALESCE` or `CASE` (`n.Small ?? 7`, `GetValueOrDefault()`) is cast to that store type (`CAST(7 AS smallint)`), because SQL Server types such a result by its widest argument. A literal list in `Contains` (`new[] { "a", "b" }.Contains(x)`) is sent as one collection parameter, like a captured list.
 
-Each distinct constant value is still its own query shape and plan, as before (QRY-10). SQL text never contains user data: logs, traces (`db.query.text`) and `ToQueryString()` show parameters, whose values are masked unless sensitive data logging is on.
+Each distinct constant value is still its own query shape and plan, as before (QRY-10). Values that differ only in `DateTime.Kind`, `DateTimeOffset` offset or `decimal` scale are distinct constants. SQL text never contains user data: logs, traces (`db.query.text`) and `ToQueryString()` show parameters, whose values are masked unless sensitive data logging is on.
 
 PostgreSQL literals that are still rendered (enum names, `LIKE` escape characters) are written as `E'...'` strings when they contain a backslash, so they are safe whatever `standard_conforming_strings` is.
 
@@ -223,10 +223,12 @@ PostgreSQL:
 - A `string` property mapped to a type Npgsql cannot read as text (`uuid`, `inet`, …) can be written and compared but not read: use the matching .NET type or a converter.
 - A native enum column needs a string conversion (`HasConversion<string>()`); an integer-backed enum on a native enum column is not supported.
 - Npgsql must know the `citext` and enum types before it reads them: create them before the data source first connects, or call `ReloadTypes()`.
+- In a `TransactionScope`, a failed command aborts the whole transaction. Writes are protected by savepoints (`InsertRangeAsync` then costs two extra round trips); after a failed query, `ExecuteUpdate` or `ExecuteDelete` that aborted the transaction, EF Micro rolls the scope back, so completing it throws `TransactionAbortedException`.
 - Savepoint names given to `CreateSavepointAsync` are passed to Npgsql, which quotes them only when their characters need it: use plain identifiers that are not SQL keywords (`check`, `order` fail).
 
 SQL Server:
 
+- In a `TransactionScope`, writes get no savepoint (an enlisted connection has no `DbTransaction`). A failed statement doesn't abort the transaction, but a failed `InsertRangeAsync` of more than one batch keeps its earlier batches in the scope's transaction: don't complete a scope after a failed range.
 - No interval type: date/time arithmetic with `TimeSpan` values is rejected outside the final projection.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
 - No subqueries in `GROUP BY` keys or in aggregates over group rows (Msg 130/144); EF Core pushes such keys into a subquery, EF Micro rejects them.
