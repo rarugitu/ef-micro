@@ -63,6 +63,29 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
 
     public override string DelimitIdentifier(string identifier) => SqlServerQuerySqlGenerator.Bracket(identifier);
 
+    /// <summary>
+    /// Error 515 ("Cannot insert the value NULL into column 'X', table '…'"); the column is read from the message, so it is
+    /// empty when the server's language words it differently.
+    /// </summary>
+    public override string? GetNotNullViolationColumn(DbException exception)
+    {
+        if (exception is not SqlException { Number: 515 } sqlException)
+        {
+            return null;
+        }
+
+        var message = sqlException.Message;
+        var start = message.IndexOf("column '", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return string.Empty;
+        }
+
+        start += "column '".Length;
+        var end = message.IndexOf('\'', start);
+        return end > start ? message[start..end] : string.Empty;
+    }
+
     public override void ValidateModel(IModel model, ICollection<string> errors)
     {
         foreach (var entityType in model.EntityTypes)

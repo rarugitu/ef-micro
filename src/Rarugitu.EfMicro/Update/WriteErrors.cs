@@ -18,6 +18,7 @@ internal static class WriteErrors
     /// so only with sensitive data logging.
     /// </param>
     /// <param name="cancellationToken">The operation's token.</param>
+    /// <param name="hint">A sentence appended to the message, computed from the provider error (never data).</param>
     /// <returns>The exception to throw instead, or <see langword="null"/> to rethrow <paramref name="exception"/>.</returns>
     public static Exception? Wrap(
         Exception exception,
@@ -25,7 +26,8 @@ internal static class WriteErrors
         Type? entityType,
         IReadOnlyList<object?>? keyValues,
         bool includeProviderMessage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<DbException, string?>? hint = null)
     {
         if (exception is not DbException dbException)
         {
@@ -40,6 +42,11 @@ internal static class WriteErrors
         var message = includeProviderMessage
             ? $"EF Micro: {what} failed: {dbException.Message}"
             : $"EF Micro: {what} failed ({ErrorCode(dbException)}). See the inner exception for details.";
+        if (hint?.Invoke(dbException) is { } text)
+        {
+            message += " " + text;
+        }
+
         return new MicroUpdateException(message, entityType, keyValues, dbException);
     }
 
