@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Rarugitu.EfMicro.Query.Execution;
 
@@ -129,11 +130,21 @@ internal static class CollectionFactory
         return definition == typeof(ObservableCollection<>) ? Kind.ObservableCollection : null;
     }
 
+    /// <summary>Registers the operations for a value type the generator found in query expressions (G-2).</summary>
+    public static void Register<T>()
+    {
+        if (typeof(T).IsValueType)
+        {
+            Cache.TryAdd(typeof(T), new Elements<T>());
+        }
+    }
+
     private static Elements Create(Type elementType)
     {
         if (elementType == typeof(string))
         {
-            // Also roots the shared code that MakeReference runs for every other reference type.
+            // A static reference-type instantiation: NativeAOT compiles the shared code MakeReference runs for every
+            // other reference type.
             return MakeReferenceElements<string>();
         }
 
@@ -142,64 +153,29 @@ internal static class CollectionFactory
             return MakeReference(elementType);
         }
 
-        if (elementType == typeof(int))
+        // Value types the generator saw in query expressions are registered at startup (RegisterCollectionElement<T>).
+        if (RuntimeFeature.IsDynamicCodeSupported)
         {
-            return new Elements<int>();
+            return MakeValue(elementType);
         }
 
-        if (elementType == typeof(long))
-        {
-            return new Elements<long>();
-        }
-
-        if (elementType == typeof(Guid))
-        {
-            return new Elements<Guid>();
-        }
-
-        if (elementType == typeof(decimal))
-        {
-            return new Elements<decimal>();
-        }
-
-        if (elementType == typeof(DateTime))
-        {
-            return new Elements<DateTime>();
-        }
-
-        if (elementType == typeof(bool))
-        {
-            return new Elements<bool>();
-        }
-
-        if (elementType == typeof(double))
-        {
-            return new Elements<double>();
-        }
-
-        if (elementType == typeof(int?))
-        {
-            return new Elements<int?>();
-        }
-
-        return MakeValue(elementType);
+        var name = Metadata.Building.ModelFinalizer.TypeName(elementType);
+        throw new NotSupportedException(
+            $"EF Micro: cannot create a collection of '{name}' under NativeAOT. The source generator registers the value types that query expressions project into collections, "
+            + "and it did not see this one (for example in a query expression built at run time). Project the elements into a class (for example 'new { Value = ... }'), "
+            + $"or call GeneratedCodeRegistry.RegisterCollectionElement<{name}>() at startup.");
     }
 
     [UnconditionalSuppressMessage(
         "AotAnalysis",
         "IL3050",
-        Justification = "Element types are entity, anonymous or DTO types from the user's query (reference types, whose shared canonical code always exists).")]
-    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "MakeReferenceElements<T> is referenced statically and only creates collections.")]
+        Justification = "Reference type arguments only: NativeAOT runs them on shared canonical code, which the static string instantiation in Create roots.")]
     private static Elements MakeReference(Type elementType)
         => (Elements)typeof(CollectionFactory).GetMethod(nameof(MakeReferenceElements), BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(elementType)
             .Invoke(null, null)!;
 
-    [UnconditionalSuppressMessage(
-        "AotAnalysis",
-        "IL3050",
-        Justification = "Element types are entity, anonymous or DTO types from the user's query (reference types, whose shared canonical code always exists) or common primitives handled above.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "MakeElements<T> is referenced statically and only creates collections.")]
+    [RequiresDynamicCode("Creates generic collection code for a value type at run time.")]
     private static Elements MakeValue(Type elementType)
         => (Elements)typeof(CollectionFactory).GetMethod(nameof(MakeElements), BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(elementType)

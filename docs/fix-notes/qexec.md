@@ -78,3 +78,35 @@ fallback behaves the same; tested without the generator in `tests/Rarugitu.EfMic
   `ICollection<T>`/`IEnumerable<T>`/`IReadOnlyCollection<T>` navigations; EF Micro creates `List<T>` (unchanged).
 - `docs/ARCHITECTURE.md` §8 (generated code): the generated collection factory is used by Include fix-up.
 - Internal `NavigationCollections.Populate` (unused) was replaced by `NavigationCollectionAccessor`; no public API change.
+
+## G-2 NativeAOT: collection projections of any value type
+
+**Behavior now.** The source generator registers every value type that a query expression may project into a
+collection: inside each lambda converted to `Expression<T>` and each query expression over `IQueryable<T>`, the element
+type of every sequence-typed subexpression that is an accessible value type (enums, `short`, `long?`, `DateOnly`,
+structs, ...). It emits one file per assembly, `EfMicro.CollectionElements.g.cs`, with a `[ModuleInitializer]` calling
+`GeneratedCodeRegistry.RegisterCollectionElement<T>()` per type (new public, `EditorBrowsable(Never)` API). The static
+calls make NativeAOT compile `List<T>`/`HashSet<T>` code for those types. At run time `CollectionFactory` uses the
+registered code; reference types still use `MakeGenericMethod` over shared canonical code (suppression kept, with a
+corrected justification, reference types only); unregistered value types use `MakeGenericMethod` only under
+`RuntimeFeature.IsDynamicCodeSupported` (JIT, `[RequiresDynamicCode]` method); under NativeAOT they fail when the query
+is compiled with: "cannot create a collection of 'X' under NativeAOT ... Project the elements into a class ... or call
+GeneratedCodeRegistry.RegisterCollectionElement<X>() at startup." The incorrect IL3050 suppression and the hard-coded
+list of nine element types are gone. `CollectionFactory` now lives in `Query/Execution/CollectionFactory.cs`.
+
+**Verified locally:** `dotnet publish samples/Rarugitu.EfMicro.AotSample -c Release -r linux-arm64` has no warnings; the
+binary passes against PostgreSQL 15, including the new section "Collections of enums, short, long? and DateOnly" (a list
+of an enum, lists of `short` and `long?` in a split query, a set of `DateOnly` from a correlated subquery). With the
+generator output disabled the same binary fails with the message above (repro of the missing native code).
+
+**Decision:** the hard-coded primitives were removed rather than kept as a fallback (user decision: replace them). So,
+under NativeAOT, a collection projection in an expression tree built at run time (not seen by the generator) now needs
+`RegisterCollectionElement<T>()` also for `int`, `long`, `Guid`, `decimal`, `DateTime`, `bool`, `double`, `int?`, which
+worked before. Projections written in C# source are all covered.
+
+**Docs to update:**
+- `README.md` "NativeAOT notes": collections of value types projected from query expressions built at run time need
+  `GeneratedCodeRegistry.RegisterCollectionElement<T>()` (or project into a class).
+- `docs/ARCHITECTURE.md` §8 (generated code contract): add the collection element registrations.
+- `docs/PRD.md` §9 / D-18 (no AOT warnings, every V1 feature runs under AOT): value-type collection projections are now
+  covered by the AOT sample.
