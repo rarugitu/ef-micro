@@ -123,3 +123,23 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   `ValueGeneratedNever()`. Docs: PRD MAP-10/WRT-1 and the README "keys" section should state this; ARCHITECTURE §7
   "Writes" can mention the hint and the SPI member.
 - **CI only:** `SqlServerGeneratedKeyIntegrationTests` (515 message parsing).
+
+## A-3 Interceptors for every command
+
+- **Behavior:** `IMicroCommandInterceptor` now runs for every command, as PRD DIA-4 says: queries (sync and async,
+  each statement of a split query, scalar queries such as `CountAsync`, `FindAsync`), `ExecuteUpdateAsync`,
+  `ExecuteDeleteAsync` and the entity writes (already covered). Before, only entity writes were intercepted.
+- **Query semantics (record in docs):** `Operation` is `SELECT`, `TableName` is null, `BatchSize` 1. The executing hook
+  runs before `ExecuteReader` and can change the command. The executed hook runs when the reader is closed;
+  `RowsAffected` is the number of rows read and `Duration` includes reading. The failed hook runs only when executing the
+  command fails (errors while reading rows, e.g. a shaper error, do not call it). Sync queries call the sync hooks.
+  New internal helper `Diagnostics/QueryCommandInterception.cs` (allocates nothing when no interceptors are registered);
+  the query log/span/metrics path (`MicroLogger.CommandExecuted`, "after the fact" span) is unchanged (A-5 is separate).
+- **Set-based writes:** `ExecuteUpdateAsync`/`ExecuteDeleteAsync` now run inside the same `CommandScope` as entity
+  writes: interceptors, a span that is current while the command runs (named e.g. `UPDATE Orders`, with
+  `db.collection.name` and `db.operation.name` = `UPDATE`/`DELETE`), metrics with the operation and table, and the
+  log line. W-3 (SQL Server `SELECT @@ROWCOUNT`) and W-8 (error wrapping) are kept.
+- **Docs:** PRD DIA-4 is now true as written; ARCHITECTURE §7 "Diagnostics" should say interceptors cover queries
+  (hooks around the reader's lifetime) and set-based writes use `CommandScope`; README interceptor section can list
+  the covered operations and the query semantics above.
+- **CI only:** `SqlServerInterceptorCoverageTests`.

@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Query.Translation;
 
 namespace Rarugitu.EfMicro.Query.Execution;
@@ -30,6 +31,7 @@ internal static class QueryExecutor
         var statement = plan.Statements[0];
         using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
         var logger = context.Options.Logger;
+        var interception = QueryCommandInterception.Executing(context, command);
         var start = Stopwatch.GetTimestamp();
         var rows = 0;
         DbDataReader reader;
@@ -40,6 +42,7 @@ internal static class QueryExecutor
         catch (Exception e)
         {
             logger.CommandError(command, start, e);
+            interception?.Failed(e);
             throw;
         }
 
@@ -75,6 +78,7 @@ internal static class QueryExecutor
         {
             reader.Dispose();
             logger.CommandExecuted(command, start, rows);
+            interception?.Executed(rows);
         }
     }
 
@@ -98,6 +102,7 @@ internal static class QueryExecutor
         var statement = plan.Statements[0];
         await using var command = statement.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
         var logger = context.Options.Logger;
+        var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
         var start = Stopwatch.GetTimestamp();
         var rows = 0;
         DbDataReader reader;
@@ -108,6 +113,11 @@ internal static class QueryExecutor
         catch (Exception e)
         {
             logger.CommandError(command, start, e);
+            if (interception is not null)
+            {
+                await interception.FailedAsync(e).ConfigureAwait(false);
+            }
+
             throw;
         }
 
@@ -143,6 +153,10 @@ internal static class QueryExecutor
         {
             await reader.DisposeAsync().ConfigureAwait(false);
             logger.CommandExecuted(command, start, rows);
+            if (interception is not null)
+            {
+                await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -164,6 +178,7 @@ internal static class QueryExecutor
             var context = queryContext.Context;
             using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
             var logger = context.Options.Logger;
+            var interception = QueryCommandInterception.Executing(context, command);
             var start = Stopwatch.GetTimestamp();
             var rows = 0;
             DbDataReader reader;
@@ -174,6 +189,7 @@ internal static class QueryExecutor
             catch (Exception e)
             {
                 logger.CommandError(command, start, e);
+                interception?.Failed(e);
                 throw;
             }
 
@@ -196,6 +212,7 @@ internal static class QueryExecutor
             {
                 reader.Dispose();
                 logger.CommandExecuted(command, start, rows);
+                interception?.Executed(rows);
             }
 
             if (i == 0 && results.Count == 0)
@@ -215,6 +232,7 @@ internal static class QueryExecutor
             var context = queryContext.Context;
             await using var command = plan.Statements[i].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
             var logger = context.Options.Logger;
+            var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
             var start = Stopwatch.GetTimestamp();
             var rows = 0;
             DbDataReader reader;
@@ -225,6 +243,11 @@ internal static class QueryExecutor
             catch (Exception e)
             {
                 logger.CommandError(command, start, e);
+                if (interception is not null)
+                {
+                    await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
                 throw;
             }
 
@@ -247,6 +270,10 @@ internal static class QueryExecutor
             {
                 await reader.DisposeAsync().ConfigureAwait(false);
                 logger.CommandExecuted(command, start, rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (i == 0 && results.Count == 0)
@@ -265,8 +292,10 @@ internal static class QueryExecutor
         var context = queryContext.Context;
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
         await using var command = plan.CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
-        var logger = context.Options.Logger;
-        var start = Stopwatch.GetTimestamp();
+
+        // Like entity writes: interceptors (DIA-4, A-3), a span that is current while the command runs, metrics and the log.
+        var scope = await CommandScope.StartAsync(context, command, new CommandInfo(plan.Operation, plan.TableName), cancellationToken).ConfigureAwait(false);
+        scope.Begin();
         int affected;
         try
         {
@@ -276,7 +305,7 @@ internal static class QueryExecutor
         }
         catch (Exception e)
         {
-            logger.CommandError(command, start, e);
+            await scope.FailAsync(e).ConfigureAwait(false);
             if (WrapWriteError(e, plan, context, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
@@ -285,7 +314,7 @@ internal static class QueryExecutor
             throw;
         }
 
-        logger.CommandExecuted(command, start, affected);
+        await scope.CompleteAsync(affected, cancellationToken).ConfigureAwait(false);
         return affected;
     }
 
@@ -339,6 +368,7 @@ internal static class QueryExecutor
             var shaper = plan.CreateShaperContext(queryContext);
             await using var command = plan.Statements[0].CreateCommand(lease, queryContext, context.Options.Provider!.CommandTimeout);
             var logger = context.Options.Logger;
+            var interception = await QueryCommandInterception.ExecutingAsync(context, command, cancellationToken).ConfigureAwait(false);
             var start = Stopwatch.GetTimestamp();
             var rows = 0;
             DbDataReader reader;
@@ -349,6 +379,11 @@ internal static class QueryExecutor
             catch (Exception e)
             {
                 logger.CommandError(command, start, e);
+                if (interception is not null)
+                {
+                    await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
                 throw;
             }
 
@@ -372,6 +407,10 @@ internal static class QueryExecutor
             {
                 await reader.DisposeAsync().ConfigureAwait(false);
                 logger.CommandExecuted(command, start, rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 
