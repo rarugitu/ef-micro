@@ -281,3 +281,18 @@ SqlClient reports loudly.)
 **Docs to change.** ARCHITECTURE §5 / PRD TX-5: "In a `TransactionScope`, a failed write undoes only itself on PostgreSQL
 (savepoint) and on SQL Server (statement atomicity); exception: on SQL Server a failed multi-batch `InsertRangeAsync`
 keeps its earlier batches in the scope's transaction, so do not complete a scope after a failed range."
+
+## W-2 follow-up: an executed hook that throws after `InsertAsync` does not undo it
+
+**What was inconsistent.** In a transaction, when an interceptor's `CommandExecuted(Async)` hook threw after `InsertAsync`,
+SQL Server rolled the row back (its savepoint was still open), while PostgreSQL kept it (the savepoint is released by the
+insert command itself). `UpdateAsync`/`DeleteAsync` already completed their savepoint before the hook (row kept on both),
+and outside a transaction the row is committed before the hook anyway.
+
+**Behavior now.** `InsertAsync` completes its savepoint before the executed hooks run, so on every provider an exception
+from an executed hook propagates but the write stays (in the caller's transaction, which they can roll back).
+`InsertRangeAsync` is unchanged: its hooks run per batch inside the range's atomic write, so a throwing hook undoes the
+whole range on every provider. (The transaction is marked "may be aborted", so a PostgreSQL commit then checks it.)
+
+**Docs to change.** `IMicroCommandInterceptor` remarks (DIA-4) could add: "An exception from an executed hook does not
+undo a single-row write (`InsertAsync`, `UpdateAsync`, `DeleteAsync`); for `InsertRangeAsync` it undoes the whole range."
