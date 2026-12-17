@@ -28,6 +28,20 @@ public static class MicroDiagnosticNames
 
     /// <summary>Counter of failed commands, tagged with <c>error.type</c>.</summary>
     public const string Errors = "rarugitu.efmicro.command.errors";
+
+    /// <summary>
+    /// Up-down counter of the entries in EF Micro's query caches (observed when metrics are collected), tagged with
+    /// <c>rarugitu.efmicro.query.cache.kind</c> (<c>query_plan</c>, <c>query_shape</c> or <c>write_plan</c>),
+    /// <c>rarugitu.efmicro.context</c> (the context type) and <c>db.system.name</c>. Each cache holds at most 10,000
+    /// entries and evicts the least recently used ones beyond that.
+    /// </summary>
+    public const string QueryCacheEntries = "rarugitu.efmicro.query.cache.entries";
+
+    /// <summary>
+    /// Counter of query cache misses, with the tags of <see cref="QueryCacheEntries"/>. A <c>query_plan</c> or
+    /// <c>write_plan</c> miss compiles a plan; a <c>query_shape</c> miss runs parameter extraction.
+    /// </summary>
+    public const string QueryCacheMisses = "rarugitu.efmicro.query.cache.misses";
 }
 
 /// <summary>
@@ -66,6 +80,48 @@ internal static class MicroTelemetry
         MicroDiagnosticNames.Errors,
         unit: "{error}",
         description: "The number of failed database operations.");
+
+    // The query caches of every context type (weakly held), observed by the cache size instrument (A-2).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Query.IObservedQueryCache, object?> Caches = new();
+
+    private static readonly ObservableUpDownCounter<long> CacheEntries = Meter.CreateObservableUpDownCounter(
+        MicroDiagnosticNames.QueryCacheEntries,
+        ObserveCaches,
+        unit: "{entry}",
+        description: "The number of entries in EF Micro's query caches.");
+
+    private static readonly Counter<long> CacheMisses = Meter.CreateCounter<long>(
+        MicroDiagnosticNames.QueryCacheMisses,
+        unit: "{miss}",
+        description: "The number of query cache misses.");
+
+    /// <summary>Makes <paramref name="cache"/> observable through <see cref="MicroDiagnosticNames.QueryCacheEntries"/>.</summary>
+    public static void RegisterCache(Query.IObservedQueryCache cache) => Caches.AddOrUpdate(cache, null);
+
+    /// <summary>Counts a miss of <paramref name="cache"/> (<see cref="MicroDiagnosticNames.QueryCacheMisses"/>).</summary>
+    public static void RecordCacheMiss(Query.IObservedQueryCache cache)
+    {
+        if (CacheMisses.Enabled)
+        {
+            CacheMisses.Add(1, CacheTags(cache));
+        }
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveCaches()
+    {
+        foreach (var (cache, _) in (IEnumerable<KeyValuePair<Query.IObservedQueryCache, object?>>)Caches)
+        {
+            yield return new Measurement<long>(cache.Count, CacheTags(cache));
+        }
+    }
+
+    private static TagList CacheTags(Query.IObservedQueryCache cache)
+        => new()
+        {
+            { "rarugitu.efmicro.query.cache.kind", cache.Kind },
+            { "rarugitu.efmicro.context", cache.ContextName },
+            { "db.system.name", cache.DbSystemName },
+        };
 
     /// <summary>Maps a provider name to the OpenTelemetry <c>db.system.name</c> value.</summary>
     public static string DbSystemName(string? providerName)

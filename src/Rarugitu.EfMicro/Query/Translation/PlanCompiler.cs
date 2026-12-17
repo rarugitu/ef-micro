@@ -110,7 +110,10 @@ internal sealed class PlanCompiler
             }
 
             select = (SelectExpression)new TypeMappingFinalizer(Sql).Visit(select)!;
-            statements[i] = new StatementPlan((SelectExpression)constants.Visit(provider.PostProcess(select)), provider);
+            statements[i] = new StatementPlan((SelectExpression)constants.Visit(provider.PostProcess(select)), provider)
+            {
+                Tags = i == 0 ? TagPrefix.Create(_context.TagParameters) : null,
+            };
         }
 
         var nodes = _nodes.Select(n => n!).ToArray();

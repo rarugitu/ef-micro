@@ -19,11 +19,13 @@ namespace Rarugitu.EfMicro.Query;
 /// cached and always takes the regular path. Cached expressions keep no captured values: constants inside slots are
 /// replaced before an expression is stored.
 /// </para>
+/// <para>
+/// Bounded (A-2): past <see cref="Capacity"/> shapes the least recently used ones are evicted (<see cref="ClockRing{T}"/>),
+/// a warning is logged once and misses are counted. Lookups take no lock.
+/// </para>
 /// </summary>
-internal sealed class QueryShapeCache
+internal sealed class QueryShapeCache : IObservedQueryCache
 {
-    private const int MaxEntries = 10_000;
-
     [ThreadStatic]
     private static Analyzer? t_analyzer;
 
@@ -31,11 +33,34 @@ internal sealed class QueryShapeCache
     private static (LambdaExpression[] A, LambdaExpression[] B)? t_scopes;
 
     private readonly ConcurrentDictionary<int, Entry[]> _entries = new();
+    private readonly ClockRing<Entry> _ring = new();
+    private readonly Lock _sync = new();
+    private readonly QueryCacheInfo _info;
     private int _count;
 
-    /// <summary>A cached shape: the stored (sanitized) expression, its slots, the parameter names and the plan.</summary>
-    internal sealed class Entry(Expression root, Expression[] slots, SlotKind[] kinds, Expression?[] inlined, string[] names, int valueCount, QueryPlan plan)
+    public QueryShapeCache(QueryCacheInfo? info = null, int capacity = PlanCache<QueryPlan>.MaxEntries)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        _info = info ?? QueryCacheInfo.Unnamed("query_shape");
+        Capacity = capacity;
+    }
+
+    /// <summary>The maximum number of cached shapes.</summary>
+    public int Capacity { get; }
+
+    string IObservedQueryCache.Kind => _info.Kind;
+
+    string IObservedQueryCache.ContextName => _info.ContextName;
+
+    string IObservedQueryCache.DbSystemName => _info.DbSystemName;
+
+    /// <summary>A cached shape: the stored (sanitized) expression, its slots, the parameter names and the plan.</summary>
+    internal sealed class Entry(int hash, Expression root, Expression[] slots, SlotKind[] kinds, Expression?[] inlined, string[] names, int valueCount, QueryPlan plan)
+        : CacheEntry
+    {
+        /// <summary>The bucket of the entry (the analysis hash).</summary>
+        public int Hash { get; } = hash;
+
         public Expression Root { get; } = root;
 
         public Expression[] Slots { get; } = slots;
@@ -114,6 +139,7 @@ internal sealed class QueryShapeCache
             comparer.Release();
             if (equal)
             {
+                entry.Touch();
                 return entry;
             }
         }
@@ -121,14 +147,17 @@ internal sealed class QueryShapeCache
         return null;
     }
 
+    /// <summary>Counts a lookup that found no usable shape (the regular extraction runs).</summary>
+    public void RecordMiss() => Diagnostics.MicroTelemetry.RecordCacheMiss(this);
+
     /// <summary>
     /// Caches the shape of <paramref name="query"/> after a regular extraction, when the extractor took its values from
     /// exactly the analysis's slots (<paramref name="sources"/>, in order).
     /// </summary>
-    public void TryAdd(Expression query, in Analysis analysis, List<(Expression Node, Expression? Inlined)> sources, IEnumerable<string> names, int valueCount, QueryPlan plan)
+    public void TryAdd(Expression query, in Analysis analysis, List<(Expression Node, Expression? Inlined)> sources, IEnumerable<string> names, int valueCount, QueryPlan plan, Diagnostics.MicroLogger? logger = null)
     {
         var slots = analysis.Slots;
-        if (_count >= MaxEntries || sources.Count != slots.Count)
+        if (sources.Count != slots.Count)
         {
             return;
         }
@@ -195,23 +224,52 @@ internal sealed class QueryShapeCache
             return;
         }
 
-        var entry = new Entry(root, sanitizer.Stored!, kinds, inlined, allNames, valueCount, plan);
-        var added = false;
-        _entries.AddOrUpdate(
-            analysis.Hash,
-            _ =>
-            {
-                added = true;
-                return [entry];
-            },
-            (_, existing) =>
-            {
-                added = existing.Length < 8;
-                return added ? [.. existing, entry] : existing;
-            });
-        if (added)
+        var entry = new Entry(analysis.Hash, root, sanitizer.Stored!, kinds, inlined, allNames, valueCount, plan);
+        Entry? evicted;
+        lock (_sync)
         {
-            Interlocked.Increment(ref _count);
+            if (_entries.TryGetValue(entry.Hash, out var bucket) && bucket.Length >= 8)
+            {
+                return;
+            }
+
+            evicted = _ring.Add(entry, Capacity);
+            if (evicted is not null)
+            {
+                Remove(evicted);
+            }
+
+            _entries[entry.Hash] = _entries.TryGetValue(entry.Hash, out bucket) ? [.. bucket, entry] : [entry];
+            Volatile.Write(ref _count, _ring.Count);
+        }
+
+        if (evicted is not null)
+        {
+            _info.WarnFull(logger, Capacity);
+        }
+    }
+
+    /// <summary>Removes an evicted entry from its bucket (under the lock; lookups see the old or the new bucket).</summary>
+    private void Remove(Entry entry)
+    {
+        if (!_entries.TryGetValue(entry.Hash, out var bucket))
+        {
+            return;
+        }
+
+        var index = Array.IndexOf(bucket, entry);
+        if (index < 0)
+        {
+            return;
+        }
+
+        if (bucket.Length == 1)
+        {
+            _entries.TryRemove(entry.Hash, out _);
+        }
+        else
+        {
+            _entries[entry.Hash] = [.. bucket.AsSpan(0, index), .. bucket.AsSpan(index + 1)];
         }
     }
 
@@ -308,6 +366,13 @@ internal sealed class QueryShapeCache
                         Child(ref info, call.Arguments[0]);
                         Slots.Add(count);
                         Add(ref info, Combine(SlotMark, Combine((int)count.NodeType, count.Type.GetHashCode())));
+                    }
+                    else if (ParameterExtractor.IsTagWith(call, out var tag))
+                    {
+                        // ParameterExtractor.VisitMethodCall: the tag's text is a value (A-2), after the source's.
+                        Child(ref info, call.Arguments[0]);
+                        Slots.Add(tag);
+                        Add(ref info, Combine(SlotMark, Combine((int)tag.NodeType, tag.Type.GetHashCode())));
                     }
                     else
                     {

@@ -24,6 +24,9 @@ public static class MicroEventId
     public static readonly EventId TransactionCommitted = new(20202, "Rarugitu.EfMicro.Database.Transaction.TransactionCommitted");
     public static readonly EventId TransactionRolledBack = new(20204, "Rarugitu.EfMicro.Database.Transaction.TransactionRolledBack");
     public static readonly EventId MultipleCollectionIncludeWarning = new(20504, "Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning");
+
+    /// <summary>A query cache reached its capacity and evicts entries (A-2). Logged once per cache and logger factory.</summary>
+    public static readonly EventId QueryCacheFullWarning = new(20520, "Rarugitu.EfMicro.Query.QueryCacheFullWarning");
 }
 
 /// <summary>
@@ -60,6 +63,14 @@ internal sealed class MicroLogger
             "The query loads two or more collection navigations in a single SQL statement, which can multiply the rows returned (cartesian explosion). "
             + "Consider calling AsSplitQuery() to load each collection with its own statement (REL-5). Query: {Query}");
 
+    private static readonly Action<ILogger, string, string, int, Exception?> QueryCacheFullWarningMessage =
+        LoggerMessage.Define<string, string, int>(
+            LogLevel.Warning,
+            MicroEventId.QueryCacheFullWarning,
+            "The {Cache} cache of '{Context}' reached its limit of {Capacity} entries: from now on the least recently used entries are evicted "
+            + "and compiled again when they are used. This usually means that queries put changing values into the expression tree, for example "
+            + "with Expression.Constant(value) in dynamically built queries, instead of capturing them in variables, which become parameters.");
+
     private readonly ILogger _command;
     private readonly ILogger _transaction;
     private readonly ILogger _query;
@@ -84,6 +95,18 @@ internal sealed class MicroLogger
         if (_query.IsEnabled(LogLevel.Warning) && loggedBy.TryAdd(_query, _query))
         {
             MultipleCollectionIncludeWarningMessage(_query, query(), null);
+        }
+    }
+
+    /// <summary>
+    /// A-2: a query cache reached its capacity. Logged once per <paramref name="loggedBy"/> (the cache's record) and logger
+    /// factory, like <see cref="MultipleCollectionIncludeWarning"/>.
+    /// </summary>
+    public void QueryCacheFullWarning(string cache, string context, int capacity, System.Runtime.CompilerServices.ConditionalWeakTable<object, object> loggedBy)
+    {
+        if (_query.IsEnabled(LogLevel.Warning) && loggedBy.TryAdd(_query, _query))
+        {
+            QueryCacheFullWarningMessage(_query, cache, context, capacity, null);
         }
     }
 

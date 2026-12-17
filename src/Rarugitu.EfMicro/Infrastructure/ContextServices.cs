@@ -19,16 +19,20 @@ internal sealed class ContextServices
 {
     private static readonly ConcurrentDictionary<CacheKey, Lazy<ContextServices>> Cache = new();
 
-    private ContextServices(IModel model, DatabaseProvider provider)
+    private ContextServices(IModel model, DatabaseProvider provider, string contextName)
     {
         Model = model;
         Provider = provider;
+        ContextName = contextName;
         var queryPipeline = new QueryPipeline(this);
         QueryPipeline = queryPipeline;
         UpdatePipeline = new UpdatePipeline(this);
     }
 
     public IModel Model { get; }
+
+    /// <summary>The full name of the context type (diagnostics).</summary>
+    public string ContextName { get; }
 
     /// <summary>
     /// The provider used for model building and translation (the first options seen for this key). Connection details
@@ -77,7 +81,7 @@ internal sealed class ContextServices
         context.OnModelCreatingInternal(modelBuilder);
 
         ModelFinalizer.FinalizeModel(model, provider, context);
-        return new ContextServices(model, provider);
+        return new ContextServices(model, provider, contextType.FullName ?? contextType.Name);
     }
 
     /// <summary>Adds an entity type for every <c>MicroSet&lt;T&gt;</c> property; the property name becomes the default table name.</summary>

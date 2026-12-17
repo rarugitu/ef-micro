@@ -365,7 +365,10 @@ public static class MicroQueryableExtensions
             Expression.Call(null, method, source.Expression, Expression.Constant(filterKeys.ToArray(), typeof(IReadOnlyCollection<string>))));
     }
 
-    /// <summary>Adds a SQL comment with <paramref name="tag"/> to the statement (QRY-12).</summary>
+    /// <summary>
+    /// Adds a SQL comment with <paramref name="tag"/> to the statement (QRY-12). The text is not part of the query's plan:
+    /// queries that differ only in their tags share one cached plan, and the comment is rendered per execution (A-2).
+    /// </summary>
     public static IQueryable<T> TagWith<T>(this IQueryable<T> source, string tag)
     {
         ArgumentNullException.ThrowIfNull(tag);
