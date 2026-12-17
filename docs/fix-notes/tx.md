@@ -24,8 +24,8 @@ for PRD §11.
 - `MicroTransaction.CommitAsync` on PostgreSQL first runs `SELECT 1` in the transaction: in an aborted transaction it
   fails with 25P02, and the commit then throws `InvalidOperationException` ("the transaction cannot be committed
   because a command in it failed ... It has been rolled back and nothing in it was saved", inner `PostgresException`
-  25P02) instead of returning normally after PostgreSQL answered `COMMIT` with `ROLLBACK`. Cost: one extra round trip
-  per commit on PostgreSQL. This catches every cause: a failed EF Micro query, `ExecuteUpdateAsync`/`ExecuteDeleteAsync`,
+  25P02) instead of returning normally after PostgreSQL answered `COMMIT` with `ROLLBACK`. The check runs only when
+  the transaction may be aborted (see "W-2 follow-up" below), so most commits cost no extra round trip. This catches every cause: a failed EF Micro query, `ExecuteUpdateAsync`/`ExecuteDeleteAsync`,
   a canceled or timed-out command, and raw ADO.NET/Dapper commands on the shared connection.
 - When `CommitAsync` fails for any reason, the transaction is rolled back and ends: `CurrentTransaction` becomes null,
   the context can start a new transaction, a later `RollbackAsync()` or dispose does nothing, a second `CommitAsync()`
@@ -42,7 +42,7 @@ for PRD §11.
   (`__EFMicroSavepoint`); on PostgreSQL its `SAVEPOINT`/`RELEASE SAVEPOINT` are sent in the write's own command, on SQL
   Server `SqlTransaction.Save` adds a round trip. Set-based writes (`ExecuteUpdateAsync`/`ExecuteDeleteAsync`) and
   queries get no savepoint." Add: "On PostgreSQL `CommitAsync` checks that the transaction is not aborted (one `SELECT 1`
-  round trip) and throws instead of reporting PostgreSQL's silent rollback as success. A failed commit ends the
+  round trip, only when a command in it failed or other code could use it, see the W-2 follow-up) and throws instead of reporting PostgreSQL's silent rollback as success. A failed commit ends the
   transaction."
 - PRD TX-1/TX-2 (§8.6): TX-2 can add "Committing a transaction the database already rolled back (PostgreSQL after a
   failed command) throws." D-8 (WRT-2, ARCHITECTURE:135) is resolved by this and W-1.
@@ -208,3 +208,33 @@ default was removed). XML crefs updated.
 - `docs/ARCHITECTURE.md:66` (API listing): replace the single signature with the two overloads above.
 - `docs/PRD.md:305` TX-2: "`BeginTransactionAsync(isolationLevel?)`" → "`BeginTransactionAsync([isolationLevel], [cancellationToken])`"
   or list both overloads. `docs/PRD.md:219` sample is now correct as is.
+
+## W-2 follow-up: probe a PostgreSQL transaction before commit only when it may be aborted
+
+**Behavior now.** `CommitAsync` runs the `SELECT 1` check only when the transaction may be aborted. A transaction is marked
+"may be aborted" (sticky, never cleared) when:
+
+- an EF Micro operation in it does not end cleanly: every operation's connection lease must be completed explicitly
+  after its last command (queries after their reader is closed, writes after the savepoint is released), so any error
+  (database error, timeout, cancellation, a failed reader close, even a client-side shaping error) leaves it marked. A
+  streaming query that the caller stops early counts as clean if every row read so far, and the reader's close,
+  succeeded. A failed single-row write or range undone by its savepoint (rollback to savepoint succeeded) is clean.
+- `MicroTransaction.DbTransaction` is read (the caller can then run its own commands in the transaction);
+- a user savepoint call (`CreateSavepointAsync`, `RollbackToSavepointAsync`, `ReleaseSavepointAsync`) fails;
+- it was started on a user-supplied `DbConnection`, or the options have command interceptors (they get every
+  `DbCommand`, so its connection), or it wraps a transaction passed to `UseTransaction`.
+
+So a transaction with only EF Micro's own successful commands (and failed writes its savepoints undid) commits in one
+round trip. The provider SPI changed to `CommitTransactionAsync(DbTransaction transaction, bool mayBeAborted,
+CancellationToken)`; the default ignores `mayBeAborted`, so SQL Server is unchanged.
+
+Tests (`TxFixCommitProbeTests`, PostgreSQL only) read Npgsql's command log: no `SELECT 1` on the happy path (inserts,
+range insert, update, queries incl. an early-stopped stream, sync query, `ExecuteDeleteAsync`) or after failed writes
+undone by savepoints; the probe runs and the commit throws after a raw `SELECT 1/0` via `DbTransaction`, a failed async,
+sync or early-stopped streaming query, a failed `ExecuteUpdateAsync`, a failed `RollbackToSavepointAsync`; it runs with
+a user-supplied connection and with interceptors.
+
+**Docs to change.** Wherever the W-2 entries above say a PostgreSQL commit costs one more round trip (ARCHITECTURE §5,
+PRD TX-2), say instead: "only when a command in the transaction failed (and no savepoint undid it), or other code could
+use the transaction (its `DbTransaction` was read, a user-supplied connection, `UseTransaction`, command interceptors)".
+The `MicroTransaction.DbTransaction` XML doc now says reading it makes the PostgreSQL commit check first.

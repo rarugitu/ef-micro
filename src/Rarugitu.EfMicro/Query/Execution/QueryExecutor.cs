@@ -20,7 +20,9 @@ internal static class QueryExecutor
         var shaper = plan.CreateShaperContext(queryContext);
         if (plan.Mode == ShapingMode.Split)
         {
-            foreach (var item in RunSplit(plan, queryContext, lease, shaper))
+            var results = RunSplit(plan, queryContext, lease, shaper);
+            lease.Complete();
+            foreach (var item in results)
             {
                 yield return (T)item!;
             }
@@ -46,6 +48,10 @@ internal static class QueryExecutor
             throw;
         }
 
+        // Whether the lease ends cleanly (W-2): every row was read, or the caller stopped enumerating while all rows so
+        // far were read successfully. Not when executing, reading, shaping or closing the reader threw.
+        var finished = false;
+        var suspended = false;
         try
         {
             if (plan.Mode == ShapingMode.Simple)
@@ -53,7 +59,10 @@ internal static class QueryExecutor
                 while (reader.Read())
                 {
                     rows++;
-                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    suspended = true;
+                    yield return item;
+                    suspended = false;
                 }
             }
             else
@@ -64,21 +73,31 @@ internal static class QueryExecutor
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
                     {
+                        suspended = true;
                         yield return (T)completed!;
+                        suspended = false;
                     }
                 }
 
                 if (coordinator.TryComplete(out var last))
                 {
+                    suspended = true;
                     yield return (T)last!;
+                    suspended = false;
                 }
             }
+
+            finished = true;
         }
         finally
         {
             reader.Dispose();
             logger.CommandExecuted(command, start, rows);
             interception?.Executed(rows);
+            if (finished || suspended)
+            {
+                lease.Complete();
+            }
         }
     }
 
@@ -91,6 +110,7 @@ internal static class QueryExecutor
         if (plan.Mode == ShapingMode.Split)
         {
             var results = await RunSplitAsync(plan, queryContext, lease, shaper, cancellationToken).ConfigureAwait(false);
+            lease.Complete();
             foreach (var item in results)
             {
                 yield return (T)item!;
@@ -121,6 +141,10 @@ internal static class QueryExecutor
             throw;
         }
 
+        // Whether the lease ends cleanly (W-2): every row was read, or the caller stopped enumerating while all rows so
+        // far were read successfully. Not when executing, reading, shaping or closing the reader threw.
+        var finished = false;
+        var suspended = false;
         try
         {
             if (plan.Mode == ShapingMode.Simple)
@@ -128,7 +152,10 @@ internal static class QueryExecutor
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
+                    suspended = true;
+                    yield return item;
+                    suspended = false;
                 }
             }
             else
@@ -139,15 +166,21 @@ internal static class QueryExecutor
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
                     {
+                        suspended = true;
                         yield return (T)completed!;
+                        suspended = false;
                     }
                 }
 
                 if (coordinator.TryComplete(out var last))
                 {
+                    suspended = true;
                     yield return (T)last!;
+                    suspended = false;
                 }
             }
+
+            finished = true;
         }
         finally
         {
@@ -156,6 +189,11 @@ internal static class QueryExecutor
             if (interception is not null)
             {
                 await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (finished || suspended)
+            {
+                lease.Complete();
             }
         }
     }
@@ -316,6 +354,7 @@ internal static class QueryExecutor
             throw;
         }
 
+        lease.Complete();
         await scope.CompleteAsync(affected, cancellationToken).ConfigureAwait(false);
         return affected;
     }
@@ -414,6 +453,8 @@ internal static class QueryExecutor
                     await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
                 }
             }
+
+            lease.Complete();
         }
 
         return found ? Result<TResult>(plan, first) : Empty<TResult>(plan);

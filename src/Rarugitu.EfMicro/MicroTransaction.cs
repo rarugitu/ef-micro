@@ -30,36 +30,64 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     private readonly bool _closeConnection;
     private readonly MicroLogger _logger;
     private readonly bool _external;
+    private readonly DbTransaction _transaction;
+    private volatile bool _mayBeAborted;
     private bool _completed;
     private bool _commitFailed;
     private bool _disposeRequested;
     private int _ended;
 
-    internal MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger)
-        : this(manager, transaction, connection, ownsConnection, closeConnection, logger, external: false)
+    /// <summary>
+    /// A transaction the context started. <paramref name="mayBeAborted"/>: other code can use its connection from the
+    /// start (a user-supplied connection, command interceptors), so committing must check that it was not aborted.
+    /// </summary>
+    internal MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger, bool mayBeAborted)
+        : this(manager, transaction, connection, ownsConnection, closeConnection, logger, external: false, mayBeAborted)
     {
     }
 
-    private MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger, bool external)
+    private MicroTransaction(ConnectionManager manager, DbTransaction transaction, DbConnection connection, bool ownsConnection, bool closeConnection, MicroLogger logger, bool external, bool mayBeAborted)
     {
         _manager = manager;
-        DbTransaction = transaction;
+        _transaction = transaction;
         _connection = connection;
         _ownsConnection = ownsConnection;
         _closeConnection = closeConnection;
         _logger = logger;
         _external = external;
+        _mayBeAborted = mayBeAborted;
     }
 
     /// <summary>The underlying ADO.NET transaction, for sharing with Dapper or raw ADO.NET (TX-4).</summary>
-    public DbTransaction DbTransaction { get; }
+    /// <remarks>
+    /// Commands run through it are not EF Micro's, so once it was read EF Micro cannot know whether one failed. On
+    /// PostgreSQL, where a failed command aborts the whole transaction, <see cref="CommitAsync"/> then checks the
+    /// transaction first (one more round trip) and throws instead of reporting the database's silent rollback as a commit.
+    /// </remarks>
+    public DbTransaction DbTransaction
+    {
+        get
+        {
+            _mayBeAborted = true;
+            return _transaction;
+        }
+    }
+
+    /// <summary>The ADO.NET transaction, for EF Micro's own commands (reading it does not mark the transaction).</summary>
+    internal DbTransaction Inner => _transaction;
+
+    /// <summary>
+    /// Records that a command in the transaction may have failed without a savepoint undoing it, or that other code may
+    /// have used the transaction: committing then checks first where the database can silently roll back (PostgreSQL, W-2).
+    /// </summary>
+    internal void MarkMayBeAborted() => _mayBeAborted = true;
 
     /// <summary>Whether this wraps a transaction passed to <c>UseTransaction</c>, which the context does not own.</summary>
     internal bool IsExternal => _external;
 
     /// <summary>Wraps a caller's transaction passed to <c>UseTransaction</c> (TX-4): never disposed by EF Micro.</summary>
     internal static MicroTransaction ForExternal(ConnectionManager manager, DbTransaction transaction, MicroLogger logger)
-        => new(manager, transaction, transaction.Connection!, ownsConnection: false, closeConnection: false, logger, external: true);
+        => new(manager, transaction, transaction.Connection!, ownsConnection: false, closeConnection: false, logger, external: true, mayBeAborted: true);
 
     /// <summary>The context stops using this external transaction (<c>UseTransaction(null)</c>, another transaction, or dispose).</summary>
     internal void Detach()
@@ -86,7 +114,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         {
             try
             {
-                await _manager.Provider.CommitTransactionAsync(DbTransaction, cancellationToken).ConfigureAwait(false);
+                await _manager.Provider.CommitTransactionAsync(_transaction, _mayBeAborted, cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -132,7 +160,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         {
             try
             {
-                await DbTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                await _transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -159,7 +187,13 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         _manager.EnterTransactionGuard();
         try
         {
-            await DbTransaction.SaveAsync(name, cancellationToken).ConfigureAwait(false);
+            await _transaction.SaveAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // A failed savepoint statement aborts a PostgreSQL transaction.
+            _mayBeAborted = true;
+            throw;
         }
         finally
         {
@@ -174,7 +208,12 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         _manager.EnterTransactionGuard();
         try
         {
-            await DbTransaction.RollbackAsync(name, cancellationToken).ConfigureAwait(false);
+            await _transaction.RollbackAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _mayBeAborted = true;
+            throw;
         }
         finally
         {
@@ -189,7 +228,12 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
         _manager.EnterTransactionGuard();
         try
         {
-            await DbTransaction.ReleaseAsync(name, cancellationToken).ConfigureAwait(false);
+            await _transaction.ReleaseAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _mayBeAborted = true;
+            throw;
         }
         finally
         {
@@ -319,7 +363,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
 
         try
         {
-            await DbTransaction.DisposeAsync().ConfigureAwait(false);
+            await _transaction.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -343,7 +387,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
 
         try
         {
-            DbTransaction.Dispose();
+            _transaction.Dispose();
         }
         finally
         {
@@ -362,7 +406,7 @@ public sealed class MicroTransaction : IAsyncDisposable, IDisposable
     {
         try
         {
-            await DbTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            await _transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception e) when (e is DbException or InvalidOperationException)
         {
