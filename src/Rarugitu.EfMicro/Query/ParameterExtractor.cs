@@ -7,7 +7,8 @@ namespace Rarugitu.EfMicro.Query;
 /// Step 1 of the pipeline (ARCHITECTURE.md §6, QRY-9): replaces every evaluatable subtree (closure fields, locals,
 /// method calls that depend on neither query roots nor lambda parameters) with a <see cref="QueryParameterExpression"/>
 /// and collects the values. Literal constants stay constants. Constants holding a <see cref="MicroContext"/> are rebound
-/// to the executing context before evaluation (FLT-3). Captured queryables are inlined.
+/// to the executing context before evaluation (FLT-3). Captured queryables are inlined. Query roots lose their context
+/// instance (cached expressions hold none); a root or captured query of another context instance is rejected (A-5).
 /// </summary>
 internal sealed class ParameterExtractor : ExpressionVisitor
 {
@@ -76,6 +77,34 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
 
         return base.Visit(node);
+    }
+
+    /// <summary>A query root of the executing context becomes the shared root without a context; another instance's throws.</summary>
+    protected override Expression VisitExtension(Expression node)
+    {
+        if (node is EntityQueryRootExpression root)
+        {
+            CheckContext(root.Context, _context);
+            return root.Unbound;
+        }
+
+        return base.VisitExtension(node);
+    }
+
+    /// <summary>
+    /// Throws when a set or query of <paramref name="other"/> (<see langword="null"/>: none) is used in a query that
+    /// <paramref name="executing"/> runs, like EF Core: its database, connection, transaction and filter values could be
+    /// different, and the query would silently read them from the executing instance.
+    /// </summary>
+    internal static void CheckContext(MicroContext? other, MicroContext executing)
+    {
+        if (other is not null && !ReferenceEquals(other, executing))
+        {
+            throw new InvalidOperationException(
+                "EF Micro: cannot use multiple context instances within a single query execution. The query combines a set or query of "
+                + $"another '{other.GetType().Name}' instance with one of the executing instance (for example a set captured from another "
+                + "context, or Concat/Join/Union with another context's set). Ensure the query uses a single context instance.");
+        }
     }
 
     /// <summary>The constructor of a member-init expression must stay a <see cref="NewExpression"/>: only its arguments are visited.</summary>
@@ -178,6 +207,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         if (value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
         {
             // A captured query (e.g. a MicroSet in a closure) is inlined, not sent as a parameter.
+            CheckContext((queryable.Provider as MicroQueryProvider)?.Context, _context);
             _sources?[source] = (node, queryable.Expression);
             return Extract(queryable.Expression, _context, _values, _sources, _tags);
         }

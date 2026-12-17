@@ -83,3 +83,61 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   exceptions keep the exception type's full name. New provider SPI member `DatabaseProvider.GetErrorCode(DbException)`
   (default: `SqlState`; SQL Server overrides it).
 - **CI only:** `SqlServerInfraDiagnosticsTests` (error code `208`, SqlClient command events under EF Micro's span).
+
+### 4. Non-generic `IQueryProvider.CreateQuery`/`Execute` (kept, message improved)
+
+- **Behavior:** still `NotSupportedException` (runtime generic instantiation is not NativeAOT-safe). The messages now
+  name the generic alternatives (`IQueryProvider.CreateQuery<TElement>(Expression)`, `Execute<TResult>(Expression)`,
+  the generic `System.Linq.Queryable` operators) and say that libraries building queries with non-generic calls
+  (dynamic LINQ libraries) are not supported.
+- **Docs / migration guide:** list it under "not supported", with the generic alternatives.
+
+### 5. Queryables of another context instance (fixed: rejected)
+
+- **Behavior:** a query that combines queryables of different context instances throws `InvalidOperationException`
+  ("EF Micro: cannot use multiple context instances within a single query execution. ... Ensure the query uses a single
+  context instance."), like EF Core. This covers a set or query captured in a closure (`otherDb.Items`, a variable
+  holding `otherDb.Items.Where(...)`), and sets embedded by operators (`Concat`, `Union`, `Join`, ... with another
+  instance's set), for queries, `ToQueryString`, `ExecuteUpdate` and `ExecuteDelete`. It is thrown before any SQL is
+  sent. Before, the other instance's part silently ran on the executing instance (its connection, transaction and filter
+  values). Combining queryables of one instance is unchanged, and a context captured by the model's query filters is
+  still rebound to the executing instance (FLT-3).
+- **How:** `MicroSet<T>.Expression` is now a root bound to its context instance (one per set object, created on first
+  use). Equality and hashing still ignore the context, so cached shapes and plans are shared by all instances; the
+  extractor and the shape cache store the context-free root, so caches never keep a context alive (tested).
+- **Existing test changed:** `QueryShapeCacheTests.A_captured_query_is_inlined_whatever_it_holds` captured the set of a
+  second context instance; it now uses a second set object of the same instance (`db.Set<Book>()`).
+- **Docs / migration guide:** EF Core parity, mention the exception.
+
+### 6. `IgnoreQueryFilters()` scope (documented only)
+
+- `IgnoreQueryFilters()` (all filters or named ones) applies to the whole query, as in EF Core: every entity type the
+  query reads, also when the call is inside a subquery or on one operand of `Concat`/`Union`. With tenant filters,
+  `IgnoreQueryFilters()` anywhere in a query removes tenant isolation for all of it. The XML docs say this now.
+- **Docs:** state it prominently in the query filter documentation (FLT-4) and the multi-tenancy guidance.
+
+### 7. API gaps (decisions for the migration guide)
+
+- **`AsNoTracking()`: added** as a documented no-op on `IQueryable<TEntity>` (returns the source unchanged), so EF Core
+  code compiles. **`AsTracking()`: not added** (no query can track; a compile error is the honest answer).
+- **`AddMicroContextFactory` registers the context type too: changed** to match EF Core 10's `AddDbContextFactory`
+  (verified with EF Core 10): `TContext` is registered with `TryAdd`, created through `IMicroContextFactory<TContext>`,
+  scoped, or transient when the factory is transient. An existing registration (e.g. from `AddMicroContext`) is kept.
+- **Non-generic `ModelBuilder.Entity(Type)`: not added** (needs runtime generic instantiation; not NativeAOT-safe). Use
+  `Entity<T>()`.
+- **Schema-only builder APIs** (indexes, sequences, check constraints, default values for migrations, etc.): **not
+  added**; EF Micro has no migrations or schema creation. Keep them in the EF Core model that owns migrations.
+- **SQL Server `DbDataSource` overload: not added.** Microsoft.Data.SqlClient 6.1 has no `DbDataSource`
+  implementation (`SqlClientFactory.Instance.CreateDataSource` returns the generic `System.Data.Common` wrapper, which
+  just creates connections from the connection string), and EF Core's `UseSqlServer` has no `DbDataSource` overload either. SQL
+  Server takes a connection string (pooled by SqlClient) or a `DbConnection`. **PRD CTX-5 wording to fix:** "accepts a
+  connection string, a `DbDataSource` where the ADO.NET provider has one (PostgreSQL: `NpgsqlDataSource`), or an
+  existing `DbConnection`".
+
+### PRD §11 differences (A-5)
+
+- Logged query duration and `db.client.operation.duration` = execution time (EF Core logs the same); EF Micro also logs
+  the total time with the row count, which EF Core does not.
+- Query spans are named `SELECT <table>` with `db.collection.name` for single-table queries.
+- `error.type` uses the database error code (SQLSTATE / SQL Server error number) and `db.response.status_code`.
+- `AsNoTracking()` is a no-op; there is no `AsTracking()`.

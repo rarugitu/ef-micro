@@ -202,7 +202,7 @@ internal sealed class QueryPipeline : IQueryPipeline
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
         var shapes = _shapes;
-        var analysis = QueryShapeCache.Analyze(query);
+        var analysis = QueryShapeCache.Analyze(query, context);
         try
         {
             if (analysis is { } shape)
@@ -238,7 +238,8 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     /// <summary>
     /// The parameter values of a cached shape, evaluated from its slots as the extractor would; <see langword="null"/>
-    /// when a captured query no longer has the cached root, which changes the shape (the regular path runs then).
+    /// when a captured query no longer has the cached root, which changes the shape, or belongs to another context
+    /// instance (the regular path runs then, and rejects that, A-5).
     /// </summary>
     private static ParameterValues? TryEvaluate(QueryShapeCache.Entry entry, List<Expression> slots, MicroContext context)
     {
@@ -251,7 +252,10 @@ internal sealed class QueryPipeline : IQueryPipeline
             var inlines = value is IQueryable && typeof(IQueryable).IsAssignableFrom(slot.Type);
             if (entry.Kinds[i] == QueryShapeCache.SlotKind.InlinedRoot)
             {
-                if (!inlines || !entry.Inlined[i]!.Equals(((IQueryable)value!).Expression))
+                if (!inlines
+                    || ((IQueryable)value!).Expression is not EntityQueryRootExpression root
+                    || !entry.Inlined[i]!.Equals(root)
+                    || (root.Context is { } owner && !ReferenceEquals(owner, context)))
                 {
                     return null;
                 }

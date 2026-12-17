@@ -17,7 +17,7 @@ namespace Rarugitu.EfMicro.Query;
 /// <see cref="ParameterExtractor.EvaluateValue"/>, so values are computed exactly as before. On a miss the regular
 /// extractor runs; its parameters must come from the same nodes as the analysis's slots, otherwise the shape is not
 /// cached and always takes the regular path. Cached expressions keep no captured values: constants inside slots are
-/// replaced before an expression is stored.
+/// replaced before an expression is stored, and query roots are stored without their context instance.
 /// </para>
 /// <para>
 /// Bounded (A-2): past <see cref="Capacity"/> shapes the least recently used ones are evicted (<see cref="ClockRing{T}"/>),
@@ -90,12 +90,15 @@ internal sealed class QueryShapeCache : IObservedQueryCache
     /// <summary>The number of cached shapes (used by tests).</summary>
     public int Count => Volatile.Read(ref _count);
 
-    /// <summary>Analyzes <paramref name="query"/>; returns <see langword="null"/> when its shape cannot use the cache.</summary>
-    public static Analysis? Analyze(Expression query)
+    /// <summary>
+    /// Analyzes <paramref name="query"/> for <paramref name="context"/>; returns <see langword="null"/> when its shape
+    /// cannot use the cache, which includes a query root of another context instance (the extractor rejects it, A-5).
+    /// </summary>
+    public static Analysis? Analyze(Expression query, MicroContext context)
     {
         var analyzer = t_analyzer ?? new Analyzer();
         t_analyzer = null; // rented: evaluating slots may run another query on this thread
-        var info = analyzer.Run(query);
+        var info = analyzer.Run(query, context);
         if (analyzer.Unsupported)
         {
             analyzer.Reset();
@@ -189,10 +192,10 @@ internal sealed class QueryShapeCache : IObservedQueryCache
             {
                 values++;
             }
-            else if (inlinedExpression is EntityQueryRootExpression)
+            else if (inlinedExpression is EntityQueryRootExpression inlinedRoot)
             {
                 kinds[i] = SlotKind.InlinedRoot;
-                inlined[i] = inlinedExpression;
+                inlined[i] = inlinedRoot.Unbound; // the cache keeps no context instance
             }
             else
             {
@@ -299,6 +302,7 @@ internal sealed class QueryShapeCache : IObservedQueryCache
         private const int SlotMark = 0x5A17;
         private LambdaExpression[] _lambdas = new LambdaExpression[8];
         private int _depth;
+        private MicroContext? _context;
 
         public List<Expression> Slots { get; } = [];
 
@@ -309,10 +313,15 @@ internal sealed class QueryShapeCache : IObservedQueryCache
             Slots.Clear();
             Array.Clear(_lambdas);
             _depth = 0;
+            _context = null;
             Unsupported = false;
         }
 
-        public NodeInfo Run(Expression node) => Visit(node);
+        public NodeInfo Run(Expression node, MicroContext context)
+        {
+            _context = context;
+            return Visit(node);
+        }
 
         private static int Combine(int hash, int value) => unchecked((hash * 397) ^ value);
 
@@ -438,6 +447,10 @@ internal sealed class QueryShapeCache : IObservedQueryCache
                     break;
                 case DefaultExpression:
                     break;
+                case EntityQueryRootExpression { Context: { } owner } when !ReferenceEquals(owner, _context):
+                    // Another context instance's set: the regular path rejects the query (A-5).
+                    Unsupported = true;
+                    return info;
                 case EntityQueryRootExpression or QueryParameterExpression:
                     Add(ref info, node.GetHashCode());
                     info.Blocked = true;
@@ -950,6 +963,6 @@ internal sealed class QueryShapeCache : IObservedQueryCache
             return node.Type.IsValueType ? Expression.Default(node.Type) : Expression.Constant(null, node.Type);
         }
 
-        protected override Expression VisitExtension(Expression node) => node;
+        protected override Expression VisitExtension(Expression node) => node is EntityQueryRootExpression root ? root.Unbound : node;
     }
 }

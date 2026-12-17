@@ -81,7 +81,8 @@ public abstract class InfraFixture : IAsyncLifetime
     public abstract MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
         where TContext : MicroContext;
 
-    protected virtual void EnsureAvailable()
+    /// <summary>Skips the test when the provider's database is not available (SQL Server runs only in CI).</summary>
+    public virtual void EnsureAvailable()
     {
     }
 
@@ -196,7 +197,7 @@ public sealed class SqlServerInfraFixture : InfraFixture
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
         => builder.UseSqlServer(_connectionString!);
 
-    protected override void EnsureAvailable() => Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
+    public override void EnsureAvailable() => Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
 
     public override async ValueTask DisposeAsync()
     {

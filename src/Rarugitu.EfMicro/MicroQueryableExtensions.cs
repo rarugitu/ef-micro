@@ -350,12 +350,32 @@ public static class MicroQueryableExtensions
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(AsSingleQuery).Method, source);
 
-    /// <summary>Disables all global query filters for this query (FLT-4).</summary>
+    /// <summary>
+    /// Does nothing and returns <paramref name="source"/>: EF Micro never tracks entities, so every query is a no-tracking
+    /// query. Provided so code written for EF Core compiles unchanged. There is no <c>AsTracking</c>, because no query
+    /// can track.
+    /// </summary>
+    public static IQueryable<TEntity> AsNoTracking<TEntity>(this IQueryable<TEntity> source)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return source;
+    }
+
+    /// <summary>
+    /// Disables all global query filters for this query (FLT-4). Applies to the whole query, like in EF Core: every
+    /// entity type it reads, including subqueries, navigations and included collections, not only the type it is called
+    /// on, and also when it is called inside a subquery or on one operand of <c>Concat</c>/<c>Union</c>. Mind this with
+    /// tenant filters.
+    /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source)
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(IgnoreQueryFilters).Method, source);
 
-    /// <summary>Disables the named global query filters for this query (FLT-4).</summary>
+    /// <summary>
+    /// Disables the named global query filters for this query (FLT-4): for every entity type the query reads, wherever in
+    /// the query it is called (see <see cref="IgnoreQueryFilters{TEntity}(IQueryable{TEntity})"/>).
+    /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source, IReadOnlyCollection<string> filterKeys)
         where TEntity : class
     {

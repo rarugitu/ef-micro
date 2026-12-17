@@ -37,7 +37,11 @@ public static class MicroServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>Registers <see cref="IMicroContextFactory{TContext}"/> as a singleton (CTX-6).</summary>
+    /// <summary>
+    /// Registers <see cref="IMicroContextFactory{TContext}"/> as a singleton (CTX-6), and <typeparamref name="TContext"/>
+    /// itself, created by the factory, unless it is already registered: scoped, or transient for a transient factory (like
+    /// EF Core's <c>AddDbContextFactory</c>).
+    /// </summary>
     public static IServiceCollection AddMicroContextFactory<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TContext>(
         this IServiceCollection services,
         Action<MicroContextOptionsBuilder<TContext>>? optionsAction = null,
@@ -47,7 +51,11 @@ public static class MicroServiceCollectionExtensions
             optionsAction is null ? null : (Action<IServiceProvider, MicroContextOptionsBuilder<TContext>>)((_, b) => optionsAction(b)),
             lifetime);
 
-    /// <summary>Registers <see cref="IMicroContextFactory{TContext}"/>, configuring options with access to the service provider (CTX-6).</summary>
+    /// <summary>
+    /// Registers <see cref="IMicroContextFactory{TContext}"/>, configuring options with access to the service provider
+    /// (CTX-6), and <typeparamref name="TContext"/> itself, created by the factory, unless it is already registered:
+    /// scoped, or transient for a transient factory (like EF Core's <c>AddDbContextFactory</c>).
+    /// </summary>
     public static IServiceCollection AddMicroContextFactory<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TContext>(
         this IServiceCollection services,
         Action<IServiceProvider, MicroContextOptionsBuilder<TContext>>? optionsAction,
@@ -57,6 +65,10 @@ public static class MicroServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         AddOptions(services, optionsAction, lifetime == ServiceLifetime.Scoped ? ServiceLifetime.Scoped : ServiceLifetime.Singleton);
         services.TryAdd(new ServiceDescriptor(typeof(IMicroContextFactory<TContext>), typeof(MicroContextFactory<TContext>), lifetime));
+        services.TryAdd(new ServiceDescriptor(
+            typeof(TContext),
+            sp => sp.GetRequiredService<IMicroContextFactory<TContext>>().CreateContext(),
+            lifetime == ServiceLifetime.Transient ? ServiceLifetime.Transient : ServiceLifetime.Scoped));
         return services;
     }
 
