@@ -4,10 +4,11 @@ using Rarugitu.EfMicro.Metadata;
 namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
-/// Resolves the property selector of a partial update (WRT-9): <c>e =&gt; new { e.Status, e.Total }</c>, a tuple
-/// <c>e =&gt; (e.Status, e.Total)</c>, or a single member <c>e =&gt; e.Status</c>. Members may be scalar properties,
-/// complex properties (all their columns) or members of complex properties (<c>e.Address.City</c>). Keys,
-/// store-generated properties, concurrency tokens, navigations and unmapped members are rejected.
+/// Resolves the property selector of a partial update (WRT-9): <c>e =&gt; new { e.Status, e.Total }</c> or a single
+/// member <c>e =&gt; e.Status</c> (C# does not allow tuple literals in expression trees, CS8143). Members may be
+/// scalar properties, complex properties (all their columns) or members of complex properties
+/// (<c>e.Address.City</c>). Keys, store-generated properties, concurrency tokens, navigations and unmapped members
+/// are rejected.
 /// </summary>
 internal static class PartialUpdateSelector
 {
