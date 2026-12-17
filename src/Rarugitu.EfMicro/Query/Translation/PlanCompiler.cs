@@ -55,7 +55,7 @@ internal sealed class PlanCompiler
 
             if (root.Select.Limit is not null || root.Select.Offset is not null || root.Select.IsDistinct || root.Select.GroupBy.Count > 0)
             {
-                root = _translator.Pushdown(root);
+                root = _translator.Pushdown(root, includedReferences: (root.Projection as EntityBinding)?.Includes);
             }
 
             if (root.Identifier is null)
@@ -71,8 +71,9 @@ internal sealed class PlanCompiler
         else if (!root.CanAddJoins && _translator.IncludesFilteredRequiredReference(root.Projection))
         {
             // An included required reference to a filtered entity is an INNER JOIN that drops rows (Q-8): after
-            // Skip/Take it applies to the page's rows, so the page is taken first.
-            root = _translator.Pushdown(root);
+            // Skip/Take it applies to the page's rows, so the page is taken first. A reference the query already
+            // joined (for a filter, before the page) is read from the page's rows instead of being joined again.
+            root = _translator.Pushdown(root, includedReferences: (root.Projection as EntityBinding)?.Includes);
         }
 
         var statement = AddStatement(root);
@@ -416,7 +417,7 @@ internal sealed class PlanCompiler
 
         _includeCollections++;
         var inner = _translator.CreateIncludeQuery(parent, include);
-        var (childLevel, projection, _) = JoinCollection(level, inner, needsMarker: false);
+        var (childLevel, projection, _) = JoinCollection(level, inner, needsMarker: false, include);
         var index = _nodes.Count;
         _nodes.Add(null);
         var node = new CollectionNode
@@ -506,8 +507,11 @@ internal sealed class PlanCompiler
     /// Rows are ordered by the parent's orderings and identifier, then the collection's orderings and identifier.
     /// With <paramref name="needsMarker"/> (collection projections in a single query) it also returns a value that is
     /// NULL only on a row without an element: the element identifier can't tell, as it may hold NULLs (Q-3).
+    /// For an included collection, <paramref name="include"/> is its Include node: references it includes that the
+    /// collection's query already joined (a required principal with a query filter, Q-8) are read from that join, not
+    /// joined again.
     /// </summary>
-    private (Level Level, Expression Projection, SqlExpression? Marker) JoinCollection(Level parent, ShapedQuery inner, bool needsMarker)
+    private (Level Level, Expression Projection, SqlExpression? Marker) JoinCollection(Level parent, ShapedQuery inner, bool needsMarker, IncludeNode? include = null)
     {
         Statement statement;
         if (_split)
@@ -551,7 +555,7 @@ internal sealed class PlanCompiler
         }
         else
         {
-            var pushed = _translator.Pushdown(inner);
+            var pushed = _translator.Pushdown(inner, includedReferences: include);
             var derived = (SelectExpression)pushed.Select.Tables[0];
             if (needsMarker)
             {
@@ -575,7 +579,13 @@ internal sealed class PlanCompiler
 
         if (!_split)
         {
+            var element = projection;
             projection = QueryTranslator.MakeNullable(projection);
+            if (include is not null && element is EntityBinding source && projection is EntityBinding nullable)
+            {
+                // The element may be absent (outer join): so may its joined references.
+                QueryTranslator.CarryIncludedReferences(source, nullable, include, joined => (EntityBinding)QueryTranslator.MakeNullable(joined));
+            }
         }
 
         target.Select = target.Select.WithTables(tables).WithOrderings(AppendOrderings(target.Select.Orderings, innerOrderings, innerIdentifier));

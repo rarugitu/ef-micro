@@ -65,4 +65,144 @@ public sealed class FilteredNavigationPagingSqlTests
         var finish = sql.IndexOf(end, start, StringComparison.Ordinal);
         Assert.True(start >= 0 && paged > start && joined > paged && finish > joined, sql);
     }
+
+    /// <summary>
+    /// The INNER JOIN that drops elements with a filtered-out principal inside the collection's query also projects the
+    /// principal's columns, and the included reference is read from them: the filtered table is joined once, not a
+    /// second time outside the collection to read its values.
+    /// </summary>
+    [Theory]
+    [InlineData("PostgreSql", false, """
+        SELECT "q"."Id", "q"."Title", "q"."IsDeleted", "q3"."Id", "q3"."DocId", "q3"."Id0", "q3"."Title", "q3"."IsDeleted"
+        FROM "Docs" AS "q"
+        LEFT JOIN LATERAL (
+            SELECT "q0"."Id", "q0"."DocId", "q2"."Id" AS "Id0", "q2"."Title", "q2"."IsDeleted"
+            FROM "DocRefs" AS "q0"
+            INNER JOIN (
+                SELECT "q1"."Id", "q1"."Title", "q1"."IsDeleted"
+                FROM "Docs" AS "q1"
+                WHERE NOT ("q1"."IsDeleted")
+            ) AS "q2" ON "q0"."DocId" = "q2"."Id"
+            WHERE "q"."Id" = "q0"."DocId"
+        ) AS "q3" ON TRUE
+        WHERE NOT ("q"."IsDeleted")
+        ORDER BY "q"."Id", "q3"."Id"
+        """)]
+    [InlineData("PostgreSql", true, """
+        SELECT "q"."Id", "q"."Title", "q"."IsDeleted"
+        FROM "Docs" AS "q"
+        WHERE NOT ("q"."IsDeleted")
+        ORDER BY "q"."Id"
+
+        SELECT "q"."Id", "q3"."Id", "q3"."DocId", "q3"."Id0", "q3"."Title", "q3"."IsDeleted"
+        FROM "Docs" AS "q"
+        JOIN LATERAL (
+            SELECT "q0"."Id", "q0"."DocId", "q2"."Id" AS "Id0", "q2"."Title", "q2"."IsDeleted"
+            FROM "DocRefs" AS "q0"
+            INNER JOIN (
+                SELECT "q1"."Id", "q1"."Title", "q1"."IsDeleted"
+                FROM "Docs" AS "q1"
+                WHERE NOT ("q1"."IsDeleted")
+            ) AS "q2" ON "q0"."DocId" = "q2"."Id"
+            WHERE "q"."Id" = "q0"."DocId"
+        ) AS "q3" ON TRUE
+        WHERE NOT ("q"."IsDeleted")
+        ORDER BY "q"."Id", "q3"."Id"
+        """)]
+    [InlineData("SqlServer", false, """
+        SELECT [q].[Id], [q].[Title], [q].[IsDeleted], [q3].[Id], [q3].[DocId], [q3].[Id0], [q3].[Title], [q3].[IsDeleted]
+        FROM [Docs] AS [q]
+        OUTER APPLY (
+            SELECT [q0].[Id], [q0].[DocId], [q2].[Id] AS [Id0], [q2].[Title], [q2].[IsDeleted]
+            FROM [DocRefs] AS [q0]
+            INNER JOIN (
+                SELECT [q1].[Id], [q1].[Title], [q1].[IsDeleted]
+                FROM [Docs] AS [q1]
+                WHERE [q1].[IsDeleted] = CAST(0 AS bit)
+            ) AS [q2] ON [q0].[DocId] = [q2].[Id]
+            WHERE [q].[Id] = [q0].[DocId]
+        ) AS [q3]
+        WHERE [q].[IsDeleted] = CAST(0 AS bit)
+        ORDER BY [q].[Id], [q3].[Id]
+        """)]
+    [InlineData("SqlServer", true, """
+        SELECT [q].[Id], [q].[Title], [q].[IsDeleted]
+        FROM [Docs] AS [q]
+        WHERE [q].[IsDeleted] = CAST(0 AS bit)
+        ORDER BY [q].[Id]
+
+        SELECT [q].[Id], [q3].[Id], [q3].[DocId], [q3].[Id0], [q3].[Title], [q3].[IsDeleted]
+        FROM [Docs] AS [q]
+        CROSS APPLY (
+            SELECT [q0].[Id], [q0].[DocId], [q2].[Id] AS [Id0], [q2].[Title], [q2].[IsDeleted]
+            FROM [DocRefs] AS [q0]
+            INNER JOIN (
+                SELECT [q1].[Id], [q1].[Title], [q1].[IsDeleted]
+                FROM [Docs] AS [q1]
+                WHERE [q1].[IsDeleted] = CAST(0 AS bit)
+            ) AS [q2] ON [q0].[DocId] = [q2].[Id]
+            WHERE [q].[Id] = [q0].[DocId]
+        ) AS [q3]
+        WHERE [q].[IsDeleted] = CAST(0 AS bit)
+        ORDER BY [q].[Id], [q3].[Id]
+        """)]
+    public void An_included_collection_reads_its_filtered_principal_from_the_join_that_filters_it(string provider, bool split, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+        var query = db.Docs.Include(d => d.Refs).ThenInclude(r => r.Doc);
+
+        var sql = (split ? query.AsSplitQuery() : query).ToQueryString();
+
+        Assert.Equal(expected.ReplaceLineEndings("\n"), sql);
+    }
+
+    [Theory]
+    [InlineData("PostgreSql", false)]
+    [InlineData("PostgreSql", true)]
+    [InlineData("SqlServer", false)]
+    [InlineData("SqlServer", true)]
+    public void Paged_and_filtered_included_collections_join_the_filtered_principal_once(string provider, bool split)
+    {
+        using var db = QxuContext.Create(provider);
+        var paged = db.Docs.Include(d => d.Refs.OrderBy(r => r.Id).Take(1)).ThenInclude(r => r.Doc);
+        var filtered = db.Docs.Include(d => d.Refs.Where(r => r.Doc.Title != "x").OrderBy(r => r.Doc.Title)).ThenInclude(r => r.Doc);
+        var nested = db.Docs.Include(d => d.Refs).ThenInclude(r => r.Doc).ThenInclude(d => d.Refs);
+
+        // Each statement reads the root's own table and joins Docs once inside the collection (before: a third time
+        // outside it); the elements' Doc is read from the collection's columns.
+        var docs = provider == "SqlServer" ? "FROM [Docs]" : "FROM \"Docs\"";
+        foreach (IQueryable<QxuDoc> query in new IQueryable<QxuDoc>[] { paged, filtered, nested })
+        {
+            var sql = (split ? query.AsSplitQuery() : query).ToQueryString();
+            Assert.All(sql.Split("\n\n"), statement => Assert.InRange(Count(statement, docs), 0, 2));
+            Assert.Contains(2, sql.Split("\n\n").Select(statement => Count(statement, docs)));
+            Assert.Contains(provider == "SqlServer" ? "[Id] AS [Id0], " : "\"Id\" AS \"Id0\", ", sql);
+        }
+    }
+
+    [Theory]
+    [InlineData("PostgreSql", "SELECT \"q2\".\"Id\", \"q2\".\"DocId\", \"q2\".\"Id0\", \"q2\".\"Title\", \"q2\".\"IsDeleted\"\nFROM (\n    SELECT \"q\".\"Id\", \"q\".\"DocId\", \"q1\".\"Id\" AS \"Id0\", \"q1\".\"Title\", \"q1\".\"IsDeleted\"\n", "    LIMIT @__p_0\n) AS \"q2\"\nORDER BY \"q2\".\"Id\"")]
+    [InlineData("SqlServer", "SELECT [q2].[Id], [q2].[DocId], [q2].[Id0], [q2].[Title], [q2].[IsDeleted]\nFROM (\n    SELECT TOP(@__p_0) [q].[Id], [q].[DocId], [q1].[Id] AS [Id0], [q1].[Title], [q1].[IsDeleted]\n", "    ORDER BY [q].[Id]\n) AS [q2]\nORDER BY [q2].[Id]")]
+    public void A_paged_Include_reads_a_principal_joined_for_a_filter_from_the_page(string provider, string start, string end)
+    {
+        using var db = QxuContext.Create(provider);
+
+        // The filter joins Doc before the page; Include reads it from the page's rows instead of joining it again after.
+        var sql = db.DocRefs.Where(r => r.Doc.Title != "x").Include(r => r.Doc).OrderBy(r => r.Id).Take(2).ToQueryString();
+
+        Assert.Contains(start, sql);
+        Assert.EndsWith(end, sql);
+        Assert.Equal(1, Count(sql, provider == "SqlServer" ? "FROM [Docs]" : "FROM \"Docs\""));
+    }
+
+    private static int Count(string text, string value)
+    {
+        var count = 0;
+        for (var i = text.IndexOf(value, StringComparison.Ordinal); i >= 0; i = text.IndexOf(value, i + 1, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
 }
