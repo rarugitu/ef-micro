@@ -106,4 +106,23 @@ public sealed partial class QshapeSqlTests
 
         Assert.DoesNotContain(" AS [m]", sql, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Q9_GroupBy_constant_groups_by_a_column_of_a_derived_table()
+    {
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                var key = "all";
+                var constant = db.QsOrders.GroupBy(o => 1).Select(g => new { g.Key, C = g.Count() }).ToQueryString();
+                var captured = db.QsOrders.GroupBy(o => key).Select(g => new { g.Key, C = g.Count() }).ToQueryString();
+
+                Assert.Contains(sqlServer ? "1 AS [c]" : "1 AS \"c\"", constant, StringComparison.Ordinal);
+                Assert.Contains(sqlServer ? "GROUP BY [q0].[c]" : "GROUP BY \"q0\".\"c\"", constant, StringComparison.Ordinal);
+                Assert.Contains(sqlServer ? "@__key_0 AS [c]" : "@__key_0 AS \"c\"", captured, StringComparison.Ordinal);
+                Assert.Contains(sqlServer ? "GROUP BY [q0].[c]" : "GROUP BY \"q0\".\"c\"", captured, StringComparison.Ordinal);
+            }
+        }
+    }
 }

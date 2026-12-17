@@ -689,6 +689,19 @@ internal sealed partial class QueryTranslator
             groupBy.Add(sql);
         }
 
+        if (groupBy.Count == 0)
+        {
+            // A key made only of constants or captured values (GroupBy(o => 1)) still makes no group for no rows, but an
+            // aggregate without GROUP BY returns a row (Q-9). A constant can't be grouped by (SQL Server rejects it,
+            // PostgreSQL reads an integer as a column position), so, as EF Core does, a derived table projects the key's
+            // values and the query groups by those columns.
+            var parts = Flatten(key, keySelector, forDistinct: true).Select(p => Sql.ApplyDefaultTypeMapping(p.Sql)).ToList();
+            var projectKey = parts.Count > 0 && parts.All(p => p.TypeMapping is not null);
+            source = PushdownWith(source, projectKey ? parts : [Sql.ApplyDefaultTypeMapping(Sql.Constant(1))], out var columns);
+            key = projectKey ? RemapFlattened(key, columns, source) : TranslateProjection(Bind(keySelector, source.Projection));
+            groupBy.AddRange(columns);
+        }
+
         LambdaExpression? elementSelector = null;
         LambdaExpression? resultSelector = null;
         for (var i = 2; i < call.Arguments.Count; i++)
@@ -719,6 +732,22 @@ internal sealed partial class QueryTranslator
         var groupingType = call.Type.GetGenericArguments()[0];
         source.Projection = new GroupingBinding(key, element, groupingType);
         return source;
+    }
+
+    /// <summary>
+    /// <see cref="Pushdown"/> that also projects <paramref name="values"/> from the derived table and returns their
+    /// columns (in the same order).
+    /// </summary>
+    private ShapedQuery PushdownWith(ShapedQuery query, IReadOnlyList<SqlExpression> values, out List<SqlExpression> columns)
+    {
+        // Pushdown remaps the identifier: the values ride along at its end.
+        var identifier = query.Identifier;
+        query.Identifier = [.. identifier ?? [], .. values];
+        var pushed = Pushdown(query);
+        var remapped = pushed.Identifier!;
+        columns = remapped[^values.Count..];
+        pushed.Identifier = identifier is null ? null : remapped[..^values.Count];
+        return pushed;
     }
 
     // ------------------------------------------------------------------ set operations

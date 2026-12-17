@@ -45,3 +45,19 @@ joins and need no marker. Identifier values are compared with NULL equal to NULL
 never NULL with the above. No PRD change (this is the documented LINQ behavior, QRY-3/QRY-8).
 
 **EF Core.** Same results as LINQ to Objects. No PRD §11 entry.
+
+## Q-9 GroupBy on a constant
+
+**Behavior now.** `GroupBy` whose key is only constants or captured values (`GroupBy(o => 1)`, `GroupBy(o => key)`,
+`GroupBy(o => true, ...)`) behaves like LINQ: no groups for no rows, one group otherwise. Before, no GROUP BY was
+emitted, so an aggregate over no rows returned one row (`{ C = 0, S = 0 }`), `Max` threw the NULL-result error, and
+`GroupBy(o => 1).Count()` counted rows instead of groups.
+
+**How.** As EF Core does: a derived table projects the key's values as columns (`SELECT ..., 1 AS c FROM ...`) and the
+query groups by those columns (`GROUP BY s.c`). A constant cannot be grouped by directly: SQL Server rejects it and
+PostgreSQL reads an integer as a column position. `g.Key` is then read from that column (a key with no store type, e.g.
+a captured anonymous object, stays a client value and the query groups by a constant `1` column).
+
+**Docs.** ARCHITECTURE §6 (GroupBy translation): one sentence on constant keys. No PRD change.
+
+**EF Core.** Same as EF Core. No PRD §11 entry.
