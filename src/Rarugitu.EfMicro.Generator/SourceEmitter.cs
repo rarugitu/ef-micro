@@ -36,8 +36,29 @@ namespace Rarugitu.EfMicro.Generator
             return sb.Append(HeaderEnd);
         }
 
-        private const string ClassAttributes =
-            "    [global::System.CodeDom.Compiler.GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"1.0.0\")]\n"
+        /// <summary>
+        /// The generator's version, which is the version of the <c>Rarugitu.EfMicro</c> package it ships in (G-8): the
+        /// informational version without the source revision (<c>10.0.1</c>, <c>10.0.0-alpha.0.12</c>).
+        /// </summary>
+        internal static readonly string GeneratorVersion = ReadGeneratorVersion();
+
+        private static string ReadGeneratorVersion()
+        {
+            var assembly = typeof(SourceEmitter).Assembly;
+            var informational = assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+                .FirstOrDefault()?.InformationalVersion;
+            if (string.IsNullOrEmpty(informational))
+            {
+                return assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+            }
+
+            var metadata = informational!.IndexOf('+');
+            return metadata >= 0 ? informational.Substring(0, metadata) : informational;
+        }
+
+        private static readonly string ClassAttributes =
+            "    [global::System.CodeDom.Compiler.GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"" + GeneratorVersion + "\")]\n"
             + "    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n";
 
         public static string EntityHintName(EntityModel entity) => "EfMicro.Entity." + SymbolHelpers.SafeIdentifier(entity.FullyQualifiedName) + ".g.cs";

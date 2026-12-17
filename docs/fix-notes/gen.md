@@ -215,3 +215,36 @@ members whose setter/backing field is private; remedy as above; suppress with `d
 none`). README (task asks for it): a short "Entities in another project" note: the context's project gets generated
 accessors only for visible members; for full generated code (trimming/NativeAOT without reflection), the project that
 declares the entities must reference Rarugitu.EfMicro and declare a context.
+
+## G-8: packaging and build hygiene
+
+**Done.**
+
+- `AnalyzerReleases.Shipped.md` lists EFM1001–EFM1008 under `## Release 10.0.0` (the `10.0.0-alpha.0.n` prereleases
+  published from main; the release-tracking format rejects a prerelease suffix in the header, so a comment says so).
+  EFM1009, EFM1010, EFM1011 (new in this round) stay in `Unshipped.md`. At each release, move Unshipped rules into a new
+  `## Release x.y.z` section.
+- The generator is versioned as the `Rarugitu.EfMicro` package: its project sets
+  `EfMicroPackageTargetFramework=net10.0`, and `Directory.Build.targets` gives it the same MinVer minimum and the same
+  major-version check as the packages (assembly version 10.0.0.0 instead of 0.0.0.0, informational version = package
+  version). **When the core moves to net11.0, change `EfMicroPackageTargetFramework` in the generator project too**
+  (a tag build fails otherwise) — worth a line in RELEASING.md.
+- Generated code is stamped `[GeneratedCode("Rarugitu.EfMicro.Generator", "<package version>")]` (the informational
+  version without `+sha`), not `"1.0.0"`. Generator snapshots now contain `{version}` (the test scrubs it).
+- The packed README is a copy of the repository README with every relative Markdown link made absolute
+  (`$(PackageProjectUrl)/blob/main/...`), made at pack time (`EfMicroPackageReadme` target), so `[MIT](LICENSE)` works on
+  nuget.org and future relative links in README are covered too. README.md itself is unchanged.
+
+**Recommendations only (not changed).**
+
+- `InternalsVisibleTo` for `Rarugitu.EfMicro.Tests` / `Rarugitu.EfMicro.IntegrationTests` ships in the core DLL. The
+  assemblies are not strong-named, so any assembly with that name can see internals. Options: (a) keep (common in OSS;
+  internals are unsupported API anyway); (b) strong-name sign the packages and add the public key to the IVT entries;
+  (c) drop IVT in packed builds and test internals through a separate test-only build — costly. Recommended: (a) now,
+  (b) if/when the packages are signed.
+- `EnablePackageValidation` without `PackageValidationBaselineVersion` checks only the package's own consistency. Once
+  `10.0.0` is released, set `<PackageValidationBaselineVersion>10.0.0</PackageValidationBaselineVersion>` (bump with each
+  release) so breaking API changes within the major fail the pack. Not for the alpha series (API still changing).
+
+**Docs to change.** `docs/RELEASING.md`: the generator version note above, the Unshipped→Shipped step in "Making a
+release", and the package validation baseline step after the first stable release.

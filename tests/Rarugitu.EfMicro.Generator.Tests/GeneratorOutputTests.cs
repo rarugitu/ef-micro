@@ -15,7 +15,11 @@ public sealed class GeneratorOutputTests
             builder.Append("//// ").Append(source.HintName).Append('\n').Append(source.SourceText.ToString()).Append('\n');
         }
 
-        return builder.ToString();
+        // The GeneratedCode stamp is the package version, which changes with every commit (G-8).
+        return builder.ToString().Replace(
+            $"GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"{SourceEmitter.GeneratorVersion}\")",
+            "GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"{version}\")",
+            StringComparison.Ordinal);
     }
 
     [Fact]
