@@ -108,3 +108,27 @@ constructors; a `file`-local type's metadata name (`NsA.<File>F<hash>__Name`) re
 usable there: the stub exists only for types generated code cannot name.
 
 **Docs to change.** `docs/ARCHITECTURE.md` §8 "Generator rules" mentions the stub; no wording change needed beyond G-1.
+
+## M-4 (generator side): members declared on base classes
+
+**Behavior now (generator).**
+
+- Private/protected/init setters, private getters and backing fields (get-only auto-properties, `_name` fields) declared
+  on a **generic base class** in the context's assembly get generated `[UnsafeAccessor]`s. The runtime resolves an
+  accessor for a member of a constructed generic type only when it is declared in a generic class whose type parameters
+  (and constraints) match the declaring type's definition, with the signature written in those parameters (a closed
+  `EntityBase<int>` signature fails with `MissingMethodException`). The generator emits one nested
+  `private static class Setter_Id<TKey> where TKey : ...` per such member and calls it as `Setter_Id<int>.Invoke(e, v)`.
+  Checked under JIT (tests) and with a NativeAOT publish (no ILC warnings, values set). If the type parameter names
+  collide (`Outer<T>.Base<T>`) the member falls back to reflection.
+- Members declared on a **base class from another assembly** whose setter or backing field the generator cannot see
+  (private members are not imported from metadata) are left out of the generated member list, so the runtime reflects
+  over them. Before, the generator described them as not settable (`CanSet = false`), which made the model invalid
+  ("No usable constructor ... Id") even with a correct reflection fallback. Visible protected setters and protected
+  `_name` fields still get `[UnsafeAccessor]`s. The runtime side (finding the base class's private setter/backing field
+  through `DeclaringType`) is the model agent's part of M-4; the two must be merged together for the cross-assembly
+  case to work end to end.
+
+**Docs to change.** `docs/PRD.md` MAP-6 and `docs/ARCHITECTURE.md` §8 (Properties: "[UnsafeAccessor] for
+private/protected/init setters ...") : add "including members declared on generic base classes (through a generic
+accessor class); members of base classes from other assemblies that the generator cannot see use reflection".

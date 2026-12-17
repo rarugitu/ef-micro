@@ -144,6 +144,11 @@ namespace Rarugitu.EfMicro.Generator
             {
                 getter = "static e => e." + name;
             }
+            else if (member.GetterGeneric is { } genericGetter)
+            {
+                var accessor = AppendGenericExtern(externs, "Getter_" + member.Name, genericGetter, "Method", member.GetterName, $"{genericGetter.OpenMemberType} Invoke({genericGetter.OpenDeclaringType} instance)");
+                getter = $"static e => {accessor}.Invoke(e)";
+            }
             else
             {
                 var accessor = "Get_" + member.Name;
@@ -161,12 +166,22 @@ namespace Rarugitu.EfMicro.Generator
                         : $"static (e, v) => e.{target} = v";
                     break;
 
+                case AccessKind.UnsafeMethod when member.SetterGeneric is { } genericSetter:
+                    var genericSet = AppendGenericExtern(externs, "Setter_" + member.Name, genericSetter, "Method", member.SetterName!, $"void Invoke({genericSetter.OpenDeclaringType} instance, {genericSetter.OpenMemberType} value)");
+                    setter = $"static (e, v) => {genericSet}.Invoke(e, v)";
+                    break;
+
                 case AccessKind.UnsafeMethod:
                     var setAccessor = "Set_" + member.Name;
                     AppendExtern(externs, "Method", member.SetterName!, $"void {setAccessor}({(isStruct ? "ref " + type : member.SetterDeclaringType)} instance, {propertyType} value)");
                     setter = isStruct
                         ? $"static (ref {type} e, {propertyType} v) => {setAccessor}(ref e, v)"
                         : $"static (e, v) => {setAccessor}(e, v)";
+                    break;
+
+                case AccessKind.UnsafeField when member.SetterGeneric is { } genericField:
+                    var genericRef = AppendGenericExtern(externs, "Field_" + member.Name, genericField, "Field", member.SetterName!, $"ref {genericField.OpenMemberType} Invoke({genericField.OpenDeclaringType} instance)");
+                    setter = $"static (e, v) => {genericRef}.Invoke(e) = v";
                     break;
 
                 case AccessKind.UnsafeField:
@@ -393,6 +408,21 @@ namespace Rarugitu.EfMicro.Generator
             }
 
             sb.Append("        }\n");
+        }
+
+        /// <summary>
+        /// Appends a generic class holding one <c>[UnsafeAccessor]</c> for a member of a constructed generic type (M-4) and
+        /// returns the closed class name to call it through.
+        /// </summary>
+        private static string AppendGenericExtern(StringBuilder externs, string className, GenericAccessorModel generic, string kind, string name, string signature)
+        {
+            externs.Append("\n        private static class ").Append(className).Append('<').Append(generic.TypeParameters).Append('>').Append(generic.Constraints).Append('\n');
+            externs.Append("        {");
+            var body = new StringBuilder();
+            AppendExtern(body, kind, name, signature);
+            externs.Append(body.ToString().Replace("\n        ", "\n            ").Replace("private static extern", "internal static extern"));
+            externs.Append("        }\n");
+            return className + "<" + generic.TypeArguments + ">";
         }
 
         private static void AppendExtern(StringBuilder externs, string kind, string? name, string signature)

@@ -115,7 +115,27 @@ namespace Rarugitu.EfMicro.Generator
         string SetterDeclaringType,
         NullabilityKind Nullability,
         CollectionKind Collection,
-        string? CollectionElementType) : IEquatable<MemberModel>;
+        string? CollectionElementType,
+        GenericAccessorModel? GetterGeneric = null,
+        GenericAccessorModel? SetterGeneric = null) : IEquatable<MemberModel>;
+
+    /// <summary>
+    /// An <c>[UnsafeAccessor]</c> for a member declared on a constructed generic type (a generic base class, M-4). The
+    /// runtime resolves such accessors only when they are declared in a generic class whose type parameters match the
+    /// declaring type's, with the member's signature written in those type parameters; the accessor class is then
+    /// instantiated with <see cref="TypeArguments"/>.
+    /// </summary>
+    /// <param name="TypeParameters">The type parameters of the declaring type and its containing types, outermost first.</param>
+    /// <param name="Constraints">The matching <c>where</c> clauses (may be empty).</param>
+    /// <param name="OpenDeclaringType">The declaring type written with <see cref="TypeParameters"/>.</param>
+    /// <param name="OpenMemberType">The property's or field's type written with <see cref="TypeParameters"/>.</param>
+    /// <param name="TypeArguments">The type arguments of the constructed declaring type.</param>
+    internal sealed record GenericAccessorModel(
+        string TypeParameters,
+        string Constraints,
+        string OpenDeclaringType,
+        string OpenMemberType,
+        string TypeArguments) : IEquatable<GenericAccessorModel>;
 
     /// <summary>A bindable constructor.</summary>
     internal sealed record ConstructorModel(

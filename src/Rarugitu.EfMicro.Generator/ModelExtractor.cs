@@ -549,11 +549,12 @@ namespace Rarugitu.EfMicro.Generator
             var declaring = property.ContainingType;
             var getter = property.GetMethod!;
             AccessKind getterKind;
+            GenericAccessorModel? getterGeneric = null;
             if (IsAccessible(getter, compilation) && !obsolete && !SymbolHelpers.IsObsoleteError(getter))
             {
                 getterKind = AccessKind.Direct;
             }
-            else if (canUseUnsafeAccessor && CanUseUnsafeAccessorOn(declaring, compilation))
+            else if (canUseUnsafeAccessor && CanUseUnsafeAccessor(declaring, getter.OriginalDefinition.ReturnType, compilation, out getterGeneric))
             {
                 getterKind = AccessKind.UnsafeMethod;
             }
@@ -564,6 +565,7 @@ namespace Rarugitu.EfMicro.Generator
 
             var setterKind = AccessKind.None;
             string? setterName = null;
+            GenericAccessorModel? setterGeneric = null;
             var setterDeclaring = declaring;
             var setter = FindSetter(property);
             if (setter is not null)
@@ -574,7 +576,7 @@ namespace Rarugitu.EfMicro.Generator
                     setterKind = AccessKind.Direct;
                     setterName = property.Name;
                 }
-                else if (canUseUnsafeAccessor && CanUseUnsafeAccessorOn(setterDeclaring, compilation))
+                else if (canUseUnsafeAccessor && CanUseUnsafeAccessor(setterDeclaring, setter.OriginalDefinition.Parameters[0].Type, compilation, out setterGeneric))
                 {
                     setterKind = AccessKind.UnsafeMethod;
                     setterName = setter.MetadataName;
@@ -589,7 +591,17 @@ namespace Rarugitu.EfMicro.Generator
                 // Private members of types from other assemblies are invisible here: let the runtime reflect.
                 return null;
             }
-            else if (FindField(type, property) is { } field)
+            else if (FindField(type, property) is not { } field)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(declaring.ContainingAssembly, compilation.Assembly))
+                {
+                    // Declared on a base class from another assembly: its private setter or backing field is invisible here
+                    // (only public and protected members are imported), so describing the member as not settable would be
+                    // wrong. Leave it to the reflection fallback (M-4).
+                    return null;
+                }
+            }
+            else
             {
                 setterDeclaring = field.ContainingType;
                 if (!field.IsReadOnly && IsAccessible(field, compilation) && !SymbolHelpers.IsObsoleteError(field))
@@ -597,7 +609,7 @@ namespace Rarugitu.EfMicro.Generator
                     setterKind = AccessKind.Direct;
                     setterName = field.Name;
                 }
-                else if (canUseUnsafeAccessor && CanUseUnsafeAccessorOn(setterDeclaring, compilation))
+                else if (canUseUnsafeAccessor && CanUseUnsafeAccessor(setterDeclaring, field.OriginalDefinition.Type, compilation, out setterGeneric))
                 {
                     setterKind = AccessKind.UnsafeField;
                     setterName = field.MetadataName;
@@ -633,7 +645,9 @@ namespace Rarugitu.EfMicro.Generator
                 SymbolHelpers.FullName(setterDeclaring),
                 GetNullability(property),
                 collection,
-                elementName);
+                elementName,
+                getterGeneric,
+                setterGeneric);
         }
 
         private static NullabilityKind GetNullability(IPropertySymbol property)
@@ -787,6 +801,84 @@ namespace Rarugitu.EfMicro.Generator
         private static bool IsAccessible(ISymbol symbol, Compilation compilation)
             => symbol.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal
                && compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly);
+
+        /// <summary>
+        /// Whether generated code can reach a non-public member of <paramref name="declaring"/> through an
+        /// <c>[UnsafeAccessor]</c>. For a constructed generic declaring type (a generic base class, M-4) the accessor must
+        /// live in a generic class matching the type's definition: <paramref name="generic"/> describes it, with
+        /// <paramref name="openMemberType"/> (the member's type in the definition) in the signature.
+        /// </summary>
+        private static bool CanUseUnsafeAccessor(INamedTypeSymbol declaring, ITypeSymbol openMemberType, Compilation compilation, out GenericAccessorModel? generic)
+        {
+            generic = null;
+            if (CanUseUnsafeAccessorOn(declaring, compilation))
+            {
+                return true;
+            }
+
+            if (!IsGeneric(declaring) || declaring.IsUnboundGenericType || !SymbolHelpers.CanBeNamed(declaring, compilation))
+            {
+                return false;
+            }
+
+            var chain = new List<INamedTypeSymbol>();
+            for (var current = declaring; current is not null; current = current.ContainingType)
+            {
+                chain.Insert(0, current);
+            }
+
+            var parameters = chain.SelectMany(t => t.OriginalDefinition.TypeParameters).ToList();
+            var arguments = chain.SelectMany(t => t.TypeArguments).ToList();
+            if (parameters.Count != arguments.Count
+                || parameters.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Count
+                || arguments.Any(a => a is ITypeParameterSymbol || !SymbolHelpers.CanBeNamed(a, compilation)))
+            {
+                return false;
+            }
+
+            generic = new GenericAccessorModel(
+                string.Join(", ", parameters.Select(p => p.Name)),
+                string.Concat(parameters.Select(Constraints)),
+                SymbolHelpers.FullName(declaring.OriginalDefinition),
+                SymbolHelpers.FullName(openMemberType),
+                string.Join(", ", arguments.Select(SymbolHelpers.FullName)));
+            return true;
+        }
+
+        /// <summary>The <c>where</c> clause of a type parameter, as declared (an <c>[UnsafeAccessor]</c>'s must match).</summary>
+        private static string Constraints(ITypeParameterSymbol parameter)
+        {
+            var parts = new List<string>();
+            if (parameter.HasReferenceTypeConstraint)
+            {
+                parts.Add(parameter.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "class?" : "class");
+            }
+            else if (parameter.HasUnmanagedTypeConstraint)
+            {
+                parts.Add("unmanaged");
+            }
+            else if (parameter.HasValueTypeConstraint)
+            {
+                parts.Add("struct");
+            }
+            else if (parameter.HasNotNullConstraint)
+            {
+                parts.Add("notnull");
+            }
+
+            parts.AddRange(parameter.ConstraintTypes.Select(SymbolHelpers.FullName));
+            if (parameter.HasConstructorConstraint && !parameter.HasValueTypeConstraint && !parameter.HasUnmanagedTypeConstraint)
+            {
+                parts.Add("new()");
+            }
+
+            if (parameter.AllowsRefLikeType)
+            {
+                parts.Add("allows ref struct");
+            }
+
+            return parts.Count == 0 ? string.Empty : " where " + parameter.Name + " : " + string.Join(", ", parts);
+        }
 
         /// <summary>Whether generated code can name <paramref name="type"/> in an <c>[UnsafeAccessor]</c> signature.</summary>
         private static bool CanUseUnsafeAccessorOn(INamedTypeSymbol type, Compilation compilation)
