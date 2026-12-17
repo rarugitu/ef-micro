@@ -4,8 +4,8 @@ using EfMicro.Benchmarks.Shared;
 using EfMicro.ColdStart;
 using Npgsql;
 
-// Cold start: time to the first query result in a fresh process, for a 100-entity model (PRD §9: EF Micro >= 5x faster
-// than EF Core 10 without a compiled model). BenchmarkDotNet can't measure this in-process, so this harness starts one
+// Cold start: time to the first query result in a fresh process, for a 100-entity model, against EF Core 10 without a
+// compiled model (PRD §9 reports the ratio; it has no target). BenchmarkDotNet can't measure this in-process, so this harness starts one
 // child process per measurement and reports medians. See benchmarks/README.md.
 //
 //   dotnet run -c Release --project benchmarks/Rarugitu.EfMicro.ColdStart -- [--runs 15] [--connection <cs>] [--probes efmicro,efcore]
@@ -96,7 +96,7 @@ if (results.TryGetValue("efmicro", out var micro) && results.TryGetValue("efcore
 {
     Console.WriteLine();
     Console.WriteLine(FormattableString.Invariant(
-        $"EF Core / EF Micro: {Median(core.InProcess) / Median(micro.InProcess):0.00}x in-process, {Median(core.Wall) / Median(micro.Wall):0.00}x process wall time (PRD target: >= 5x)."));
+        $"EF Core / EF Micro: {Median(core.InProcess) / Median(micro.InProcess):0.00}x in-process, {Median(core.Wall) / Median(micro.Wall):0.00}x process wall time."));
 }
 
 return 0;

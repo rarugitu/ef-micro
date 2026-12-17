@@ -59,6 +59,7 @@ public sealed class InfraQueryApiTests
     {
         using var a = Create(o => new InfraCrossCachedContext(o));
         using var b = Create(o => new InfraCrossCachedContext(o));
+        a.UseShapeCache();
 
         // Each query runs first with queryables of the executing instance, which caches its shape.
         string Union(IQueryable<Author> other) => a.Authors.Union(other).ToQueryString();

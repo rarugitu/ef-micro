@@ -17,7 +17,9 @@ internal sealed class ModelFinalizer
     private readonly Model _model;
     private readonly DatabaseProvider _provider;
     private readonly List<string> _errors = [];
-    private readonly HashSet<(EntityType, string)> _consumedNavigations = [];
+    // Navigations an explicit or discovered relationship already uses. Keyed by the member (unique per entity type): a set
+    // of a reference type uses the framework's precompiled code, a set of tuples is JIT-compiled at start-up (PRD §9).
+    private readonly HashSet<MemberEntry> _consumedNavigations = [];
     private readonly Dictionary<ForeignKey, RelationshipConfiguration> _relationships = [];
     private readonly NullabilityInfoContext _nullability = new();
     private readonly MicroContext? _buildingContext;
@@ -266,7 +268,14 @@ internal sealed class ModelFinalizer
            || _model.TypeMappingSource.FindMapping(type) is not null;
 
     private bool IsComplexType(Type type)
-        => _model.Configuration.ComplexTypes.Contains(type) || type.IsDefined(typeof(ComplexTypeAttribute), inherit: true);
+        => _model.Configuration.ComplexTypes.Contains(type) || (MayHaveTypeAttributes(type) && type.IsDefined(typeof(ComplexTypeAttribute), inherit: true));
+
+    /// <summary>
+    /// Whether <paramref name="type"/> may declare mapping attributes: <see langword="false"/> when generated code says it
+    /// and its base types declare none (<see cref="Internal.GeneratedEntityInfo.MayHaveTypeAttributes"/>).
+    /// </summary>
+    private static bool MayHaveTypeAttributes(Type type)
+        => Internal.GeneratedCodeRegistry.FindEntity(type) is not { MayHaveTypeAttributes: false };
 
     private bool IsEntityCandidate(Type type)
         => type.IsClass
@@ -280,7 +289,8 @@ internal sealed class ModelFinalizer
 
     /// <summary>A class with <c>[NotMapped]</c> that is not configured with the Fluent API (M-5).</summary>
     private bool IsNotMappedType(Type type)
-        => type.IsDefined(typeof(NotMappedAttribute), inherit: true)
+        => MayHaveTypeAttributes(type)
+           && type.IsDefined(typeof(NotMappedAttribute), inherit: true)
            && _model.FindEntityTypeInternal(type) is not { IsConfiguredExplicitly: true };
 
     /// <summary>BCL types: the <c>System</c> namespace and its children only (M-6: not <c>SystemsDomain</c>), as the generator.</summary>
@@ -296,13 +306,14 @@ internal sealed class ModelFinalizer
     {
         foreach (var entityType in _model.EntityTypeList)
         {
-            var keyless = entityType.ConfiguredIsKeyless ?? entityType.ClrType.IsDefined(typeof(KeylessAttribute), inherit: true);
+            var mayHaveAttributes = entityType.Generated is not { MayHaveTypeAttributes: false };
+            var keyless = entityType.ConfiguredIsKeyless ?? (mayHaveAttributes && entityType.ClrType.IsDefined(typeof(KeylessAttribute), inherit: true));
             if (keyless)
             {
                 continue;
             }
 
-            var names = entityType.ConfiguredKey ?? entityType.ClrType.GetCustomAttribute<PrimaryKeyAttribute>(inherit: true)?.PropertyNames;
+            var names = entityType.ConfiguredKey ?? (mayHaveAttributes ? entityType.ClrType.GetCustomAttribute<PrimaryKeyAttribute>(inherit: true)?.PropertyNames : null);
             if (names is null)
             {
                 var keyMembers = entityType.Members.Where(m => m.Kind == MemberKind.Scalar && m.HasAttribute<KeyAttribute>()).ToList();
@@ -367,7 +378,7 @@ internal sealed class ModelFinalizer
         {
             foreach (var member in entityType.Members)
             {
-                if (member.Kind == MemberKind.Navigation && !_consumedNavigations.Contains((entityType, member.Name)))
+                if (member.Kind == MemberKind.Navigation && !_consumedNavigations.Contains(member))
                 {
                     DiscoverRelationship(entityType, member);
                 }
@@ -392,7 +403,7 @@ internal sealed class ModelFinalizer
             if (inverse is null || inverse.Kind != MemberKind.Navigation || NavigationTargetType(inverse.ClrType) != entityType.ClrType)
             {
                 _errors.Add($"[InverseProperty(\"{inverseName}\")] on '{entityType.DisplayName}.{navigation.Name}' does not name a navigation on '{target.DisplayName}' that points back to '{entityType.DisplayName}'.");
-                _consumedNavigations.Add((entityType, navigation.Name));
+                _consumedNavigations.Add(navigation);
                 return;
             }
         }
@@ -401,7 +412,7 @@ internal sealed class ModelFinalizer
             var candidates = target.Members
                 .Where(m => m.Kind == MemberKind.Navigation
                             && !(target == entityType && m == navigation)
-                            && !_consumedNavigations.Contains((target, m.Name))
+                            && !_consumedNavigations.Contains(m)
                             && NavigationTargetType(m.ClrType) == entityType.ClrType
                             && (m.GetAttribute<InversePropertyAttribute>() is not { } attribute || attribute.Property == navigation.Name))
                 .ToList();
@@ -414,7 +425,7 @@ internal sealed class ModelFinalizer
             // an [InverseProperty] on the other side already claims.
             var sameDirection = entityType.Members
                 .Where(m => m.Kind == MemberKind.Navigation
-                            && !_consumedNavigations.Contains((entityType, m.Name))
+                            && !_consumedNavigations.Contains(m)
                             && NavigationTargetType(m.ClrType) == target.ClrType
                             && m.GetAttribute<InversePropertyAttribute>() is null
                             && !candidates.Contains(m)
@@ -446,12 +457,12 @@ internal sealed class ModelFinalizer
                 // The navigations involved are reported here, not again as relationships without a foreign key.
                 foreach (var involved in sameDirection)
                 {
-                    _consumedNavigations.Add((entityType, involved.Name));
+                    _consumedNavigations.Add(involved);
                 }
 
                 foreach (var involved in candidates)
                 {
-                    _consumedNavigations.Add((target, involved.Name));
+                    _consumedNavigations.Add(involved);
                 }
 
                 return;
@@ -464,8 +475,8 @@ internal sealed class ModelFinalizer
             _errors.Add(
                 $"The navigations '{entityType.DisplayName}.{navigation.Name}' and '{target.DisplayName}.{inverse!.Name}' form a many-to-many relationship. "
                 + "Skip navigations are not supported; map an explicit join entity with two one-to-many relationships (REL-7).");
-            _consumedNavigations.Add((entityType, navigation.Name));
-            _consumedNavigations.Add((target, inverse.Name));
+            _consumedNavigations.Add(navigation);
+            _consumedNavigations.Add(inverse);
             return;
         }
 
@@ -615,12 +626,20 @@ internal sealed class ModelFinalizer
     {
         if (configuration.DependentToPrincipal is not null)
         {
-            _consumedNavigations.Add((configuration.Dependent, configuration.DependentToPrincipal));
+            Consume(configuration.Dependent, configuration.DependentToPrincipal);
         }
 
         if (configuration.PrincipalToDependent is not null)
         {
-            _consumedNavigations.Add((configuration.Principal, configuration.PrincipalToDependent));
+            Consume(configuration.Principal, configuration.PrincipalToDependent);
+        }
+    }
+
+    private void Consume(EntityType entityType, string navigation)
+    {
+        if (entityType.FindMember(navigation) is { } member)
+        {
+            _consumedNavigations.Add(member);
         }
     }
 
@@ -999,7 +1018,9 @@ internal sealed class ModelFinalizer
     {
         var convention = _model.NamingConvention;
         // Precedence as in EF Core: Fluent API, then [Table] (used verbatim), then the naming convention.
-        var tableAttribute = entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
+        var tableAttribute = entityType.Generated is { MayHaveTypeAttributes: false }
+            ? null
+            : entityType.ClrType.GetCustomAttribute<System.ComponentModel.DataAnnotations.Schema.TableAttribute>(inherit: true);
         entityType.TableName = entityType.ConfiguredTableName
             ?? tableAttribute?.Name
             ?? NameRewriter.Rewrite(entityType.SetName ?? StripGenericArity(entityType.ClrType.Name), convention);
@@ -1227,40 +1248,46 @@ internal sealed class ModelFinalizer
         {
             foreach (var filter in entityType.QueryFilterList)
             {
-                if (filter.Filter.Parameters.Count != 1
-                    || !filter.Filter.Parameters[0].Type.IsAssignableFrom(entityType.ClrType)
-                    || filter.Filter.ReturnType != typeof(bool))
-                {
-                    _errors.Add($"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' must be a lambda from '{entityType.DisplayName}' to bool.");
-                    continue;
-                }
-
-                // FLT-5 (W-13): UPDATE/DELETE by key cannot join, so a write-applied filter reaching another entity is a
-                // model error rather than a failure at the first write.
-                if (filter.ApplyToWrites && WriteFilterNavigationFinder.Find(entityType, filter.Filter) is { } navigation)
-                {
-                    _errors.Add(
-                        $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' is applied to writes (applyToWrites: true) but uses the navigation '{navigation}' (FLT-5). "
-                        + "Write-applied filters can use only the entity's own columns, context members and captured values. Filter on the foreign key property instead, or remove applyToWrites.");
-                }
-
-                if (_buildingContext is null)
-                {
-                    continue;
-                }
-
-                // FLT-3: every reference to the context that built the model becomes that context's constant, which
-                // the query pipeline replaces with the executing context (closure.db, config.db, a helper's parameter).
-                filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable, out var hint);
-                if (unbindable is not null)
-                {
-                    _errors.Add(
-                        $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200)}', "
-                        + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
-                        + (hint ?? "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
-                           + "not through a method, property getter or delegate of another object that holds it."));
-                }
+                ValidateFilter(entityType, filter);
             }
+        }
+    }
+
+    /// <summary>Checks and binds one query filter (a separate method, so a model without filters doesn't JIT-compile it, PRD §9).</summary>
+    private void ValidateFilter(EntityType entityType, QueryFilter filter)
+    {
+        if (filter.Filter.Parameters.Count != 1
+            || !filter.Filter.Parameters[0].Type.IsAssignableFrom(entityType.ClrType)
+            || filter.Filter.ReturnType != typeof(bool))
+        {
+            _errors.Add($"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' must be a lambda from '{entityType.DisplayName}' to bool.");
+            return;
+        }
+
+        // FLT-5 (W-13): UPDATE/DELETE by key cannot join, so a write-applied filter reaching another entity is a
+        // model error rather than a failure at the first write.
+        if (filter.ApplyToWrites && WriteFilterNavigationFinder.Find(entityType, filter.Filter) is { } navigation)
+        {
+            _errors.Add(
+                $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' is applied to writes (applyToWrites: true) but uses the navigation '{navigation}' (FLT-5). "
+                + "Write-applied filters can use only the entity's own columns, context members and captured values. Filter on the foreign key property instead, or remove applyToWrites.");
+        }
+
+        if (_buildingContext is null)
+        {
+            return;
+        }
+
+        // FLT-3: every reference to the context that built the model becomes that context's constant, which
+        // the query pipeline replaces with the executing context (closure.db, config.db, a helper's parameter).
+        filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable, out var hint);
+        if (unbindable is not null)
+        {
+            _errors.Add(
+                $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200)}', "
+                + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
+                + (hint ?? "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
+                   + "not through a method, property getter or delegate of another object that holds it."));
         }
     }
 

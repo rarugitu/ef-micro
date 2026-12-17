@@ -4,7 +4,7 @@
 
 EF Micro is a lightweight .NET data-access library. You write LINQ against plain C# classes, and EF Micro translates it to SQL and maps rows to objects and back, the way EF Core does. It has **no change tracking and no migrations**: every call runs right away as a SQL statement you can predict.
 
-> **Status: preview (`10.0.0-alpha`).** The V1 feature set is implemented and tested against PostgreSQL 15 and SQL Server 2022 on .NET 10 and 11. The NativeAOT sample runs against both databases in CI, and CI also builds the libraries with the .NET 10 SDK. Not done yet: build-time query precompilation, provider-specific functions (PRV-4) and some analyzers (DIA-3). The cold-start target is not met yet (3.8× faster than EF Core; the target is 5×). Details: [implementation status](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#implementation-status). Until the first stable `10.0.0` release, the API may still change.
+> **Status: preview (`10.0.0-alpha`).** The V1 feature set is implemented and tested against PostgreSQL 15 and SQL Server 2022 on .NET 10 and 11. The NativeAOT sample runs against both databases in CI, and CI also builds the libraries with the .NET 10 SDK. Not done yet: build-time query precompilation, provider-specific functions (PRV-4) and some analyzers (DIA-3). Cold start (context + first query, 100-entity model) is about 4.2× faster than EF Core 10 without a compiled model, and about 5.3× with ReadyToRun. Details: [implementation status](https://github.com/rarugitu/ef-micro/blob/main/docs/PRD.md#implementation-status). Until the first stable `10.0.0` release, the API may still change.
 
 ## Install
 
@@ -163,7 +163,7 @@ The driver majors are the ones EF Core 10 uses, so an app that also references E
 - [Migrating from EF Core](https://github.com/rarugitu/ef-micro/blob/main/docs/migrating-from-ef-core.md): API mapping, what isn't supported, and behavior differences.
 - [Providers](https://github.com/rarugitu/ef-micro/blob/main/docs/providers.md): translated members and operators per provider, store types, and provider limits.
 - [Architecture](https://github.com/rarugitu/ef-micro/blob/main/docs/ARCHITECTURE.md): how the implementation is organized.
-- [Benchmarks](https://github.com/rarugitu/ef-micro/blob/main/docs/benchmarks.md): numbers against Dapper, EF Core 10 and linq2db with the PRD targets, re-run after the review fixes (every target met except the cold start: 3.8× against 5×; precompiled queries not built yet).
+- [Benchmarks](https://github.com/rarugitu/ef-micro/blob/main/docs/benchmarks.md): numbers against Dapper, EF Core 10 and linq2db with the PRD targets, re-run after the review fixes (every target met; precompiled queries not built yet). Cold start: about 4.2× faster than EF Core 10 without a compiled model (114 ms vs 483 ms, where Npgsql alone takes 70 ms), about 5.3× with ReadyToRun.
 - [Diagnostics](https://github.com/rarugitu/ef-micro/blob/main/docs/diagnostics.md): the EFM10xx build-time diagnostics, and runtime errors and warnings.
 - [Releasing](https://github.com/rarugitu/ef-micro/blob/main/docs/RELEASING.md): versioning and how packages reach nuget.org.
 

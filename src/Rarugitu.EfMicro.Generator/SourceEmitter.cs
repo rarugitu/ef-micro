@@ -67,6 +67,8 @@ namespace Rarugitu.EfMicro.Generator
 
         public const string CollectionElementsHintName = "EfMicro.CollectionElements.g.cs";
 
+        public const string EntityRegistrationsHintName = "EfMicro.Entities.g.cs";
+
         /// <summary>
         /// Registers the value types that queries may project into collections. The statically typed calls make NativeAOT
         /// compile the collection code for each type (see <see cref="CollectionElementExtractor"/>).
@@ -93,7 +95,7 @@ namespace Rarugitu.EfMicro.Generator
         public static string EmitEntity(EntityModel entity)
         {
             var sb = Header(entity.SuppressedDiagnostics);
-            var className = "EntityInfo_" + SymbolHelpers.SafeIdentifier(entity.FullyQualifiedName);
+            var className = EntityClassName(entity);
             sb.Append(ClassAttributes);
             sb.Append("    internal static class ").Append(className).Append('\n');
             sb.Append("    {\n");
@@ -116,7 +118,10 @@ namespace Rarugitu.EfMicro.Generator
             var externs = new StringBuilder();
             var factories = new StringBuilder();
 
-            sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
+            // Registration happens in EfMicro.Entities.g.cs (EmitEntityRegistrations), one call per type from one module
+            // initializer. This class holds what it points to: the accessor factory, which also carries the operators that
+            // expression trees look up by reflection (it is referenced, so the trimmer keeps it and its dependencies), and
+            // the constructor factories.
             foreach (var preserved in entity.PreservedOperators)
             {
                 // Operators that expression trees look up by reflection (see Rarugitu.EfMicro.Internal.ExpressionTreeSupport).
@@ -125,45 +130,7 @@ namespace Rarugitu.EfMicro.Generator
                     .Append(", typeof(").Append(preserved.Substring(0, separator)).Append("))]\n");
             }
 
-            sb.Append("        internal static void Register()\n");
-            sb.Append("        {\n");
-            sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterEntity(new ").Append(Internal).Append("GeneratedEntityInfo<").Append(type).Append(">(\n");
-
-            // Members: what the model builder needs. The typed accessors are created on first use (CreateAccessors), so
-            // start-up does not instantiate them for every type.
-            sb.Append("                new ").Append(Internal).Append("GeneratedMember[]\n");
-            sb.Append("                {\n");
-            foreach (var member in entity.Members)
-            {
-                sb.Append("                    new ").Append(Internal).Append("GeneratedMember(").Append(Literal(member.Name)).Append(", ")
-                    .Append(Nullability(member)).Append(", ").Append(member.Setter == AccessKind.None ? "false" : "true").Append("),\n");
-            }
-
-            sb.Append("                },\n");
-            sb.Append("                new global::System.Func<global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor>>(CreateAccessors),\n");
-
-            // Constructors
-            if (entity.HasConstructors)
-            {
-                sb.Append("                new ").Append(Internal).Append("GeneratedConstructor[]\n");
-                sb.Append("                {\n");
-                var index = 0;
-                foreach (var constructor in entity.Constructors)
-                {
-                    sb.Append("                    ").Append(EmitConstructor(type, constructor, index++, externs, factories)).Append(",\n");
-                }
-
-                sb.Append("                },\n");
-            }
-            else
-            {
-                sb.Append("                null,\n");
-            }
-
-            sb.Append("                ").Append(entity.IsComplete ? "true" : "false").Append("));\n");
-            sb.Append("        }\n");
-            sb.Append("\n");
-            sb.Append("        private static global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor> CreateAccessors()\n");
+            sb.Append("        internal static global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor> CreateAccessors()\n");
             sb.Append("            => new ").Append(Internal).Append("GeneratedPropertyAccessor[]\n");
             sb.Append("            {\n");
             foreach (var member in entity.Members)
@@ -172,10 +139,141 @@ namespace Rarugitu.EfMicro.Generator
             }
 
             sb.Append("            };\n");
+
+            // Constructors: a public parameterless constructor alone is registered by its factory (Construct_0);
+            // otherwise CreateConstructors describes every candidate, on first use.
+            if (entity.HasConstructors)
+            {
+                var constructors = new StringBuilder();
+                var index = 0;
+                foreach (var constructor in entity.Constructors)
+                {
+                    constructors.Append("                ").Append(EmitConstructor(type, constructor, index++, externs, factories)).Append(",\n");
+                }
+
+                if (!HasSimpleConstructor(entity))
+                {
+                    sb.Append("\n        internal static global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedConstructor> CreateConstructors()\n");
+                    sb.Append("            => new ").Append(Internal).Append("GeneratedConstructor[]\n");
+                    sb.Append("            {\n");
+                    sb.Append(constructors);
+                    sb.Append("            };\n");
+                }
+            }
+
             sb.Append(factories);
             sb.Append(externs);
             sb.Append("    }\n}\n");
             return sb.ToString();
+        }
+
+        /// <summary>The name of the generated class that holds <paramref name="entity"/>'s accessors and factories.</summary>
+        private static string EntityClassName(EntityModel entity) => "EntityInfo_" + SymbolHelpers.SafeIdentifier(entity.FullyQualifiedName);
+
+        /// <summary>Whether the type's only bindable constructor is a public parameterless one (registered by its factory alone).</summary>
+        private static bool HasSimpleConstructor(EntityModel entity)
+            => entity.HasConstructors
+               && entity.Constructors.Count == 1
+               && entity.Constructors[0] is { Parameters.Count: 0, IsPublic: true, IsImplicitStructDefault: false };
+
+        /// <summary>
+        /// Registers every entity and complex type of the compilation from one module initializer, in the compact form of
+        /// <c>GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, ...)</c>: start-up JIT-compiles one small method instead
+        /// of one per type, and creates no generic instantiation per type (cold start, PRD §9).
+        /// </summary>
+        public static string EmitEntityRegistrations(IReadOnlyList<EntityModel> entities)
+        {
+            var registered = entities.Where(e => e.IsAccessible).ToList();
+            var sb = Header(registered.SelectMany(e => e.SuppressedDiagnostics));
+            sb.Append(ClassAttributes);
+            sb.Append("    internal static class EntityRegistrations\n");
+            sb.Append("    {\n");
+            sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
+            sb.Append("        internal static void Register()\n");
+            sb.Append("        {\n");
+            foreach (var entity in registered)
+            {
+                var type = entity.FullyQualifiedName.TrimEnd('?');
+                var className = EntityClassName(entity);
+                string createInstance;
+                string createConstructors;
+                if (!entity.HasConstructors)
+                {
+                    (createInstance, createConstructors) = ("null", "null");
+                }
+                else if (HasSimpleConstructor(entity))
+                {
+                    (createInstance, createConstructors) = ("new global::System.Func<object?[], object>(" + className + ".Construct_0)", "null");
+                }
+                else
+                {
+                    (createInstance, createConstructors) = ("null", "new global::System.Func<global::System.Collections.Generic.IReadOnlyList<" + Internal + "GeneratedConstructor>>(" + className + ".CreateConstructors)");
+                }
+
+                sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterEntity(typeof(").Append(type).Append("), ")
+                    .Append(EntityFlags(entity)).Append(", ")
+                    .Append(EncodeMembers(entity.Members)).Append(", ")
+                    .Append("new global::System.Func<global::System.Collections.Generic.IReadOnlyList<").Append(Internal).Append("GeneratedPropertyAccessor>>(").Append(className).Append(".CreateAccessors), ")
+                    .Append(createInstance).Append(", ").Append(createConstructors).Append(");\n");
+            }
+
+            sb.Append("        }\n");
+            sb.Append("    }\n}\n");
+            return sb.ToString();
+        }
+
+        /// <summary>The <c>GeneratedEntityFlags</c> of <paramref name="entity"/>.</summary>
+        private static string EntityFlags(EntityModel entity)
+        {
+            const string Flags = Internal + "GeneratedEntityFlags.";
+            return (entity.IsComplete, entity.MayHaveTypeAttributes) switch
+            {
+                (true, false) => Flags + "Complete | " + Flags + "DeclaresNoAttributes",
+                (true, true) => Flags + "Complete",
+                (false, false) => Flags + "DeclaresNoAttributes",
+                _ => Flags + "None",
+            };
+        }
+
+        /// <summary>
+        /// The members as one string literal: for each, a flags character (<c>'A'</c> + nullability + 4 when settable + 8
+        /// when no declaration has attributes), then the name; members are separated by <c>\0</c> (see
+        /// <c>GeneratedCodeRegistry.RegisterEntity(Type, GeneratedEntityFlags, string, ...)</c>).
+        /// </summary>
+        private static string EncodeMembers(IEnumerable<MemberModel> members)
+        {
+            var sb = new StringBuilder("\"");
+            var first = true;
+            foreach (var member in members)
+            {
+                if (!first)
+                {
+                    sb.Append("\\0");
+                }
+
+                first = false;
+                var flags = member.Nullability switch
+                {
+                    NullabilityKind.NotNull => 1,
+                    NullabilityKind.Nullable => 2,
+                    _ => 0,
+                };
+                if (member.Setter != AccessKind.None)
+                {
+                    flags |= 4;
+                }
+
+                if (!member.MayHaveAttributes)
+                {
+                    flags |= 8;
+                }
+
+                sb.Append((char)('A' + flags));
+                var literal = Literal(member.Name);
+                sb.Append(literal, 1, literal.Length - 2);
+            }
+
+            return sb.Append('"').ToString();
         }
 
         private static string EmitAccessor(EntityModel entity, string type, MemberModel member, StringBuilder externs)
@@ -303,7 +401,7 @@ namespace Rarugitu.EfMicro.Generator
                 }
             }
 
-            factories.Append("\n        private static object ").Append(factory).Append("(object?[] args) => ").Append(body).Append(";\n");
+            factories.Append("\n        internal static object ").Append(factory).Append("(object?[] args) => ").Append(body).Append(";\n");
             return $"new {Internal}GeneratedConstructor({names}, {types}, new global::System.Func<object?[], object>({factory}), {(constructor.IsPublic ? "true" : "false")}, {(constructor.IsImplicitStructDefault ? "true" : "false")})";
         }
 

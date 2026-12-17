@@ -123,7 +123,10 @@ internal abstract class TypeBase : ITypeBase
             var property = Declared(reflected);
             var setter = FindSetter(property);
             var field = setter is null ? FindBackingField(property) : null;
-            var member = new MemberEntry(property.Name, property.PropertyType, property, field, setter);
+            var member = new MemberEntry(property.Name, property.PropertyType, property, field, setter)
+            {
+                MayHaveAttributes = Generated?.FindMember(property.Name) is not { MayHaveAttributes: false },
+            };
             if (member.HasAttribute<System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute>())
             {
                 member.Kind = MemberKind.Ignored;

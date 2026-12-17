@@ -23,7 +23,10 @@ public readonly record struct TypeMappingInfo(
 [Experimental("EFMICRO001")]
 public abstract class TypeMappingSource
 {
-    private readonly ConcurrentDictionary<TypeMappingInfo, TypeMapping?> _cache = new();
+    // Keyed by the CLR type alone when the lookup has no facets (most lookups), otherwise by the boxed info. A dictionary
+    // keyed by a reference type uses the framework's precompiled code; one keyed by TypeMappingInfo would be JIT-compiled
+    // when the first model is built (cold start, PRD §9).
+    private readonly ConcurrentDictionary<object, TypeMapping?> _cache = new();
 
     /// <summary>Finds the default mapping for a CLR type, or <see langword="null"/> when it cannot be mapped.</summary>
     public TypeMapping? FindMapping(Type clrType) => FindMapping(new TypeMappingInfo(clrType));
@@ -33,7 +36,13 @@ public abstract class TypeMappingSource
     {
         var type = Nullable.GetUnderlyingType(info.ClrType) ?? info.ClrType;
         var normalized = info with { ClrType = type };
-        return _cache.GetOrAdd(normalized, static (i, self) => self.Resolve(i), this);
+        object key = normalized == new TypeMappingInfo(type) ? type : normalized;
+        if (_cache.TryGetValue(key, out var mapping))
+        {
+            return mapping;
+        }
+
+        return _cache.GetOrAdd(key, Resolve(normalized));
     }
 
     /// <summary>Gets the mapping for a CLR type, or throws an actionable exception.</summary>

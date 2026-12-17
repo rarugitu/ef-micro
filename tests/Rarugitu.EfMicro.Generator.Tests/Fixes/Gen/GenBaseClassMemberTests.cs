@@ -118,12 +118,13 @@ public sealed class GenBaseClassMemberTests
         var (output, result) = GeneratorHarness.Run(compilation);
         Assert.Empty(output.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity >= DiagnosticSeverity.Warning));
 
+        // Each member the generator can access has an accessor (GeneratedPropertyAccessor<GenM4.Order, T>("Name", ...)).
         var order = GeneratorHarness.Generated(result).Single(s => s.HintName.StartsWith("EfMicro.Entity.GenM4_Order_", StringComparison.Ordinal)).SourceText.ToString();
-        Assert.Contains("GeneratedMember(\"Number\"", order, StringComparison.Ordinal);
-        Assert.Contains("GeneratedMember(\"Label\"", order, StringComparison.Ordinal); // protected setter: visible, [UnsafeAccessor]
-        Assert.DoesNotContain("GeneratedMember(\"Id\"", order, StringComparison.Ordinal); // private setter: invisible here
-        Assert.DoesNotContain("GeneratedMember(\"CreatedAt\"", order, StringComparison.Ordinal); // backing field: invisible here
-        Assert.DoesNotContain("GeneratedMember(\"Computed\"", order, StringComparison.Ordinal);
-        Assert.Contains("GeneratedMember(\"Code\"", order, StringComparison.Ordinal); // protected field: visible, [UnsafeAccessor]
+        Assert.Contains(">(\"Number\"", order, StringComparison.Ordinal);
+        Assert.Contains(">(\"Label\"", order, StringComparison.Ordinal); // protected setter: visible, [UnsafeAccessor]
+        Assert.DoesNotContain(">(\"Id\"", order, StringComparison.Ordinal); // private setter: invisible here
+        Assert.DoesNotContain(">(\"CreatedAt\"", order, StringComparison.Ordinal); // backing field: invisible here
+        Assert.DoesNotContain(">(\"Computed\"", order, StringComparison.Ordinal);
+        Assert.Contains(">(\"Code\"", order, StringComparison.Ordinal); // protected field: visible, [UnsafeAccessor]
     }
 }

@@ -83,7 +83,9 @@ public sealed class GeneratorOutputTests
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
 
         // The generic context's reachable types still get generated code (S-2); neither context is registered.
-        Assert.Equal(["EfMicro.Entity.Item"], GeneratorHarness.Generated(result).Select(s => s.HintName[..s.HintName.LastIndexOf('_')]));
+        Assert.Equal(
+            ["EfMicro.Entities.g.cs", "EfMicro.Entity.Item"],
+            GeneratorHarness.Generated(result).Select(s => s.HintName.StartsWith("EfMicro.Entity.", StringComparison.Ordinal) ? s.HintName[..s.HintName.LastIndexOf('_')] : s.HintName));
     }
 
     [Fact]
@@ -121,7 +123,7 @@ public sealed class GeneratorOutputTests
             public sealed class Db : MicroContext { public MicroSet<Order> Orders { get; set; } = null!; }
             """;
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
-        var entity = GeneratorHarness.Generated(result).Single(s => s.SourceText.ToString().Contains("GeneratedEntityInfo<global::Order>(", StringComparison.Ordinal)).SourceText.ToString();
+        var entity = GeneratorHarness.Generated(result).Single(s => s.HintName.StartsWith("EfMicro.Entity.Order_", StringComparison.Ordinal)).SourceText.ToString();
 
         Assert.Contains("DynamicDependency(\"op_Equality\", typeof(global::OrderId))", entity, StringComparison.Ordinal);
         Assert.Contains("DynamicDependency(\"op_Inequality\", typeof(global::OrderId))", entity, StringComparison.Ordinal);

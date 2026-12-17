@@ -7,8 +7,10 @@ namespace Rarugitu.EfMicro;
 /// <summary>Configures the model in <c>OnModelCreating</c> (MAP-3). Mirrors EF Core's <c>ModelBuilder</c>.</summary>
 public class ModelBuilder
 {
-    // Configuration classes the generated code applied for this context (S-2, G-4), and whether it is applying them now.
-    private readonly HashSet<(Type Configuration, Type Entity)> _generatedConfigurations = [];
+    // Configuration classes the generated code applied for this context, by entity type (S-2, G-4), and whether it is
+    // applying them now. Created on first use and keyed by reference types: a set of tuples is JIT-compiled at start-up
+    // (PRD §9).
+    private Dictionary<Type, HashSet<Type>>? _generatedConfigurations;
     private bool _applyingGeneratedConfigurations;
 
     internal ModelBuilder(Model model) => Model = model;
@@ -42,8 +44,7 @@ public class ModelBuilder
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(configuration);
-        var key = (configuration.GetType(), typeof(TEntity));
-        if (_applyingGeneratedConfigurations ? !_generatedConfigurations.Add(key) : _generatedConfigurations.Contains(key))
+        if (_applyingGeneratedConfigurations ? !AddGeneratedConfiguration(configuration.GetType(), typeof(TEntity)) : IsGeneratedConfiguration(configuration.GetType(), typeof(TEntity)))
         {
             return this;
         }
@@ -51,6 +52,20 @@ public class ModelBuilder
         configuration.Configure(Entity<TEntity>());
         return this;
     }
+
+    private bool AddGeneratedConfiguration(Type configuration, Type entity)
+    {
+        _generatedConfigurations ??= [];
+        if (!_generatedConfigurations.TryGetValue(entity, out var classes))
+        {
+            _generatedConfigurations.Add(entity, classes = []);
+        }
+
+        return classes.Add(configuration);
+    }
+
+    private bool IsGeneratedConfiguration(Type configuration, Type entity)
+        => _generatedConfigurations is not null && _generatedConfigurations.TryGetValue(entity, out var classes) && classes.Contains(configuration);
 
     /// <summary>Runs the generated code that applies the context's configuration classes (S-2, G-4).</summary>
     internal void ApplyGeneratedConfigurations(Action<ModelBuilder> applyConfigurations)

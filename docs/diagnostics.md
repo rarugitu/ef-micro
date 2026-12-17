@@ -231,7 +231,7 @@ Metrics, on the `Rarugitu.EfMicro` meter:
 | Instrument | Type | Meaning |
 |---|---|---|
 | `rarugitu.efmicro.query.cache.entries` | observable up-down counter, `{entry}` | Current entries of each cache. |
-| `rarugitu.efmicro.query.cache.misses` | counter, `{miss}` | Misses. A `query_plan` or `write_plan` miss compiles a plan; a `query_shape` miss runs parameter extraction. |
+| `rarugitu.efmicro.query.cache.misses` | counter, `{miss}` | Misses. A `query_plan` or `write_plan` miss compiles a plan; a `query_shape` miss runs parameter extraction. The shape cache is used once a query plan is reused: before that, queries run parameter extraction without looking for their shapes, and no `query_shape` misses are counted. |
 
 Both carry `rarugitu.efmicro.query.cache.kind` (`query_plan`, `query_shape`, `write_plan`), `rarugitu.efmicro.context` (the context type's full name) and `db.system.name`.
 

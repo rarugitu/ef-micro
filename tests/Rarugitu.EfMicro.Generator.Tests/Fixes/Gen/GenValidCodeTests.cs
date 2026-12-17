@@ -166,7 +166,7 @@ public sealed class GenValidCodeTests
             """;
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
         var hints = GeneratorHarness.Generated(result).Select(s => s.HintName).ToList();
-        Assert.Equal(2, hints.Count);
+        Assert.Equal(3, hints.Count); // the entity, the context and the registrations of the assembly
         Assert.All(hints, h => Assert.True(h.Length <= 120, h));
         GeneratorHarness.CompileAndLoad(source);
     }

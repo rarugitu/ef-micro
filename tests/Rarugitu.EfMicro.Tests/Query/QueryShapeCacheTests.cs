@@ -1,6 +1,13 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using System.Linq.Expressions;
+using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Query;
 
 namespace Rarugitu.EfMicro.Tests.Queries;
+
+/// <summary>A pipeline of its own: the shape cache tests below turn the shape cache on for <see cref="LibraryContext"/>'s.</summary>
+public sealed class ShapeActivationContext(MicroContextOptions options) : LibraryContext(options);
 
 /// <summary>
 /// The shape cache in front of the plan cache (QRY-10): a warm query skips parameter extraction, yet every execution
@@ -9,7 +16,74 @@ namespace Rarugitu.EfMicro.Tests.Queries;
 [Collection(PlanCacheCollection.Name)]
 public sealed class QueryShapeCacheTests
 {
+    public QueryShapeCacheTests()
+    {
+        // The pipeline would start using the shape cache only once a query runs again: these tests use it from the start.
+        using var db = LibraryContexts.Npgsql();
+        db.UseShapeCache();
+    }
+
     private static string ById(LibraryContext db, int id) => db.Authors.Where(a => a.Id == id).Select(a => a.Name).ToQueryString();
+
+    [Fact]
+    [Trait("Requirement", "QRY-10")]
+    public void A_pipeline_uses_the_shape_cache_once_a_query_runs_again()
+    {
+        var context = typeof(ShapeActivationContext).FullName!;
+        var misses = 0;
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Meter.Name == MicroDiagnosticNames.MeterName && instrument.Name == MicroDiagnosticNames.QueryCacheMisses)
+                {
+                    l.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var tagged = tags.ToArray().ToDictionary(t => t.Key, t => t.Value);
+            if (Equals(tagged.GetValueOrDefault("rarugitu.efmicro.context"), context) && Equals(tagged["rarugitu.efmicro.query.cache.kind"], "query_shape"))
+            {
+                Interlocked.Increment(ref misses);
+            }
+        });
+        listener.Start();
+        using var db = new ShapeActivationContext(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+        string ById(int id) => db.Authors.Where(a => a.Id == id).Select(a => a.Name).ToQueryString();
+        string OneOff(int id)
+        {
+            var a = Expression.Parameter(typeof(Author), "a");
+            var predicate = Expression.Lambda<Func<Author, bool>>(Expression.Equal(Expression.Property(a, nameof(Author.Id)), Expression.Constant(id)), a);
+            return db.Authors.Where(predicate).Select(x => x.Name).ToQueryString();
+        }
+
+        // Queries that never run again (a constant in each tree) don't look for, analyze or cache their shapes.
+        for (var id = 0; id < 3; id++)
+        {
+            Assert.EndsWith($"WHERE \"a\".\"Id\" = {id}", OneOff(id));
+        }
+
+        Assert.Equal(0, db.ShapeCount());
+
+        // The first reuse of a plan turns the shape cache on; a query's shape is cached at its next execution.
+        Assert.Contains("-- @__id_0='1'", ById(1));
+        Assert.Contains("-- @__id_0='2'", ById(2));
+        Assert.Equal(0, db.ShapeCount());
+        Assert.Equal(0, misses);
+
+        Assert.Contains("-- @__id_0='3'", ById(3));
+        Assert.Equal(1, db.ShapeCount());
+        Assert.Equal(1, misses);
+
+        var plans = db.PlanCount();
+        Assert.Contains("-- @__id_0='4'", ById(4));
+        Assert.Contains("-- @__id_0='5'", ById(5));
+        Assert.Equal(1, db.ShapeCount());
+        Assert.Equal(1, misses);
+        Assert.Equal(plans, db.PlanCount());
+    }
 
     [Fact]
     [Trait("Requirement", "QRY-10")]
