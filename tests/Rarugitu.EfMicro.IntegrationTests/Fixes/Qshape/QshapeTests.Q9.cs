@@ -93,4 +93,15 @@ public abstract partial class QshapeTests
         var expected = Customers.Select(c => new { c.Id, G = c.Orders.GroupBy(o => 0).Select(g => new { g.Key, N = g.Count() }).ToList() });
         AssertSameRows(expected, actual);
     }
+
+    [Fact]
+    public async Task Q9_GroupBy_constant_in_a_correlated_subquery()
+    {
+        await using var db = Fixture.Create();
+        var actual = await db.QsCustomers.Select(c => new { c.Id, Groups = c.Orders.GroupBy(o => 1).Count(), Max = c.Orders.GroupBy(o => 1).Select(g => (decimal?)g.Max(o => o.Total)).FirstOrDefault() })
+            .ToListAsync(Ct);
+
+        var expected = Customers.Select(c => new { c.Id, Groups = c.Orders.GroupBy(o => 1).Count(), Max = c.Orders.GroupBy(o => 1).Select(g => (decimal?)g.Max(o => o.Total)).FirstOrDefault() });
+        AssertSameRows(expected, actual);
+    }
 }
