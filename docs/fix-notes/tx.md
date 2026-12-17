@@ -238,3 +238,83 @@ a user-supplied connection and with interceptors.
 PRD TX-2), say instead: "only when a command in the transaction failed (and no savepoint undid it), or other code could
 use the transaction (its `DbTransaction` was read, a user-supplied connection, `UseTransaction`, command interceptors)".
 The `MicroTransaction.DbTransaction` XML doc now says reading it makes the PostgreSQL commit check first.
+
+## W-6 follow-up: the per-scope guard only for connections that enlist
+
+**Behavior now.** Inside a `TransactionScope`, the per-scope TX-3 guard is taken only when the operation's new connection
+enlists in the scope (`DatabaseProvider.EnlistsInAmbientTransaction`, i.e. not `Enlist=false`). A connection that does
+not enlist runs outside the scope, so overlapping operations on such connections work as without a scope (e.g. updating
+rows while streaming them), instead of the TX-3 error W-6 introduced. A user-supplied connection keeps its
+one-connection guard; its error says "transaction" only when the connection is (or will be) enlisted.
+
+**Docs to change.** Where the W-6 entry says overlapping operations in one scope throw TX-3, add "on connections that
+enlist in the scope (not with `Enlist=false`)".
+
+## W-2 follow-up: the shared `AtomicWrite.None` keeps no state
+
+`AtomicWrite.None` is one instance shared by every write on every thread. `Fail` stored the first failure in it (an
+exception with inner `DbException` and key values, kept for the process lifetime) and `CommitAsync` set a flag, both
+from many threads. Now `Fail`, `CommitAsync` and `DisposeAsync` do nothing for kind `None`. Internal only; no doc change.
+
+## W-2 follow-up: savepoints for writes in a TransactionScope (PostgreSQL)
+
+**What was wrong.** On a connection enlisted in a `TransactionScope`, writes got no savepoint. On PostgreSQL a failed
+write (e.g. a duplicate key the caller catches) aborts the scope's transaction, and completing the scope then stored
+nothing, silently (Npgsql commits the enlisted transaction, PostgreSQL answers `ROLLBACK`).
+
+**Behavior now.** Where the provider sends savepoint statements (`SupportsSavepointStatements`, PostgreSQL), writes on an
+enlisted connection are protected like in a `BeginTransactionAsync` transaction: single-row writes with
+`SAVEPOINT`/`RELEASE SAVEPOINT` in their own command (no extra round trip on success), `InsertRangeAsync` with separate
+`SAVEPOINT` and `RELEASE SAVEPOINT` commands (two round trips, as `SaveAsync`/`ReleaseAsync` in a user transaction). A
+failed write undoes only itself and the scope can still complete. Npgsql runs an enlisted connection's commands in a real
+local transaction, so savepoints work there. The `SupportsSavepointStatements` XML doc now says it also applies to
+enlisted connections.
+
+**SQL Server: unchanged (reasoned, not tested locally).** An enlisted `SqlConnection` has no `DbTransaction`, so
+`SqlTransaction.Save` is not available; a raw `SAVE TRANSACTION` is not safe in general (error 627 in a distributed,
+promoted transaction). A failed statement does not abort a SQL Server transaction (unless `XACT_ABORT` is on), so
+single-row writes are fine. Remaining SQL Server gap: an `InsertRangeAsync` of more than one batch (default 42 rows) that
+fails in a later batch leaves the earlier batches' rows in the scope's transaction; if the caller catches the exception
+and completes the scope, they are committed. (Also with `XACT_ABORT ON` any failed statement dooms the transaction, which
+SqlClient reports loudly.)
+
+**Docs to change.** ARCHITECTURE §5 / PRD TX-5: "In a `TransactionScope`, a failed write undoes only itself on PostgreSQL
+(savepoint) and on SQL Server (statement atomicity); exception: on SQL Server a failed multi-batch `InsertRangeAsync`
+keeps its earlier batches in the scope's transaction, so do not complete a scope after a failed range."
+
+## W-2 follow-up: an executed hook that throws after `InsertAsync` does not undo it
+
+**What was inconsistent.** In a transaction, when an interceptor's `CommandExecuted(Async)` hook threw after `InsertAsync`,
+SQL Server rolled the row back (its savepoint was still open), while PostgreSQL kept it (the savepoint is released by the
+insert command itself). `UpdateAsync`/`DeleteAsync` already completed their savepoint before the hook (row kept on both),
+and outside a transaction the row is committed before the hook anyway.
+
+**Behavior now.** `InsertAsync` completes its savepoint before the executed hooks run, so on every provider an exception
+from an executed hook propagates but the write stays (in the caller's transaction, which they can roll back).
+`InsertRangeAsync` is unchanged: its hooks run per batch inside the range's atomic write, so a throwing hook undoes the
+whole range on every provider. (The transaction is marked "may be aborted", so a PostgreSQL commit then checks it.)
+
+**Docs to change.** `IMicroCommandInterceptor` remarks (DIA-4) could add: "An exception from an executed hook does not
+undo a single-row write (`InsertAsync`, `UpdateAsync`, `DeleteAsync`); for `InsertRangeAsync` it undoes the whole range."
+
+## W-2 follow-up: a failed query in a TransactionScope (PostgreSQL) makes completing the scope throw
+
+**What was wrong (found while fixing the scope write case).** Savepoints protect EF Micro's writes, but a failed query,
+`ExecuteUpdateAsync` or `ExecuteDeleteAsync` (or a timeout / cancellation mid-command) on a connection enlisted in a
+`TransactionScope` still aborts the PostgreSQL transaction, and completing the scope then committed nothing without an
+error. EF Micro does not run the scope's commit, so the `BeginTransactionAsync` check (SELECT 1 before COMMIT) cannot be
+used there.
+
+**Behavior now.** When an operation on an enlisted connection does not end cleanly (the same lease tracking as the
+commit check), EF Micro asks the provider whether the transaction was aborted (`DatabaseProvider.IsTransactionAborted`/
+`IsTransactionAbortedAsync`, new virtual SPI members; PostgreSQL runs `SELECT 1` and looks for 25P02, the default says
+no). If it was, EF Micro rolls back the ambient transaction (`Transaction.Rollback(exception)`), so later operations in
+the scope fail and disposing the completed scope throws `TransactionAbortedException` (inner `InvalidOperationException`
+"EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction ..."). Cost: one
+round trip, only after a failed operation in a scope. A failure that did not abort the transaction (e.g. `Single` over two
+rows) leaves the scope alone. SQL Server is unchanged (the default returns false).
+
+**Docs to change.** PRD TX-5 / ARCHITECTURE §5: "On PostgreSQL a failed query, `ExecuteUpdate` or `ExecuteDelete` in a
+`TransactionScope` aborts its transaction; EF Micro then rolls the scope back, so completing it throws
+`TransactionAbortedException` instead of committing nothing silently." The SPI list in the provider docs gains
+`IsTransactionAborted(Async)`.

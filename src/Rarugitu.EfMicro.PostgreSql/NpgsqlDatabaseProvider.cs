@@ -92,6 +92,40 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>A statement in an aborted transaction fails with 25P02 (in_failed_sql_transaction).</summary>
+    public override bool IsTransactionAborted(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var probe = connection.CreateCommand();
+        probe.CommandText = "SELECT 1";
+        try
+        {
+            probe.ExecuteNonQuery();
+            return false;
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+        {
+            return true;
+        }
+    }
+
+    /// <inheritdoc cref="IsTransactionAborted"/>
+    public override async ValueTask<bool> IsTransactionAbortedAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        await using var probe = connection.CreateCommand();
+        probe.CommandText = "SELECT 1";
+        try
+        {
+            await probe.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InFailedSqlTransaction)
+        {
+            return true;
+        }
+    }
+
     private static async Task ThrowIfAbortedAsync(DbTransaction transaction, CancellationToken cancellationToken)
     {
         var connection = transaction.Connection

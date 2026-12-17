@@ -109,7 +109,9 @@ public abstract class DatabaseProvider
     /// Whether savepoint statements can be sent in the same command as a write. A single-row write inside a transaction
     /// is protected by a savepoint, so a failure undoes only that write (TX-1); with this enabled the savepoint costs no
     /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>
-    /// before the write instead.
+    /// before the write instead. When <see langword="true"/>, writes on a connection enlisted in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> are protected the same way (and a range with separate savepoint
+    /// statements), so the enlisted connection's commands must run in a database transaction where savepoints work.
     /// </summary>
     public virtual bool SupportsSavepointStatements => false;
 
@@ -121,6 +123,19 @@ public abstract class DatabaseProvider
 
     /// <summary>The statement, ending with <c>;</c>, that rolls back to a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
     public virtual string RollbackToSavepointSql(string name) => "ROLLBACK TO SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>
+    /// Whether the database transaction <paramref name="connection"/> runs in was aborted, so it can only be rolled back
+    /// (PostgreSQL after a failed statement). EF Micro asks after an operation on a connection enlisted in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> failed, because it does not run that transaction's commit: an
+    /// aborted transaction then rolls the scope back, so completing it throws instead of silently committing nothing.
+    /// The default returns <see langword="false"/>: a failed statement does not abort the transaction.
+    /// </summary>
+    public virtual bool IsTransactionAborted(DbConnection connection) => false;
+
+    /// <inheritdoc cref="IsTransactionAborted"/>
+    public virtual ValueTask<bool> IsTransactionAbortedAsync(DbConnection connection, CancellationToken cancellationToken)
+        => new(IsTransactionAborted(connection));
 
     /// <summary>
     /// Commits a transaction started with <c>BeginTransactionAsync</c> or passed to <c>UseTransaction</c> (TX-2). A

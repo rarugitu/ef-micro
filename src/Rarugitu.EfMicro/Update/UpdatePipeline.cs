@@ -50,7 +50,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
         try
         {
-            await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
+            await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -149,7 +149,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         object?[] generated,
         int? rangeOffset,
         CommandInfo info,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AtomicWrite? statementSavepoint = null)
     {
         var offset = rangeOffset ?? 0;
         var scope = await CommandScope.StartAsync(context, command, info, cancellationToken).ConfigureAwait(false);
@@ -231,6 +232,13 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             }
 
             throw;
+        }
+
+        // The write is done before the executed hooks run, as for UpdateAsync/DeleteAsync and outside a transaction: a
+        // hook that throws does not undo it (on PostgreSQL the savepoint is already released by the command itself).
+        if (statementSavepoint is not null)
+        {
+            await statementSavepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
