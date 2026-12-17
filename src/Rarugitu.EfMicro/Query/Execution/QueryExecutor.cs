@@ -53,7 +53,7 @@ internal static class QueryExecutor
                 while (reader.Read())
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
                 }
             }
             else
@@ -128,7 +128,7 @@ internal static class QueryExecutor
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
                 }
             }
             else
@@ -164,7 +164,7 @@ internal static class QueryExecutor
     {
         if (plan.WarnMultipleCollections)
         {
-            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText);
+            queryContext.Context.Options.Logger.MultipleCollectionIncludeWarning(plan.WarningQueryText, plan.WarningLoggedBy);
         }
     }
 
@@ -221,6 +221,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -282,6 +283,7 @@ internal static class QueryExecutor
             }
         }
 
+        plan.CompleteAll(shaper, results);
         return results;
     }
 
@@ -392,7 +394,7 @@ internal static class QueryExecutor
                 if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    first = plan.Shaper(shaper, reader);
+                    first = plan.Complete(shaper, plan.Shaper(shaper, reader));
                     found = true;
                     if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
                         && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -452,7 +454,8 @@ internal static class QueryExecutor
 
 /// <summary>
 /// Groups the rows of a single query with collection joins: rows arrive ordered by the root identifier, so a result is
-/// complete when the identifier changes (it is streamed then). Collections are filled from every row.
+/// complete when the identifier changes (it is streamed then). Collections are filled from every row; client code that
+/// reads them runs when the result is complete (QRY-8).
 /// </summary>
 internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shaper)
 {
@@ -469,7 +472,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
         {
             if (_hasCurrent)
             {
-                completed = _current;
+                completed = plan.Complete(shaper, _current);
                 done = true;
                 shaper.ClearNodeStates();
             }
@@ -485,7 +488,7 @@ internal sealed class SingleQueryCoordinator(QueryPlan plan, ShaperContext shape
 
     public bool TryComplete(out object? last)
     {
-        last = _current;
+        last = _hasCurrent ? plan.Complete(shaper, _current) : null;
         return _hasCurrent;
     }
 }

@@ -22,6 +22,7 @@ internal static class SampleSections
         new GroupBySection(),
         new JoinSection(),
         new SetOperationSection(),
+        new ValueTypeCollectionSection(),
         new ContainsSection(),
         new TranslationSection(),
         new AsyncTerminalSection(),

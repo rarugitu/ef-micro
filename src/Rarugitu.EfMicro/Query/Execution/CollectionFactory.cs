@@ -1,0 +1,189 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace Rarugitu.EfMicro.Query.Execution;
+
+/// <summary>Creates the collection objects of collection projections and navigations, and adds elements to them.</summary>
+internal static class CollectionFactory
+{
+    /// <summary>The concrete collection types EF Micro creates.</summary>
+    internal enum Kind
+    {
+        List,
+        HashSet,
+        Collection,
+        ObservableCollection,
+    }
+
+    /// <summary>Creates the collection of a collection projection (one kind) and adds elements to it.</summary>
+    internal sealed class Accessor(Elements elements, Kind kind)
+    {
+        public object Create() => elements.Create(kind);
+
+        public void Add(object collection, object? item) => elements.Add(collection, item);
+    }
+
+    /// <summary>Typed collection operations for one element type (implemented by generic code, <see cref="Elements{T}"/>).</summary>
+    internal abstract class Elements
+    {
+        /// <summary>Creates an empty collection of <paramref name="kind"/>.</summary>
+        public abstract object Create(Kind kind);
+
+        public abstract void Add(object collection, object? item);
+
+        /// <summary>
+        /// Adds <paramref name="item"/> to an existing collection; <see langword="false"/> when it cannot be added to (an
+        /// array, a read-only collection, or not a collection of this element type).
+        /// </summary>
+        public abstract bool TryAdd(object collection, object? item);
+    }
+
+    /// <summary>Lists and sets of <typeparamref name="T"/> (collection projections; any element type).</summary>
+    private class Elements<T> : Elements
+    {
+        public override object Create(Kind kind)
+            => kind switch
+            {
+                Kind.List => new List<T>(),
+                Kind.HashSet => new HashSet<T>(),
+                _ => throw new NotSupportedException($"EF Micro: collections of kind {kind} are created only for entity types."),
+            };
+
+        public override void Add(object collection, object? item) => ((ICollection<T>)collection).Add((T)item!);
+
+        public override bool TryAdd(object collection, object? item)
+        {
+            if (collection is T[] || collection is not ICollection<T> { IsReadOnly: false } typed)
+            {
+                return false;
+            }
+
+            typed.Add((T)item!);
+            return true;
+        }
+    }
+
+    /// <summary>Also creates <see cref="Collection{T}"/> and <see cref="ObservableCollection{T}"/> (navigations of entity types).</summary>
+    private sealed class ReferenceElements<T> : Elements<T>
+        where T : class
+    {
+        public override object Create(Kind kind)
+            => kind switch
+            {
+                Kind.Collection => new Collection<T>(),
+                Kind.ObservableCollection => new ObservableCollection<T>(),
+                _ => base.Create(kind),
+            };
+    }
+
+    private static readonly ConcurrentDictionary<Type, Elements> Cache = new();
+
+    /// <summary>
+    /// An accessor for a projected collection of <paramref name="collectionType"/> (a list type, a set type, or an
+    /// interface they implement) with elements of <paramref name="elementType"/>.
+    /// </summary>
+    public static Accessor For(Type collectionType, Type elementType)
+    {
+        if (collectionType.IsArray || KindOf(collectionType) is not { } kind)
+        {
+            throw new InvalidOperationException($"EF Micro: collections of type '{collectionType.Name}' are not supported; use List<T> or HashSet<T>.");
+        }
+
+        return new Accessor(ForElement(elementType), kind);
+    }
+
+    /// <summary>The collection operations for elements of <paramref name="elementType"/>.</summary>
+    public static Elements ForElement(Type elementType) => Cache.GetOrAdd(elementType, static type => Create(type));
+
+    /// <summary>
+    /// The kind of collection created for a declared collection type: <see cref="List{T}"/> for list types and the
+    /// interfaces it implements, <see cref="HashSet{T}"/> for set types, and the object-model collections themselves;
+    /// <see langword="null"/> for any other type (arrays included).
+    /// </summary>
+    public static Kind? KindOf(Type collectionType)
+    {
+        if (!collectionType.IsGenericType)
+        {
+            return null;
+        }
+
+        var definition = collectionType.GetGenericTypeDefinition();
+        if (definition == typeof(List<>) || definition == typeof(IList<>) || definition == typeof(ICollection<>) || definition == typeof(IEnumerable<>)
+            || definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>))
+        {
+            return Kind.List;
+        }
+
+        if (definition == typeof(HashSet<>) || definition == typeof(ISet<>) || definition == typeof(IReadOnlySet<>))
+        {
+            return Kind.HashSet;
+        }
+
+        if (definition == typeof(Collection<>))
+        {
+            return Kind.Collection;
+        }
+
+        return definition == typeof(ObservableCollection<>) ? Kind.ObservableCollection : null;
+    }
+
+    /// <summary>Registers the operations for a value type the generator found in query expressions (G-2).</summary>
+    public static void Register<T>()
+    {
+        if (typeof(T).IsValueType)
+        {
+            Cache.TryAdd(typeof(T), new Elements<T>());
+        }
+    }
+
+    private static Elements Create(Type elementType)
+    {
+        if (elementType == typeof(string))
+        {
+            // A static reference-type instantiation: NativeAOT compiles the shared code MakeReference runs for every
+            // other reference type.
+            return MakeReferenceElements<string>();
+        }
+
+        if (!elementType.IsValueType)
+        {
+            return MakeReference(elementType);
+        }
+
+        // Value types the generator saw in query expressions are registered at startup (RegisterCollectionElement<T>).
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return MakeValue(elementType);
+        }
+
+        var name = Metadata.Building.ModelFinalizer.TypeName(elementType);
+        throw new NotSupportedException(
+            $"EF Micro: cannot create a collection of '{name}' under NativeAOT. The source generator registers the value types that query expressions project into collections, "
+            + "and it did not see this one (for example in a query expression built at run time). Project the elements into a class (for example 'new { Value = ... }'), "
+            + $"or call GeneratedCodeRegistry.RegisterCollectionElement<{name}>() at startup.");
+    }
+
+    [UnconditionalSuppressMessage(
+        "AotAnalysis",
+        "IL3050",
+        Justification = "Reference type arguments only: NativeAOT runs them on shared canonical code, which the static string instantiation in Create roots.")]
+    private static Elements MakeReference(Type elementType)
+        => (Elements)typeof(CollectionFactory).GetMethod(nameof(MakeReferenceElements), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(elementType)
+            .Invoke(null, null)!;
+
+    [RequiresDynamicCode("Creates generic collection code for a value type at run time.")]
+    private static Elements MakeValue(Type elementType)
+        => (Elements)typeof(CollectionFactory).GetMethod(nameof(MakeElements), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(elementType)
+            .Invoke(null, null)!;
+
+    private static Elements MakeElements<T>() => new Elements<T>();
+
+    private static Elements MakeReferenceElements<T>()
+        where T : class
+        => new ReferenceElements<T>();
+}

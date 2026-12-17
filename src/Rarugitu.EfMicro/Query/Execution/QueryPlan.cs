@@ -256,6 +256,12 @@ internal sealed class QueryPlan
 
     public required Func<ShaperContext, DbDataReader, object?> Shaper { get; init; }
 
+    /// <summary>
+    /// The client code of the projection when it must wait for the result's collections (QRY-8): then <see cref="Shaper"/>
+    /// returns the values read from the result's first row, and this runs over them once all its rows were read.
+    /// </summary>
+    public Func<ShaperContext, object?[], object?>? Finish { get; init; }
+
     public required CollectionNode[] Nodes { get; init; }
 
     public required ShapingMode Mode { get; init; }
@@ -272,8 +278,15 @@ internal sealed class QueryPlan
     /// <summary>Parameters computed per execution (filter values from the context, LIKE patterns, …), in dependency order.</summary>
     public RuntimeParameter[] RuntimeParameters { get; init; } = [];
 
-    /// <summary>REL-5: the single query includes two or more collection navigations.</summary>
+    /// <summary>REL-5: the single query includes two or more collection navigations and AsSingleQuery() was not called.</summary>
     public bool WarnMultipleCollections { get; init; }
+
+    /// <summary>
+    /// The loggers that logged the REL-5 warning for this plan: it is logged once per plan and logger factory (EF Core
+    /// logs it when it compiles a query, and caches compiled queries per logger configuration).
+    /// </summary>
+    public System.Runtime.CompilerServices.ConditionalWeakTable<object, object> WarningLoggedBy
+        => field ?? Interlocked.CompareExchange(ref field, new(), null) ?? field;
 
     /// <summary>The query printed in the REL-5 warning; printed only when the warning is logged.</summary>
     public System.Linq.Expressions.Expression? WarningQuery { get; init; }
@@ -288,6 +301,31 @@ internal sealed class QueryPlan
 
     public ShaperContext CreateShaperContext(QueryContext queryContext)
         => new(queryContext, Nodes.Length) { Nodes = Nodes };
+
+    /// <summary>
+    /// Completes a result whose rows were all read (QRY-8): finishes the collections being filled, then runs the deferred
+    /// client code of the projection.
+    /// </summary>
+    public object? Complete(ShaperContext shaper, object? shaped)
+    {
+        shaper.CompleteCollections();
+        return Finish is null ? shaped : Finish(shaper, (object?[])shaped!);
+    }
+
+    /// <summary>Completes the results of a split query, after all its statements were read.</summary>
+    public void CompleteAll(ShaperContext shaper, List<object?> results)
+    {
+        shaper.CompleteCollections();
+        if (Finish is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            results[i] = Finish(shaper, (object?[])results[i]!);
+        }
+    }
 }
 
 /// <summary>A compiled ExecuteUpdate/ExecuteDelete (WRT-5).</summary>

@@ -4,12 +4,13 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Execution;
 
 namespace Rarugitu.EfMicro.Internal;
 
 /// <summary>
 /// Registry of code emitted by the EF Micro source generator (ARCHITECTURE.md §8). Generated <c>[ModuleInitializer]</c>s
-/// call <see cref="RegisterEntity{T}"/> and <see cref="RegisterContext{TContext}"/>; the runtime always prefers registered
+/// call <see cref="RegisterEntity{T}"/>, <see cref="RegisterContext{TContext}"/> and <see cref="RegisterCollectionElement{T}"/>; the runtime always prefers registered
 /// information and falls back to trim-safe reflection otherwise. Not intended for direct use.
 /// </summary>
 /// <remarks>
@@ -40,6 +41,13 @@ public static class GeneratedCodeRegistry
         ArgumentNullException.ThrowIfNull(info);
         Contexts[typeof(TContext)] = info;
     }
+
+    /// <summary>
+    /// Registers <typeparamref name="T"/> as the element type of collections that queries may project (QRY-3). The generator
+    /// emits one call per value type it finds in query expressions: NativeAOT compiles generic code for value types only
+    /// when it sees them statically, so <c>List&lt;T&gt;</c> could not be created at run time otherwise.
+    /// </summary>
+    public static void RegisterCollectionElement<T>() => CollectionFactory.Register<T>();
 
     public static bool TryGetEntity<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T>([NotNullWhen(true)] out GeneratedEntityInfo<T>? info)
     {

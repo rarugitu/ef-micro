@@ -29,6 +29,31 @@ namespace Rarugitu.EfMicro.Generator
 
         public static string ContextHintName(ContextModel context) => "EfMicro.Context." + context.ClassName + ".g.cs";
 
+        public const string CollectionElementsHintName = "EfMicro.CollectionElements.g.cs";
+
+        /// <summary>
+        /// Registers the value types that queries may project into collections. The statically typed calls make NativeAOT
+        /// compile the collection code for each type (see <see cref="CollectionElementExtractor"/>).
+        /// </summary>
+        public static string EmitCollectionElements(EquatableArray<string> elementTypes)
+        {
+            var sb = new StringBuilder(Header);
+            sb.Append(ClassAttributes);
+            sb.Append("    internal static class CollectionElementInfo\n");
+            sb.Append("    {\n");
+            sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
+            sb.Append("        internal static void Register()\n");
+            sb.Append("        {\n");
+            foreach (var type in elementTypes)
+            {
+                sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterCollectionElement<").Append(type).Append(">();\n");
+            }
+
+            sb.Append("        }\n");
+            sb.Append("    }\n}\n");
+            return sb.ToString();
+        }
+
         public static string EmitEntity(EntityModel entity)
         {
             var sb = new StringBuilder(Header);

@@ -14,7 +14,9 @@ namespace Rarugitu.EfMicro.Generator
     /// properties and <c>Entity&lt;T&gt;()</c> calls (typed accessors with <c>[UnsafeAccessor]</c> for non-public members,
     /// constructor candidates, collection factories, nullability);</item>
     /// <item>a <c>GeneratedContextInfo&lt;TContext&gt;</c> with the sets, their initializers and the discovered
-    /// <c>IEntityTypeConfiguration&lt;T&gt;</c> classes for the types the context reaches.</item>
+    /// <c>IEntityTypeConfiguration&lt;T&gt;</c> classes for the types the context reaches;</item>
+    /// <item>one registration per value type that queries may project into collections (NativeAOT, see
+    /// <see cref="CollectionElementExtractor"/>).</item>
     /// </list>
     /// Everything registers with <c>Rarugitu.EfMicro.Internal.GeneratedCodeRegistry</c> from <c>[ModuleInitializer]</c>s.
     /// </summary>
@@ -83,6 +85,24 @@ namespace Rarugitu.EfMicro.Generator
                 if (pair.Right)
                 {
                     spc.AddSource(SourceEmitter.EntityHintName(pair.Left), SourceEmitter.EmitEntity(pair.Left));
+                }
+            });
+
+            // Value types that queries may project into collections, for NativeAOT (one output per assembly).
+            var collectionElements = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => CollectionElementExtractor.IsCandidate(node),
+                    static (syntaxContext, cancellationToken) => CollectionElementExtractor.Extract(syntaxContext, cancellationToken))
+                .Where(static types => types.Count > 0)
+                .Collect()
+                .Select(static (found, _) => found.SelectMany(types => types).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray())
+                .Combine(enabled);
+
+            context.RegisterSourceOutput(collectionElements, static (spc, pair) =>
+            {
+                if (pair.Right && pair.Left.Count > 0)
+                {
+                    spc.AddSource(SourceEmitter.CollectionElementsHintName, SourceEmitter.EmitCollectionElements(pair.Left));
                 }
             });
         }
