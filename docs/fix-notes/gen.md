@@ -248,3 +248,37 @@ declares the entities must reference Rarugitu.EfMicro and declare a context.
 
 **Docs to change.** `docs/RELEASING.md`: the generator version note above, the Unshipped→Shipped step in "Making a
 release", and the package validation baseline step after the first stable release.
+
+## R-2: CI rough edges
+
+**Done (`.github/workflows/ci.yml`).** Third-party actions are pinned by full commit SHA with the tag in a comment
+(looked up with `gh api repos/<owner>/<repo>/commits/<tag>`): `actions/setup-dotnet` v4.3.1, `actions/upload-artifact`
+v4.6.2, `actions/download-artifact` v4.3.0, `NuGet/login` v1.2.0 (the one in the job with `id-token: write`). The
+`publish` job's `if:` starts with `github.repository == 'rarugitu/ef-micro'`, so forks no longer get a failing publish
+job. The job name `ci` and the SHA-256 checkout step are unchanged. Only CI itself can confirm the workflow (no local
+runner here); the YAML parses and the job names are unchanged.
+
+**Recommendations (not changed).**
+
+- Keep the pins current: a `.github/dependabot.yml` with `package-ecosystem: github-actions` updates SHA pins and their
+  comments.
+- Queued `main` runs: `concurrency` with `cancel-in-progress: false` still lets a newer queued run replace an older
+  *pending* one in the same group, so not every `main` commit gets a prerelease. If every commit must publish, give
+  `main` runs a per-commit group (`ci-${{ github.ref }}-${{ github.sha }}` for main/tags); otherwise document that
+  only the latest queued main commit is published.
+- The SDK 11 compiler builds everything (`11.0.x` is installed next to `10.0.x`, and the newest SDK wins). To check
+  that a .NET 10-only consumer can build, add a `global.json` (or a separate step with only `10.0.x`) that builds the
+  packages / runs the package smoke test with SDK 10.
+- MinVer accepts an upper-case `V10.2.0` tag (its prefix match ignores case), which the `v*` tag ruleset does not
+  protect: add `V*` to the tag ruleset (admin setting).
+- The NativeAOT sample runs only against PostgreSQL; README claims SQL Server AOT was tested. Either add a SQL Server
+  AOT run (the job already pulls the SQL Server image) or reword README (docs agent, D-18).
+
+## R-1: `nuget` environment protection (notes only; needs a repository admin)
+
+No code change. A repository admin must, in *Settings → Environments → nuget*: restrict deployment branches and tags to
+`main` and `v*` ("Selected branches and tags"), and add required reviewers. Until then a branch that edits the workflow
+gets the `nuget` environment and `id-token: write`. **Docs to change:** `docs/RELEASING.md` "One-time setup" must list
+both as **required** steps (not "Recommended/optionally"), next to Trusted Publishing; and D-20 ("other branches never
+publish") is true only once the environment restriction is in place. The `github.repository` check added in R-2 does
+not replace this (it only keeps forks out).
