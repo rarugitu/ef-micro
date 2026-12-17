@@ -288,7 +288,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Equality_with_a_nullable_parameter),
             """
-            DECLARE @__nullName_0 nvarchar(max) = NULL;
+            DECLARE @__nullName_0 nvarchar(4000) = NULL;
 
             SELECT [a].[Id], [a].[Name], [a].[Country], [a].[IsActive], [a].[IsVip], [a].[Rating], [a].[Born], [a].[Contact_Email], [a].[Contact_Phone]
             FROM [Authors] AS [a]
@@ -1149,7 +1149,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(Conditional_of_converted_enum_compared_with_a_column),
             """
-            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+            DECLARE @__kind_0 nvarchar(4000) = N'Workshop';
 
             SELECT [e].[Id]
             FROM [Events] AS [e]
@@ -1165,7 +1165,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(ExecuteUpdate_conditional_converted_enum),
             """
-            DECLARE @__kind_0 nvarchar(max) = N'Workshop';
+            DECLARE @__kind_0 nvarchar(4000) = N'Workshop';
 
             UPDATE [e]
             SET [e].[Kind] = CASE
@@ -1724,7 +1724,7 @@ public sealed class SqlServerQuerySqlTests
         => AssertSql(
             nameof(ExecuteUpdate_complex_member_and_converted_value),
             """
-            DECLARE @__Value_0 nvarchar(max) = NULL;
+            DECLARE @__Value_0 nvarchar(4000) = NULL;
             DECLARE @__Value_1 int = 1;
 
             UPDATE [a]

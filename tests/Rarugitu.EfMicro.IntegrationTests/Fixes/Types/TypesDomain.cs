@@ -85,3 +85,129 @@ public sealed class TypesFilteredValueDb(MicroContextOptions<TypesFilteredValueD
     protected override void OnModelCreating(ModelBuilder modelBuilder)
         => modelBuilder.Entity<TypesValue>().HasQueryFilter("unlocked", v => v.Text != "it's a \\ back", applyToWrites: true);
 }
+
+public enum TypesMood
+{
+    Sad,
+    Happy,
+}
+
+/// <summary>PostgreSQL store types configured with HasColumnType / [Column(TypeName)] (S-3).</summary>
+public class TypesPgStoreType
+{
+    public int Id { get; set; }
+
+    public string Json { get; set; } = "";
+
+    public string JsonText { get; set; } = "";
+
+    public string Ci { get; set; } = "";
+
+    [System.ComponentModel.DataAnnotations.Schema.Column(TypeName = "timestamp without time zone")]
+    public DateTime Local { get; set; }
+
+    public DateTime LocalShort { get; set; }
+
+    public DateTime Instant { get; set; }
+
+    public DateTime Day { get; set; }
+
+    public Guid Uid { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public string Code { get; set; } = "";
+
+    public string Fixed { get; set; } = "";
+
+    public TypesMood Mood { get; set; }
+
+    /// <summary>A native enum read and written as its label, with no converter.</summary>
+    public string MoodName { get; set; } = "";
+}
+
+public sealed class TypesPgStoreTypeDb(MicroContextOptions<TypesPgStoreTypeDb> options) : MicroContext(options)
+{
+    public MicroSet<TypesPgStoreType> TypesPgStoreTypes { get; set; } = null!;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        var row = modelBuilder.Entity<TypesPgStoreType>();
+        row.Property(r => r.Json).HasColumnType("jsonb");
+        row.Property(r => r.JsonText).HasColumnType("json");
+        row.Property(r => r.Ci).HasColumnType("citext");
+        row.Property(r => r.LocalShort).HasColumnType("timestamp(3)");
+        row.Property(r => r.Instant).HasColumnType("timestamptz");
+        row.Property(r => r.Day).HasColumnType("date");
+        row.Property(r => r.Uid).HasColumnType("uuid");
+        row.Property(r => r.MoodName).HasColumnType("types_mood");
+        row.Property(r => r.Amount).HasColumnType("numeric(10,3)");
+        row.Property(r => r.Code).HasColumnType("varchar(10)");
+        row.Property(r => r.Fixed).HasColumnType("char(4)");
+        row.Property(r => r.Mood).HasConversion<string>().HasColumnType("types_mood");
+    }
+}
+
+/// <summary>SQL Server store types configured with HasColumnType / [Column(TypeName)] (S-3).</summary>
+public class TypesSqlStoreType
+{
+    public int Id { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column(TypeName = "decimal(19,4)")]
+    public decimal Amount { get; set; }
+
+    public decimal Numeric { get; set; }
+
+    public decimal Money { get; set; }
+
+    public decimal SmallMoney { get; set; }
+
+    public string Ansi { get; set; } = "";
+
+    public string AnsiFixed { get; set; } = "";
+
+    public string Unicode { get; set; } = "";
+
+    public string UnicodeFixed { get; set; } = "";
+
+    public string Text { get; set; } = "";
+
+    public string NText { get; set; } = "";
+
+    public DateTime Legacy { get; set; }
+
+    public DateTime Small { get; set; }
+
+    public DateTime Precise { get; set; }
+
+    public DateTime Day { get; set; }
+
+    public TimeSpan Time { get; set; }
+
+    public byte[] Fixed { get; set; } = [];
+}
+
+public sealed class TypesSqlStoreTypeDb(MicroContextOptions<TypesSqlStoreTypeDb> options) : MicroContext(options)
+{
+    public MicroSet<TypesSqlStoreType> TypesSqlStoreTypes { get; set; } = null!;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        var row = modelBuilder.Entity<TypesSqlStoreType>();
+        row.Property(r => r.Numeric).HasColumnType("numeric(10,3)");
+        row.Property(r => r.Money).HasColumnType("money");
+        row.Property(r => r.SmallMoney).HasColumnType("smallmoney");
+        row.Property(r => r.Ansi).HasColumnType("varchar(20)");
+        row.Property(r => r.AnsiFixed).HasColumnType("char(4)");
+        row.Property(r => r.Unicode).HasColumnType("nvarchar(20)");
+        row.Property(r => r.UnicodeFixed).HasColumnType("nchar(4)");
+        row.Property(r => r.Text).HasColumnType("text");
+        row.Property(r => r.NText).HasColumnType("ntext");
+        row.Property(r => r.Legacy).HasColumnType("datetime");
+        row.Property(r => r.Small).HasColumnType("smalldatetime");
+        row.Property(r => r.Precise).HasColumnType("datetime2(3)");
+        row.Property(r => r.Day).HasColumnType("date");
+        row.Property(r => r.Time).HasColumnType("time(3)");
+        row.Property(r => r.Fixed).HasColumnType("binary(4)");
+    }
+}

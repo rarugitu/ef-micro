@@ -33,16 +33,43 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
     {
     }
 
+    /// <summary>
+    /// A configured store type (<c>HasColumnType</c>, <c>[Column(TypeName)]</c>) selects the mapping and the parameter type
+    /// (S-3). Strings: <c>text</c>, <c>varchar(n)</c>, <c>char(n)</c>, <c>citext</c>, <c>json</c>, <c>jsonb</c>, and any other
+    /// name (a native enum, <c>uuid</c>, <c>inet</c>, ...) sent untyped so PostgreSQL reads the value as the column's type.
+    /// <see cref="System.DateTime"/>: <c>timestamp with time zone</c>/<c>timestamptz</c>, <c>timestamp [without time zone]</c>,
+    /// <c>date</c>. <see langword="decimal"/>: <c>numeric(p,s)</c>. Other names keep the CLR type's mapping under that name.
+    /// </summary>
     protected override TypeMapping? FindMappingCore(in TypeMappingInfo info)
     {
-        var mapping = FindDefault(info);
-        if (mapping is not null && info.StoreTypeName is { } storeType)
+        if (info.StoreTypeName is { } storeType)
         {
-            mapping = mapping.WithFacets(storeType: storeType);
+            var name = StoreTypeName.Parse(storeType);
+            var type = info.ClrType;
+            if (type == typeof(string))
+            {
+                return new NpgsqlStringTypeMapping(storeType, name.BaseName is "character varying" or "varchar" or "character" or "char" or "bpchar" ? name.Size : null);
+            }
+
+            if (type == typeof(DateTime) && NpgsqlDateTimeTypeMapping.KindOf(storeType) is not null)
+            {
+                return new NpgsqlDateTimeTypeMapping(storeType);
+            }
+
+            if (type == typeof(decimal) && name.BaseName is "numeric" or "decimal")
+            {
+                return new DecimalTypeMapping(storeType, precision: name.Size, scale: name.Size is null ? null : name.Scale ?? 0);
+            }
+
+            return FindDefault(info)?.WithFacets(storeType: storeType);
         }
 
-        return mapping;
+        return FindDefault(info);
     }
+
+    /// <summary>Whether values of <paramref name="mapping"/> are instants (<c>timestamp with time zone</c>).</summary>
+    internal static bool IsTimestampTz(TypeMapping? mapping)
+        => mapping is not null && StoreTypeName.Parse(mapping.StoreType).BaseName is "timestamp with time zone" or "timestamptz";
 
     private TypeMapping? FindDefault(in TypeMappingInfo info)
     {
@@ -94,21 +121,46 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
 /// PostgreSQL strings. Values are sent as parameters (S-5); the literals still rendered (LIKE pattern pieces, enum names
 /// stored as strings, <c>ToQueryString</c>) are safe whatever <c>standard_conforming_strings</c> is: a string holding a
 /// backslash is written as an escape string <c>E'...'</c> with the backslashes doubled, so it is never read as an escape.
+/// Parameters have the column's type (S-3): <c>varchar</c>, <c>char</c>, <c>json</c>, <c>jsonb</c>; for any other store
+/// type (<c>citext</c>, a native enum, <c>uuid</c>, ...) they are sent untyped, so PostgreSQL reads the text as the column's
+/// type (<c>citext</c> comparisons stay case-insensitive) without Npgsql having to know the type.
 /// </summary>
 [Experimental("EFMICRO001")]
-internal sealed class NpgsqlStringTypeMapping : StringTypeMapping
+internal sealed class NpgsqlStringTypeMapping : StringTypeMapping, INpgsqlTypedMapping
 {
     public NpgsqlStringTypeMapping(string storeType, int? size = null)
-        : base(storeType, size: size, unicode: true)
+        : this(new TypeMappingParameters(typeof(string), storeType, System.Data.DbType.String, size, IsUnicode: true))
     {
     }
 
     private NpgsqlStringTypeMapping(TypeMappingParameters parameters)
         : base(parameters)
-    {
-    }
+        => NpgsqlDbType = StoreTypeName.Parse(parameters.StoreType).BaseName switch
+        {
+            "text" => null,
+            "character varying" or "varchar" => NpgsqlTypes.NpgsqlDbType.Varchar,
+            "character" or "char" or "bpchar" => NpgsqlTypes.NpgsqlDbType.Char,
+            "json" => NpgsqlTypes.NpgsqlDbType.Json,
+            "jsonb" => NpgsqlTypes.NpgsqlDbType.Jsonb,
+            "name" => NpgsqlTypes.NpgsqlDbType.Name,
+            _ => NpgsqlTypes.NpgsqlDbType.Unknown,
+        };
+
+    /// <summary>The parameter type, <see langword="null"/> for <c>text</c> (Npgsql's default), <c>Unknown</c> for other store types.</summary>
+    public NpgsqlDbType? NpgsqlDbType { get; }
+
+    /// <summary>Whether values are sent untyped (store types Npgsql has no string type for).</summary>
+    public bool IsUntyped => NpgsqlDbType == NpgsqlTypes.NpgsqlDbType.Unknown;
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlStringTypeMapping(parameters);
+
+    protected override void ConfigureParameter(DbParameter parameter)
+    {
+        if (NpgsqlDbType is { } type && parameter is NpgsqlParameter npgsqlParameter)
+        {
+            npgsqlParameter.NpgsqlDbType = type;
+        }
+    }
 
     protected override string GenerateNonNullSqlLiteral(object value) => Quote((string)value);
 
@@ -162,18 +214,36 @@ internal sealed class NpgsqlByteArrayTypeMapping : ByteArrayTypeMapping
 /// <see cref="InvalidOperationException"/> (the instant is ambiguous). The rule applies to every path that sends a value:
 /// parameters, list <c>Contains</c> arrays, literals, writes and <c>ToQueryString</c>. Values read back have Kind=Utc.
 /// </summary>
+/// <remarks>
+/// With <c>HasColumnType</c> the same CLR type maps to a local date-time (S-3): <c>timestamp [without time zone]</c> takes
+/// Unspecified and Local values as they are (the wall-clock time is stored, the session time zone plays no part) and
+/// refuses UTC values (Npgsql would refuse them too); <c>date</c> takes any Kind and stores the date. Values read back
+/// from both have Kind=Unspecified, so they can be written back unchanged.
+/// </remarks>
 [Experimental("EFMICRO001")]
-internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
+internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping, INpgsqlTypedMapping
 {
-    public NpgsqlDateTimeTypeMapping()
-        : base("timestamp with time zone", System.Data.DbType.DateTime)
+    public NpgsqlDateTimeTypeMapping(string storeType = "timestamp with time zone")
+        : this(new TypeMappingParameters(typeof(DateTime), storeType, System.Data.DbType.DateTime))
     {
     }
 
     private NpgsqlDateTimeTypeMapping(TypeMappingParameters parameters)
         : base(parameters)
-    {
-    }
+        => NpgsqlDbType = KindOf(parameters.StoreType) ?? NpgsqlTypes.NpgsqlDbType.TimestampTz;
+
+    /// <summary><c>TimestampTz</c>, <c>Timestamp</c> or <c>Date</c>.</summary>
+    public NpgsqlDbType? NpgsqlDbType { get; }
+
+    /// <summary>The PostgreSQL type a DateTime store type holds, or <see langword="null"/> for other store types.</summary>
+    internal static NpgsqlDbType? KindOf(string storeType)
+        => StoreTypeName.Parse(storeType).BaseName switch
+        {
+            "timestamp with time zone" or "timestamptz" => NpgsqlTypes.NpgsqlDbType.TimestampTz,
+            "timestamp without time zone" or "timestamp" => NpgsqlTypes.NpgsqlDbType.Timestamp,
+            "date" => NpgsqlTypes.NpgsqlDbType.Date,
+            _ => null,
+        };
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters);
 
@@ -181,12 +251,22 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
-            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
+            npgsqlParameter.NpgsqlDbType = NpgsqlDbType!.Value;
         }
     }
 
     protected override object NormalizeProviderValue(object providerValue)
-        => providerValue is DateTime dateTime ? ToUtc(dateTime, StoreType) : providerValue;
+        => providerValue is not DateTime dateTime
+            ? providerValue
+            : NpgsqlDbType switch
+            {
+                NpgsqlTypes.NpgsqlDbType.TimestampTz => ToUtc(dateTime, StoreType),
+                NpgsqlTypes.NpgsqlDbType.Timestamp when dateTime.Kind == DateTimeKind.Utc => throw new InvalidOperationException(
+                    $"EF Micro: a DateTime with Kind=Utc cannot be sent to PostgreSQL's '{StoreType}' type, which stores a local date and time without a time zone. "
+                    + "Use DateTime.SpecifyKind(value, DateTimeKind.Unspecified) to store the UTC wall-clock time, or value.ToLocalTime(), "
+                    + "or map the property to 'timestamp with time zone' to store instants."),
+                _ => dateTime,
+            };
 
     /// <summary>UTC as is, Local converted to UTC, Unspecified refused.</summary>
     internal static DateTime ToUtc(DateTime value, string storeType)
@@ -201,7 +281,19 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
         };
 
     protected override string GenerateNonNullSqlLiteral(object value)
-        => $"TIMESTAMPTZ '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
+        => NpgsqlDbType switch
+        {
+            NpgsqlTypes.NpgsqlDbType.Timestamp => $"TIMESTAMP '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}'",
+            NpgsqlTypes.NpgsqlDbType.Date => $"DATE '{((DateTime)value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
+            _ => $"TIMESTAMPTZ '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'",
+        };
+}
+
+/// <summary>A PostgreSQL mapping whose parameters (and array parameters) have an explicit type.</summary>
+internal interface INpgsqlTypedMapping
+{
+    /// <summary>The element type, <see langword="null"/> to let Npgsql infer it from the CLR type.</summary>
+    NpgsqlDbType? NpgsqlDbType { get; }
 }
 
 [Experimental("EFMICRO001")]

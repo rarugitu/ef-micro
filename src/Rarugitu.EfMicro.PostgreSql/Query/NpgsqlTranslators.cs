@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using Rarugitu.EfMicro.PostgreSql.Storage;
 using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
 
@@ -85,7 +86,7 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             };
 
             SqlExpression AtUtc(SqlExpression timestamp)
-                => timestamp.TypeMapping?.StoreType.StartsWith("timestamp with", StringComparison.Ordinal) == true
+                => NpgsqlTypeMappingSource.IsTimestampTz(timestamp.TypeMapping)
                     ? new SqlTemplateExpression("{0} AT TIME ZONE 'UTC'", [timestamp], timestamp.Type, timestamp.TypeMapping)
                     : timestamp;
         }

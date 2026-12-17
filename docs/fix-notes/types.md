@@ -129,3 +129,75 @@ Docs:
 - Security notes (provider docs, PostgreSQL): safe under `standard_conforming_strings=off`.
 - PRD §11 (differences from EF Core): EF Core inlines constants as literals; EF Micro sends user-data constants as
   parameters (SQL text differs: `@__0` instead of `'Alice'`).
+
+## S-3 (part 2) The configured store type selects the mapping
+
+Behavior now: `HasColumnType(...)` / `[Column(TypeName = ...)]` is parsed (base name + facets, case and spacing
+ignored, new public experimental `Rarugitu.EfMicro.Storage.StoreTypeName`) and selects the mapping and the parameter
+type. The store type's facets win over `HasMaxLength`/`IsUnicode`/`HasPrecision`. Before, the name only replaced the
+store type text: parameters, literals and reads kept the CLR type's default mapping.
+
+SQL Server:
+| store type | CLR type | parameter sent as | literal |
+|---|---|---|---|
+| `decimal(p,s)`, `numeric(p,s)`, `dec(p,s)`; `decimal` alone = `decimal(18,0)` | `decimal` | `decimal(p,s)` widened to the value's digits (S-3 part 1) | `1.5` |
+| `money` / `smallmoney` | `decimal` | `decimal(19,4)` / `decimal(10,4)` widened (SQL Server rounds to 4 places on write) | |
+| `varchar(n)`, `varchar(max)` / `char(n)` | `string` | `varchar` / `char`, size n (or 8000/max when longer) | `'abc'` (no `N`) |
+| `nvarchar(n)`, `nvarchar(max)` / `nchar(n)` | `string` | `nvarchar` / `nchar`, size n (or 4000/max) | `N'abc'` |
+| `text` / `ntext` | `string` | `varchar` / `nvarchar` (8000/4000 or max); `=` is not allowed on these types by SQL Server, `LIKE` is | |
+| `datetime` | `DateTime` | `datetime` (comparisons keep datetime rounding: a stored .123 equals .123) | `'2026-07-02T23:30:05.123'` |
+| `smalldatetime` | `DateTime` | `smalldatetime` | `'2026-07-02T23:30:00'` |
+| `datetime2(n)` | `DateTime` | `datetime2` with 7 digits (no client-side rounding; SQL Server rounds on write, comparisons are exact) | 7 digits |
+| `date` | `DateTime` | `date` | `'2026-07-02'` |
+| `time(n)`, `datetimeoffset(n)` | as before | 7 digits | |
+| `varbinary(n)`, `varbinary(max)` / `binary(n)` / `image` | `byte[]` | `varbinary` / `binary`, size n | |
+| any other name (`sysname`, `xml`, `bigint` on an `int`, ...) | any | the CLR type's default parameter type | |
+
+`ToQueryString()` on SQL Server declares the type actually sent: `DECLARE @p varchar(20)`, `varchar(8000)` for a longer
+value or a `text` column, `datetime`, `smalldatetime`, `date`, `datetime2`/`time`/`datetimeoffset` without precision,
+`decimal(p,s)` widened, `nvarchar(4000)` for a NULL or short value of an `nvarchar(max)` mapping (4 existing
+`SqlServerQuerySqlTests` expectations changed from `nvarchar(max)` to `nvarchar(4000)` accordingly: nullable/converted
+enum parameters, `Equality_with_a_nullable_parameter`, `Conditional_of_converted_enum_compared_with_a_column`,
+`ExecuteUpdate_complex_member_and_converted_value`, `ExecuteUpdate_conditional_converted_enum`).
+
+PostgreSQL:
+| store type | CLR type | parameter sent as |
+|---|---|---|
+| `jsonb` / `json` | `string` | `jsonb` / `json` (comparisons are jsonb equality; `json` has no `=` in PostgreSQL) |
+| `varchar(n)`, `character varying(n)` / `char(n)`, `character(n)`, `bpchar` | `string` | `varchar` / `char` |
+| `text` | `string` | Npgsql default (text) |
+| `citext`, a native enum (e.g. `mood`), any other name | `string` (also an enum with `HasConversion<string>()`) | untyped: PostgreSQL reads the text as the column's type (`citext` comparisons are case-insensitive; Npgsql need not know the type). List `Contains` renders `= ANY (CAST(@p AS mood[]))` |
+| `timestamp with time zone`, `timestamptz`, `timestamptz(n)` | `DateTime` | `timestamptz` (D-23 rules) |
+| `timestamp`, `timestamp without time zone`, `timestamp(n)` | `DateTime` | `timestamp`; see Kind rules below; literal `TIMESTAMP '2026-07-02 23:30:05'` |
+| `date` | `DateTime` | `date`; literal `DATE '2026-07-02'` |
+| `numeric(p,s)`, `decimal(p,s)`, `numeric` | `decimal` | `numeric` (facets recorded on the mapping) |
+| `uuid` on `Guid`, any other name | any | the CLR type's default |
+
+Kind rules (complete the D-23 table):
+| PostgreSQL store type | `DateTime` Kind=Utc | Kind=Local | Kind=Unspecified | read back as |
+|---|---|---|---|---|
+| `timestamp without time zone` | `InvalidOperationException` "EF Micro: a DateTime with Kind=Utc cannot be sent to PostgreSQL's 'timestamp without time zone' type, ..." (suggests `SpecifyKind(..., Unspecified)`, `ToLocalTime()` or `timestamptz`) | sent as is (wall-clock time) | sent as is | Kind=Unspecified |
+| `date` | date part sent | date part sent | date part sent | Kind=Unspecified, midnight |
+
+Values are stored as given whatever the session `TimeZone` (before, they were sent as `timestamptz`: Unspecified values,
+including values just read back, were refused, and UTC values were shifted by the session time zone, e.g.
+`2026-07-02T23:30:05Z` stored as `2026-07-03 01:30:05` with `TimeZone=Europe/Warsaw`).
+
+Limitations (document): a `string` property mapped to a PostgreSQL type Npgsql cannot read as text (`uuid`, `inet`, ...)
+can be written and compared but not read; use the matching CLR type (`Guid`, `IPAddress`) or a converter. A native enum
+with no string conversion (an `int`-backed enum on a `mood` column) is not supported (PostgreSQL has no int-to-enum
+cast). Npgsql must have loaded the enum/`citext` types (created before the data source first connects, or after
+`ReloadTypes()`) to read them.
+
+Tests: unit `StoreTypeMappingTests` (parameter facets per SQL Server store type, PostgreSQL parameter types,
+declarations, literals, list casts); integration `PostgreSqlStoreTypeTests` (round trip, comparisons, lists,
+ExecuteUpdate, session time zone, Kind rules) and `SqlServerStoreTypeTests` (round trip, comparisons, lists/literals,
+`ToQueryString` text executed as printed; CI only).
+
+Docs:
+- PRD MAP-9: the two tables above (store type → parameter type), the Kind rules rows, the limitations.
+- `HasColumnType` / `[Column(TypeName)]` docs: the name selects the mapping; facets override `HasMaxLength`/`HasPrecision`.
+- PRD §11 (differences from EF Core): `datetime2(n)` parameters are sent with 7 digits (EF Core: n digits), so a value
+  with more digits than the column does not match its rounded row; `money` parameters are sent as decimal widened to
+  the value's digits (EF Core: money); unknown PostgreSQL store types send strings untyped (EF Core Npgsql requires a
+  mapped type).

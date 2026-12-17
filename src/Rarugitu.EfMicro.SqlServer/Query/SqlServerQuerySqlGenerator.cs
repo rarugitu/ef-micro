@@ -15,18 +15,22 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary><c>DECLARE @__name_0 int = 5;</c>, like EF Core's ToQueryString for SQL Server.</summary>
     public override string GenerateParameterDeclaration(SqlParameterExpression parameter, object? value)
     {
+        // Declared with the type the parameter is sent with (S-3), which is not always the column's.
         var mapping = parameter.TypeMapping;
         var storeType = mapping?.StoreType ?? "sql_variant";
-        if (mapping is not null && mapping.StoreType.EndsWith("(max)", StringComparison.Ordinal) && value is string s && s.Length <= (mapping.IsUnicode ? 4000 : 8000))
+        if (mapping is ISqlServerDeclaredType declared)
         {
-            storeType = mapping.StoreType.Replace("(max)", mapping.IsUnicode ? "(4000)" : "(8000)", StringComparison.Ordinal);
+            storeType = declared.DeclaredStoreType(mapping.ToProviderValue(value));
         }
-
-        if (mapping is SqlServerDecimalTypeMapping decimalMapping && mapping.ToProviderValue(value) is decimal number)
+        else if (mapping is SqlServerDecimalTypeMapping decimalMapping && mapping.ToProviderValue(value) is decimal number)
         {
-            // Declared with the facets the parameter is sent with (S-3).
             var (precision, scale) = decimalMapping.ParameterFacets(number);
             storeType = $"decimal({precision},{scale})";
+        }
+        else if (Rarugitu.EfMicro.Storage.StoreTypeName.Parse(storeType).BaseName is { } baseName && baseName is "time" or "datetimeoffset" or "datetime2")
+        {
+            // Sent with 7 fractional digits whatever the column's precision.
+            storeType = baseName;
         }
 
         var literal = mapping?.GenerateSqlLiteral(value) ?? "NULL";

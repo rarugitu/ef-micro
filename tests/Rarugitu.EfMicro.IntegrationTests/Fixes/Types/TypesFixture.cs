@@ -87,6 +87,9 @@ public sealed class TypesPostgreSqlFixture : TypesFixture
         _dataSource = NpgsqlDataSource.Create(_container.GetConnectionString());
         await using var connection = await _dataSource.OpenConnectionAsync();
         await SpecFixture.RunScriptAsync(connection, TypesSchema.PostgreSql);
+
+        // The script creates types (citext, an enum): load them, as an application connecting afterwards would.
+        await connection.ReloadTypesAsync();
     }
 
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
