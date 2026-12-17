@@ -2,7 +2,6 @@ using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
-using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Tx;
@@ -186,10 +185,10 @@ public sealed class PostgreSqlTxFixFixture : TxFixFixture
     }
 }
 
-/// <summary>SQL Server, only when <c>EFMICRO_SQLSERVER=1</c> (CI); otherwise every test is skipped.</summary>
+/// <summary>SQL Server, only when <c>EFMICRO_SQLSERVER=1</c> or <c>EFMICRO_SQLSERVER_CONNECTION</c> (CI); otherwise every test is skipped.</summary>
 public sealed class SqlServerTxFixFixture : TxFixFixture
 {
-    private MsSqlContainer? _container;
+    private SqlServerTestDatabase? _database;
     private string? _connectionString;
 
     public override ProviderKind Provider => ProviderKind.SqlServer;
@@ -212,15 +211,8 @@ public sealed class SqlServerTxFixFixture : TxFixFixture
             return;
         }
 
-        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-        await _container.StartAsync();
-        await using (var master = new SqlConnection(_container.GetConnectionString()))
-        {
-            await master.OpenAsync();
-            await RunAsync(master, ["CREATE DATABASE [EfMicroTxFix]"]);
-        }
-
-        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = "EfMicroTxFix" }.ConnectionString;
+        _database = await SqlServerTestDatabase.CreateAsync("EfMicroTxFix");
+        _connectionString = _database.ConnectionString;
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await RunAsync(connection,
@@ -251,9 +243,9 @@ public sealed class SqlServerTxFixFixture : TxFixFixture
 
     public override async ValueTask DisposeAsync()
     {
-        if (_container is not null)
+        if (_database is not null)
         {
-            await _container.DisposeAsync();
+            await _database.DisposeAsync();
         }
     }
 

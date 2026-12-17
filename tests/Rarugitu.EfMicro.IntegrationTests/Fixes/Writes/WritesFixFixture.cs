@@ -2,7 +2,6 @@ using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
-using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Writes;
@@ -301,10 +300,10 @@ public sealed class PostgreSqlWritesFixFixture : WritesFixFixture
     }
 }
 
-/// <summary>SQL Server via Testcontainers, only when <c>EFMICRO_SQLSERVER=1</c>; otherwise its tests are skipped.</summary>
+/// <summary>SQL Server, only when <c>EFMICRO_SQLSERVER=1</c> or <c>EFMICRO_SQLSERVER_CONNECTION</c>; otherwise its tests are skipped.</summary>
 public sealed class SqlServerWritesFixFixture : WritesFixFixture
 {
-    private MsSqlContainer? _container;
+    private SqlServerTestDatabase? _database;
     private string? _connectionString;
 
     public override ProviderKind Provider => ProviderKind.SqlServer;
@@ -316,17 +315,8 @@ public sealed class SqlServerWritesFixFixture : WritesFixFixture
             return;
         }
 
-        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-        await _container.StartAsync();
-        await using (var master = new SqlConnection(_container.GetConnectionString()))
-        {
-            await master.OpenAsync();
-            await using var create = master.CreateCommand();
-            create.CommandText = "CREATE DATABASE [EfMicroWritesFix]";
-            await create.ExecuteNonQueryAsync();
-        }
-
-        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = "EfMicroWritesFix" }.ConnectionString;
+        _database = await SqlServerTestDatabase.CreateAsync("EfMicroWritesFix");
+        _connectionString = _database.ConnectionString;
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await RunScriptAsync(connection, SqlServerSchema);
@@ -346,9 +336,9 @@ public sealed class SqlServerWritesFixFixture : WritesFixFixture
 
     public override async ValueTask DisposeAsync()
     {
-        if (_container is not null)
+        if (_database is not null)
         {
-            await _container.DisposeAsync();
+            await _database.DisposeAsync();
         }
     }
 

@@ -3,7 +3,6 @@ using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
-using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Qexpr;
@@ -128,10 +127,10 @@ public sealed class QexprPostgreSqlFixture : QexprFixture
     }
 }
 
-/// <summary>SQL Server, only when <c>EFMICRO_SQLSERVER=1</c>; otherwise the tests are skipped.</summary>
+/// <summary>SQL Server, only when <c>EFMICRO_SQLSERVER=1</c> or <c>EFMICRO_SQLSERVER_CONNECTION</c>; otherwise the tests are skipped.</summary>
 public sealed class QexprSqlServerFixture : QexprFixture
 {
-    private MsSqlContainer? _container;
+    private SqlServerTestDatabase? _database;
     private string? _connectionString;
 
     public override ProviderKind Provider => ProviderKind.SqlServer;
@@ -143,17 +142,8 @@ public sealed class QexprSqlServerFixture : QexprFixture
             return;
         }
 
-        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-        await _container.StartAsync();
-        await using (var master = new SqlConnection(_container.GetConnectionString()))
-        {
-            await master.OpenAsync();
-            await using var create = master.CreateCommand();
-            create.CommandText = "CREATE DATABASE [EfMicroQexpr]";
-            await create.ExecuteNonQueryAsync();
-        }
-
-        _connectionString = new SqlConnectionStringBuilder(_container.GetConnectionString()) { InitialCatalog = "EfMicroQexpr" }.ConnectionString;
+        _database = await SqlServerTestDatabase.CreateAsync("EfMicroQexpr");
+        _connectionString = _database.ConnectionString;
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await CreateSchemaAsync(connection);
@@ -167,9 +157,9 @@ public sealed class QexprSqlServerFixture : QexprFixture
 
     public override async ValueTask DisposeAsync()
     {
-        if (_container is not null)
+        if (_database is not null)
         {
-            await _container.DisposeAsync();
+            await _database.DisposeAsync();
         }
     }
 }

@@ -3,7 +3,6 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
-using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Queries;
@@ -224,10 +223,10 @@ public class LibraryPostgreSqlFixture : ILibraryFixture, IAsyncLifetime
     }
 }
 
-/// <summary>SQL Server (Testcontainers) with the library schema, only when <c>EFMICRO_SQLSERVER=1</c>.</summary>
+/// <summary>SQL Server with the library schema, only when <c>EFMICRO_SQLSERVER=1</c> or <c>EFMICRO_SQLSERVER_CONNECTION</c>.</summary>
 public class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
 {
-    private MsSqlContainer? _container;
+    private SqlServerTestDatabase? _database;
 
     public ProviderKind Provider => ProviderKind.SqlServer;
 
@@ -238,9 +237,8 @@ public class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
             return;
         }
 
-        _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest").Build();
-        await _container.StartAsync();
-        await using var connection = new SqlConnection(_container.GetConnectionString());
+        _database = await SqlServerTestDatabase.CreateAsync("EfMicroLibrary");
+        await using var connection = new SqlConnection(_database.ConnectionString);
         await connection.OpenAsync();
         await LibrarySchema.RunAsync(connection, LibrarySchema.SqlServer);
     }
@@ -248,7 +246,7 @@ public class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
     public LibraryContext CreateContext(int tenantId = 1, ILoggerFactory? loggerFactory = null)
     {
         Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
-        var builder = new MicroContextOptionsBuilder<LibraryContext>().UseSqlServer(_container!.GetConnectionString());
+        var builder = new MicroContextOptionsBuilder<LibraryContext>().UseSqlServer(_database!.ConnectionString);
         if (loggerFactory is not null)
         {
             builder.UseLoggerFactory(loggerFactory);
@@ -260,21 +258,21 @@ public class LibrarySqlServerFixture : ILibraryFixture, IAsyncLifetime
     public DbConnection CreateConnection()
     {
         Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
-        return new SqlConnection(_container!.GetConnectionString());
+        return new SqlConnection(_database!.ConnectionString);
     }
 
     public MicroContextOptions CreateOptions()
     {
         Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
-        return new MicroContextOptionsBuilder().UseSqlServer(_container!.GetConnectionString()).Options;
+        return new MicroContextOptionsBuilder().UseSqlServer(_database!.ConnectionString).Options;
     }
 
     public virtual async ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
-        if (_container is not null)
+        if (_database is not null)
         {
-            await _container.DisposeAsync();
+            await _database.DisposeAsync();
         }
     }
 }
