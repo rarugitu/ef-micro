@@ -40,7 +40,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 |---|---|---|
 | `Length` | `length(x)` | `LEN(x)`, which ignores trailing spaces |
 | `Contains(s)`, `StartsWith(s)`, `EndsWith(s)` (also the `char` overloads) | constant or parameter: `LIKE` with the wildcards escaped; column: `strpos(x, s) > 0`, `left(x, length(s)) = s`, `right(...)` | constant or parameter: `LIKE` with `%`, `_`, `[` escaped; column: `CHARINDEX(s, x) > 0`, `LEFT(x, LEN(s)) = s`, `RIGHT(...)` |
-| `IndexOf(s)`, `IndexOf(c)` | `strpos(x, s) - 1` | `CHARINDEX(s, x) - 1`; a non-constant `s` gives 0 for `""` |
+| `IndexOf(s)`, `IndexOf(c)` | `strpos(x, s) - 1` | `CHARINDEX(s, x) - 1`, cast to `int` over `max` text (where `CHARINDEX` returns `bigint`); a non-constant `s` gives 0 for `""` |
 | `Replace(a, b)` (string or char) | `replace` | `REPLACE` |
 | `Substring(i)`, `Substring(i, n)` | `substring(x, i + 1[, n])` | `SUBSTRING(x, i + 1, n)` |
 | `s[i]` | `substring(s, i + 1, 1)` | `SUBSTRING(s, i + 1, 1)` |
@@ -85,6 +85,8 @@ Not translated: overloads with `StringComparison` (a translation error: the data
 | `DateOnly.AddYears/AddMonths/AddDays` | as above, cast back to `date` | `DATEADD` |
 | `TimeOnly.AddHours/AddMinutes` | as above | `DATEADD` |
 | `span.TotalDays`, `TotalHours`, `TotalMinutes`, `TotalSeconds`, `TotalMilliseconds`, also `(a - b).TotalDays`… | `date_part('epoch', x) / n` | `CAST(DATEDIFF_BIG(microsecond, b, a) AS float) / 1e6 / n`; differences are counted in whole microseconds |
+
+On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue` are stored and compared as `-infinity`/`infinity`, in parameters (Npgsql's behavior) and in literals alike, unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set.
 
 `DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.UtcNow` and other expressions that do not depend on a row are evaluated on the client each time the query runs and sent as parameters. EF Core translates `DateTime.Now`/`UtcNow` to the database clock (`now()`, `GETDATE()`); EF Micro uses the application's clock.
 
@@ -201,7 +203,7 @@ EF Core's Npgsql provider behaves similarly but throws Npgsql's own exceptions f
 
 Captured variables are always parameters. Constants written in the query, built at run time (`Expression.Constant(userInput)`) or folded by the compiler (`new DateTime(2024, 1, 1)`) are also sent as parameters when their type can carry user data: `string`, `char`, `byte[]`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid` and `decimal` (by the store-side type, so a value-converted type stored as one of these is covered too). They are named `@__0`, `@__1`, …; equal constants share one parameter.
 
-These stay literals: `null`, `bool`, integers, floating-point numbers, enums (numbers or names), the empty string, and constants EF Micro adds itself (the `0` in `COALESCE(SUM(x), 0)`, the `LIKE` escape character). A literal list in `Contains` (`new[] { "a", "b" }.Contains(x)`) is sent as one collection parameter, like a captured list.
+These stay literals: `null`, `bool`, integers, floating-point numbers, enums (numbers or names), the empty string, and constants EF Micro adds to a translation itself: the `0` in `COALESCE(SUM(x), 0)`, the `LIKE` escape character, enum names and `'True'`/`'False'` in the `CASE` of `ToString()`, the numbers of the round-half-to-even rule, `'epoch'` in `date_part` and `'00:00:00'` in `DATEDIFF_BIG`, the default of `GetValueOrDefault()`, and the `''` of null-safe concatenation. Values written in the query are parameters even when a translation uses them, such as the `'e'` in `Contains('e')`, `IndexOf('e')` or `Trim('e')`. A number literal next to a `tinyint`, `smallint` or `real` value in `COALESCE` or `CASE` (`n.Small ?? 7`, `GetValueOrDefault()`) is cast to that store type (`CAST(7 AS smallint)`), because SQL Server types such a result by its widest argument. A literal list in `Contains` (`new[] { "a", "b" }.Contains(x)`) is sent as one collection parameter, like a captured list.
 
 Each distinct constant value is still its own query shape and plan, as before (QRY-10). SQL text never contains user data: logs, traces (`db.query.text`) and `ToQueryString()` show parameters, whose values are masked unless sensitive data logging is on.
 
@@ -214,6 +216,7 @@ Both providers:
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
 - Bitwise operators on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected.
 - `.ToArray()` inside a projection is rejected; use `ToList()` or `ToHashSet()`.
+- A subquery that uses no lambda parameter of the query (`db.Customers.Count()` or `db.Docs.First().Title` inside a `Select`) is evaluated on the client like a captured value: it runs as a separate query each time the query runs (and for `ToQueryString`). EF Core translates it as a scalar subquery. Run it once before the query and capture its result.
 
 PostgreSQL:
 
