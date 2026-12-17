@@ -33,9 +33,21 @@ public abstract class MicroContext : IDisposable, IAsyncDisposable
     private bool _disposed;
 
     /// <summary>Creates a context with options built by DI or by hand.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// The options were built for another context type (<see cref="MicroContextOptions{TContext}"/> of a context this one
+    /// does not derive from). With several contexts registered, the non-generic <see cref="MicroContextOptions"/> resolves
+    /// to the first registration's options, so each context's constructor must take <c>MicroContextOptions&lt;TContext&gt;</c>.
+    /// </exception>
     protected MicroContext(MicroContextOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (!options.ContextType.IsAssignableFrom(GetType()))
+        {
+            throw new InvalidOperationException(
+                $"EF Micro: the options passed to the '{GetType().Name}' constructor were built for '{options.ContextType.Name}'. "
+                + $"When several contexts are registered, give each context a constructor that takes MicroContextOptions<{GetType().Name}> instead of the non-generic MicroContextOptions.");
+        }
+
         _suppliedOptions = options;
         InitializeSets();
     }

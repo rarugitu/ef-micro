@@ -134,3 +134,20 @@ inside one's own `await foreach` would wait for itself. So:
 - PRD §11: EF Core does not guard this (it disposes the connection under the running command); EF Micro throws from
   `Dispose` here. Worth a row: "Disposing a context while an operation runs in its transaction | Throws
   `InvalidOperationException`; the transaction is rolled back when the operation ends".
+
+## A-1: non-generic `MicroContextOptions` registered for another context
+
+**Behavior now** (EF Core's): the `MicroContext(MicroContextOptions)` constructor throws `InvalidOperationException`
+when `options.ContextType` is not assignable from the context's type, i.e. options built as
+`MicroContextOptions<OtherContext>`. The message names both types and says to give each context a constructor taking
+`MicroContextOptions<TContext>`. Non-generic options built by hand (`ContextType` is `MicroContext`) and options of a base
+context type are still accepted. The DI registration itself is unchanged (`TryAdd` of the non-generic
+`MicroContextOptions` still resolves to the first registered context's options); a second context with a non-generic
+constructor parameter now fails at construction instead of silently running with the first context's provider.
+
+**Docs to change**
+
+- `docs/PRD.md` CTX-2: add "With several contexts, each context's constructor takes `MicroContextOptions<TContext>`;
+  options built for another context type are rejected." README's DI section (if it shows a non-generic constructor)
+  should use the generic one. No PRD §11 entry (same as EF Core).
+- XML doc of the constructor updated in code.
