@@ -36,10 +36,10 @@ As of 2026-12-16, version `10.0.0-alpha` is on nuget.org. This document describe
 |---|---|
 | §8 functional requirements | Every **Must** item is implemented and has tests on both providers. **PRV-4** (provider-specific functions such as `ILIKE`, Could) is not implemented: only `MicroFunctions.Like` exists. **DIA-3** (analyzers, Should) is partial: model errors and multiple collection Includes are reported, but not precompilation status or untranslatable expressions. |
 | §9 performance | Measured in [benchmarks.md](benchmarks.md). Query by key, 100-row list, Count and DTO projection meet the "≤ EF Core NoTracking" target. **Cold start misses its target:** 4.0× faster than EF Core, the target is 5×. The **precompiled-query target can't be measured**, because precompilation isn't built. Benchmarks run manually, **not in CI**. |
-| §9 NativeAOT | The library has zero trim/AOT warnings, and the NativeAOT sample passes on PostgreSQL. Applications can still get warnings from anonymous-type, object-initializer and array-literal query expressions, and from the SQL Server client; see the README's [NativeAOT notes](https://github.com/rarugitu/ef-micro#nativeaot-notes). |
+| §9 NativeAOT | The library has zero trim/AOT warnings, and the NativeAOT sample passes on PostgreSQL in CI. **SQL Server under NativeAOT is not run in CI.** Applications can still get warnings from anonymous-type, object-initializer and array-literal query expressions, and from the SQL Server client; see the README's [NativeAOT notes](https://github.com/rarugitu/ef-micro#nativeaot-notes). |
 | §9 quality | Provider tests run against real databases in CI. **EF Core's Northwind query tests are not ported yet.** |
-| §10 architecture | Source-generated metadata, accessors and materializers: done. **Build-time query precompilation with interceptors is not implemented**: every query goes through the runtime translator and its plan cache ([ARCHITECTURE.md](ARCHITECTURE.md) §8 has the design note). |
-| Deliberate deviations | `MicroSet<T>` doesn't implement `IAsyncEnumerable<T>` (QRY-1). Database error text is copied into exception messages only with sensitive data logging. |
+| §10 architecture | Source-generated metadata, property accessors and constructor factories: done, with a reflection fallback for types the generator can't name or see. Query shapers are compiled with `Expression.Compile` under the JIT and interpreted under NativeAOT. **Build-time query precompilation with interceptors is not implemented**: every query goes through the runtime translator and its plan cache ([ARCHITECTURE.md](ARCHITECTURE.md) §8 has the design note). |
+| Deliberate deviations | `MicroSet<T>` doesn't implement `IAsyncEnumerable<T>` (QRY-1). Database error text, and key values in exception messages, appear only with sensitive data logging. The other differences from EF Core are listed in §11. |
 
 ## 2. Problem
 
@@ -103,7 +103,7 @@ Many teams already use EF Core as "LINQ-to-SQL with `AsNoTracking()` everywhere"
 1. **What you call is what runs.** Each awaited data call maps to one predictable SQL statement, or to a documented fixed set (for example, a split query).
 2. **Fail at translation, never silently.** LINQ that can't be translated throws, naming the failing expression. Client-side evaluation is allowed only in the final projection (EF Core 3+ behavior).
 3. **EF where it fits, different where tracking leaked in.** Keep EF's names and concepts. Change them only where EF's behavior depends on the tracker.
-4. **AOT by construction.** Generated code instead of reflection: no `Reflection.Emit`, no runtime assembly scanning, no dynamic proxies.
+4. **AOT by construction.** Generated code instead of reflection wherever the generator can see the types (reflection is only a fallback): no runtime assembly scanning, no dynamic proxies, no IL emitted by EF Micro itself.
 5. **Pay only for what you use.** An unconfigured feature (filters, converters, concurrency tokens) adds no runtime work.
 
 ## 7. Developer experience walkthrough
@@ -127,7 +127,7 @@ public class Order
     public OrderStatus Status { get; set; }               // stored as string, see OnModelCreating
     public decimal Total { get; set; }
     public bool IsDeleted { get; set; }
-    [Timestamp] public byte[] RowVersion { get; set; } = [];
+    [Timestamp] public byte[] RowVersion { get; set; } = [];  // SQL Server rowversion; PostgreSQL: [Timestamp] public uint RowVersion (xmin)
     public List<OrderLine> Lines { get; set; } = [];
 }
 
@@ -168,7 +168,7 @@ public sealed class ShopDb(MicroContextOptions<ShopDb> options) : MicroContext(o
 builder.Services.AddMicroContext<ShopDb>(options => options
     .UseSqlServer(builder.Configuration.GetConnectionString("Shop")!));
 
-// PostgreSQL:
+// PostgreSQL (row versions are the xmin system column: declare RowVersion as uint, see above):
 // options.UseNpgsql(dataSource).UseSnakeCaseNamingConvention();
 ```
 
@@ -208,7 +208,7 @@ await db.Orders
     .ExecuteUpdateAsync(s => s.SetProperty(o => o.IsDeleted, true), ct);
 
 await db.Orders
-    .IgnoreQueryFilters("SoftDelete")                   // filters apply to bulk ops too, so lift it to purge
+    .IgnoreQueryFilters(["SoftDelete"])                 // filters apply to bulk ops too, so lift it to purge
     .Where(o => o.IsDeleted)
     .ExecuteDeleteAsync(ct);
 ```
@@ -231,7 +231,7 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | ID | Requirement | Priority |
 |---|---|---|
 | CTX-1 | A `MicroContext` base class. A user context exposes one `MicroSet<T>` per entity, either as `=> Set<T>()` or as an auto-property that the source generator wires up. | Must |
-| CTX-2 | `services.AddMicroContext<TContext>(o => …)` registers the context (scoped by default), with options and model as singletons. `OnConfiguring` and manual construction without DI also work. | Must |
+| CTX-2 | `services.AddMicroContext<TContext>(o => …)` registers the context (scoped by default), with options and model as singletons. `OnConfiguring` and manual construction without DI also work. With several contexts, each context's constructor takes `MicroContextOptions<TContext>`: options built for another context type are rejected by the `MicroContext` constructor, as in EF Core. | Must |
 | CTX-3 | Creating a context instance costs O(1): no model building, no connection opened, no per-instance caches. The model is built once per context type and process. | Must |
 | CTX-4 | Outside an explicit transaction, one context instance can run concurrent operations, each on its own pooled connection. (This throws in EF Core.) | Must |
 | CTX-5 | Provider configuration accepts a connection string, a `DbDataSource` (e.g. `NpgsqlDataSource`), or an existing `DbConnection`. | Must |
@@ -242,16 +242,16 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | ID | Requirement | Priority |
 |---|---|---|
 | MAP-1 | Conventions as in EF: `Id`/`<Type>Id` is the key, the table name comes from the set property (or the type name), the column name equals the property name, and FKs are discovered from `<Navigation>Id`. | Must |
-| MAP-2 | BCL DataAnnotations work as-is: `[Key]`, `[Table]`, `[Column]`, `[NotMapped]`, `[DatabaseGenerated]`, `[ForeignKey]`, `[InverseProperty]`, `[Timestamp]`, `[ConcurrencyCheck]`, `[ComplexType]`, `[MaxLength]`, `[Required]`. The EF-only attributes that are needed (`[PrimaryKey]`, `[Keyless]`, `[Precision]`) get EF Micro equivalents with the same names. | Must |
-| MAP-3 | Fluent API in `OnModelCreating(ModelBuilder)` and `IEntityTypeConfiguration<T>`, using EF's method names for the in-scope subset: `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasConversion`, `HasOne/WithMany/HasForeignKey`, `ComplexProperty`, `HasQueryFilter`, `IsRowVersion`, `IsConcurrencyToken`, `Ignore`. The generator discovers configuration classes, so there is no assembly scanning. | Must |
+| MAP-2 | BCL DataAnnotations work as-is: `[Key]`, `[Table]`, `[Column]`, `[NotMapped]` (on a property, or on a class, which excludes the type unless it is configured with `Entity<T>()`), `[DatabaseGenerated]`, `[ForeignKey]`, `[InverseProperty]`, `[Timestamp]`, `[ConcurrencyCheck]`, `[ComplexType]` (classes and records; the BCL attribute can't be put on structs, so structs use `ComplexProperty`), `[MaxLength]`, `[Required]`. The EF-only attributes that are needed (`[PrimaryKey]`, `[Keyless]`, `[Precision]`) get EF Micro equivalents with the same names. | Must |
+| MAP-3 | Fluent API in `OnModelCreating(ModelBuilder)` and `IEntityTypeConfiguration<T>`, using EF's method names for the in-scope subset: `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasConversion`, `HasOne/WithMany/HasForeignKey`, `ComplexProperty`, `HasQueryFilter`, `IsRowVersion`, `IsConcurrencyToken`, `Ignore`. The generator discovers configuration classes, so there is no assembly scanning. Rule: for each context and each entity type it reaches, the configuration classes for that type declared in the context's assembly are applied before `OnModelCreating` (in ordinal order of their full names, so the last one wins a conflict, and `OnModelCreating` wins over all of them), **unless the context applies a configuration class for that entity type itself**; then none is applied automatically for that type in that context. `ApplyConfiguration` runs a class once per entity type, however often it is called. Generic contexts get the classes for the types they name; for sets bound to a type parameter the generator reports EFM1011. See [diagnostics.md](diagnostics.md#efm1007). | Must |
 | MAP-4 | Naming conventions built in: as-is (default), snake_case, lowercase, configurable per context. snake_case is the norm on PostgreSQL; EF needs a third-party package for it. | Must |
-| MAP-5 | Entity shapes: classes and records, parameterless or parameterized constructors (constructor binding), `init` and `required` members, nullable reference and value types. | Must |
-| MAP-6 | Non-public setters, init-only properties and backing fields are set without reflection, through generated `[UnsafeAccessor]`s. | Should |
+| MAP-5 | Entity shapes: classes and records, parameterless or parameterized constructors (constructor binding), `init` and `required` members, nullable reference and value types. Properties without a setter, a backing field or a constructor parameter of the same name (computed properties such as `FullName => First + " " + Last`) are not mapped, as in EF Core. A constructor parameter must accept every value of its property: a nullable property needs a nullable parameter. | Must |
+| MAP-6 | Non-public setters, init-only properties and backing fields are set through generated `[UnsafeAccessor]`s, also when declared on a base class (generic or not; generic base classes through a generic accessor class). An override that redeclares only the getter uses the inherited setter. Members the generator can't see (private members of base classes in other assemblies, types it can't name: EFM1009, EFM1010) are set by reflection. | Should |
 | MAP-7 | Composite primary keys. | Must |
-| MAP-8 | Keyless entities mapped to tables or views. They are read-only, and writes throw. | Should |
-| MAP-9 | Type mapping: integral and floating types, `decimal` (configurable precision/scale), `bool`, `string` (length, unicode), `char`, `Guid`, `byte[]`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, and enums (as the underlying number by default), plus nullable versions of all of these. | Must |
-| MAP-10 | Key generation: database identity values are read back. Client-generated `Guid` keys use version 7 (`Guid.CreateVersion7()`). | Must |
-| MAP-11 | The model is validated on first use, with actionable errors (missing key, unsupported concurrency token, unmapped type, missing FK property). | Must |
+| MAP-8 | Keyless entities mapped to tables or views. They are read-only: entity writes and `ExecuteUpdateAsync`/`ExecuteDeleteAsync` throw. | Should |
+| MAP-9 | Type mapping: integral and floating types, `decimal` (configurable precision/scale; default `decimal(18,2)` on SQL Server and `numeric` on PostgreSQL), `bool`, `string` (length, unicode), `char`, `Guid`, `byte[]`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, and enums (as the underlying number by default), plus nullable versions of all of these. Types without a native column type (`sbyte`, `ushort`, `uint`, `ulong`, `char`, PostgreSQL `byte`) are stored through a wider type and are queryable like the others. `HasColumnType`/`[Column(TypeName)]` selects the mapping and the parameter type; its facets override `HasMaxLength`/`HasPrecision`. Parameters never lose digits: SQL Server decimal parameters are widened to the value's scale. Per-provider tables, the PostgreSQL `DateTime` rules and the SQL Server `time` range: [providers.md](providers.md#store-types). | Must |
+| MAP-10 | Key generation: database identity values are read back. Client-generated `Guid` keys use version 7 (`Guid.CreateVersion7()`). A single `int`/`long`/`short` key that is not an FK is generated by the database by convention, like `[DatabaseGenerated(Identity)]`/`ValueGeneratedOnAdd()`: its value is never sent, even when the entity holds one. To insert explicit keys, use `[DatabaseGenerated(DatabaseGeneratedOption.None)]` or `ValueGeneratedNever()`. | Must |
+| MAP-11 | The model is validated on first use, with actionable errors (missing key, unsupported concurrency token, unmapped type, missing FK property, invalid facets and names, recursive or abstract types, write filters that use navigations). | Must |
 
 ### 8.3 Querying (QRY)
 
@@ -260,26 +260,26 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | QRY-1 | `MicroSet<T>` implements `IQueryable<T>`; `await foreach` works through `AsAsyncEnumerable()`. (`MicroSet<T>` deliberately does not implement `IAsyncEnumerable<T>`: with .NET 10's built-in async LINQ that makes every `Where`/`Select` call ambiguous.) A LINQ query becomes one parameterized SQL statement. | Must |
 | QRY-2 | Operators: `Where`; `Select` (entity, scalar, anonymous type, DTO/record constructor, member init); `OrderBy/ThenBy` and their `Descending` forms; `Skip`, `Take`, `First(OrDefault)`, `Single(OrDefault)`, `Any`, `All`, `Count`, `LongCount`, `Sum`, `Min`, `Max`, `Average`, `Distinct`; `Contains` (including local collections); `Join`; `GroupJoin` + `SelectMany` + `DefaultIfEmpty` and .NET 10 `LeftJoin`/`RightJoin`; `GroupBy` with an aggregate projection; `?:` and `??`. *Under NativeAOT, anonymous-type and member-init projections and array literals produce compiler-side trim/AOT warnings in the application (they run correctly); constructor projections and captured arrays don't. See the README's NativeAOT notes.* | Must |
 | QRY-3 | `Union`, `Concat`, `Intersect`, `Except`; collection projections inside `Select` (`Lines = o.Lines.Select(...).ToList()`). | Should |
-| QRY-4 | Member and method translation: string (`Contains`, `StartsWith`, `EndsWith`, `ToUpper/ToLower`, `Trim`, `Length`, `Substring`, `IndexOf`, `Replace`, `IsNullOrEmpty/IsNullOrWhiteSpace`), `Math` (`Abs`, `Round`, `Floor`, `Ceiling`, `Max`, `Min`), date/time members and `Add*`, `Enum.HasFlag`, `MicroFunctions.Like`. The full list is documented per provider. | Must |
+| QRY-4 | Member and method translation: string (`Contains`, `StartsWith`, `EndsWith`, `ToUpper/ToLower`, `Trim`, `Length`, `Substring`, `IndexOf`, `Replace`, `IsNullOrEmpty/IsNullOrWhiteSpace`, `Compare`), `Math` (`Abs`, `Round`, `Floor`, `Ceiling`, `Max`, `Min`), date/time members, `Add*` and `TimeSpan.Total*`, `Enum.HasFlag`, `MicroFunctions.Like`. The full list is documented per provider in [providers.md](providers.md). | Must |
 | QRY-5 | Async terminal operators with EF's names and a `CancellationToken`: `ToListAsync`, `ToArrayAsync`, `ToDictionaryAsync`, `First(OrDefault)Async`, `Single(OrDefault)Async`, `AnyAsync`, `AllAsync`, `CountAsync`, `LongCountAsync`, `SumAsync`, `MinAsync`, `MaxAsync`, `AverageAsync`. Results can stream through `await foreach`/`AsAsyncEnumerable`, and sync LINQ enumeration works too. | Must |
 | QRY-6 | `FindAsync(key)` looks up by primary key and always queries the database (there is no cache to check). | Must |
 | QRY-7 | C# null semantics: `==`/`!=` between nullable operands behave like C#, not like SQL three-valued logic. | Must |
-| QRY-8 | Untranslatable expressions throw an exception with the failing sub-expression, the reason and a hint. Client evaluation happens only in the final projection. | Must |
-| QRY-9 | Captured variables always become parameters. Literals become SQL constants only when they appear literally in the expression. Local collections in `Contains` are parameterized in a way that keeps the plan cache effective. | Must |
+| QRY-8 | Untranslatable expressions throw an exception with the failing sub-expression, the reason and a hint. Client evaluation happens only in the final projection. Client code in the final projection sees complete collections: it runs once all rows of the result (and of its collections) are read; single queries still stream one result at a time. | Must |
+| QRY-9 | Captured variables always become parameters. Constants that can carry user data (`string`, `char`, `byte[]`, date/time types, `Guid`, `decimal`), whether written in the lambda, built with `Expression.Constant` or folded by the compiler, are sent as parameters too; `null`, `bool`, numbers, enums and the empty string stay literals. Constants remain part of the query shape (one plan per distinct value). Local collections in `Contains`, and literal lists, are parameterized in a way that keeps the plan cache effective. Details: [providers.md](providers.md#constants-and-parameters). | Must |
 | QRY-10 | Translated plans are cached by expression shape, so repeated execution does no translation work. | Must |
-| QRY-11 | `ToQueryString()` shows the SQL for a query. | Must |
-| QRY-12 | `TagWith("…")` adds a SQL comment to the statement. | Should |
+| QRY-11 | `ToQueryString()` shows the SQL for a query, with each parameter declared with the type it is sent with. | Must |
+| QRY-12 | `TagWith("…")` adds a SQL comment to the statement, for queries and `ExecuteUpdateAsync`/`ExecuteDeleteAsync`. | Should |
 
 ### 8.4 Relationships (REL)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| REL-1 | One-to-many and one-to-one relationships with reference and collection navigations, configured by convention, attributes or Fluent API. Every relationship needs an **explicit FK property** (no shadow FKs). | Must |
-| REL-2 | Navigations work in every query clause. A reference navigation becomes a JOIN (INNER when required, LEFT when optional). A collection navigation becomes a subquery or EXISTS (`Any`, `Count`, `Sum`, …). | Must |
-| REL-3 | `Include`/`ThenInclude` load related entities in the same query. Inverse navigations inside the loaded result are connected (each order in `customer.Orders` has `Customer` set to that customer). | Must |
+| REL-1 | One-to-many and one-to-one relationships with reference and collection navigations, configured by convention, attributes or Fluent API. Every relationship needs an **explicit FK property** (no shadow FKs). An FK property found by naming convention is used by one relationship only: two navigations to the same principal need one FK property each (`CustomerId`, `PayerId`) or an explicit `HasForeignKey`/`[ForeignKey]`. Self-referencing relationships (`Manager`/`Reports`) are paired by convention, and `[InverseProperty]` can be put on either side. | Must |
+| REL-2 | Navigations work in every query clause. A reference navigation becomes a JOIN (INNER when required, LEFT when optional). A required navigation to an entity with a query filter is an INNER JOIN to the filtered rows, so a dependent whose principal is filtered out is filtered out too; make the relationship optional if that is not wanted. A collection navigation becomes a subquery or EXISTS (`Any`, `Count`, `Sum`, …). | Must |
+| REL-3 | `Include`/`ThenInclude` load related entities in the same query. Inverse navigations inside the loaded result are connected (each order in `customer.Orders` has `Customer` set to that customer). Collection navigations may be declared as `List<T>`, `IList<T>`, `ICollection<T>`, `IEnumerable<T>`, `IReadOnlyCollection<T>`, `IReadOnlyList<T>` (filled as `List<T>`), `HashSet<T>`, `ISet<T>`, `IReadOnlySet<T>` (`HashSet<T>`), `Collection<T>`, `ObservableCollection<T>` or `T[]`. An existing collection that can be added to is filled in place; one that can't (an array, `[]` for an interface type, a read-only wrapper) is replaced through the setter, init accessor or backing field. A navigation whose type can't be added to and that has none of these is a model error. Included collections are never left null. | Must |
 | REL-4 | **Identity resolution per query:** rows with the same key produce a single instance within one query result. No instance is ever shared between two queries. | Must |
-| REL-5 | The default is a single query, as in EF. When a query includes 2+ collection navigations, EF Micro logs a warning (and the analyzer flags the call site) suggesting `AsSplitQuery()`. | Must |
-| REL-5a | `AsSplitQuery()` loads each collection Include in its own statement to avoid cartesian explosion. | Should |
+| REL-5 | The default is a single query, as in EF. When a query includes 2+ collection navigations and neither `AsSplitQuery()` nor `AsSingleQuery()` is called, EF Micro logs a warning (and the analyzer flags the call site) suggesting `AsSplitQuery()`. The warning is logged once per query shape and logger factory, not on every execution. | Must |
+| REL-5a | `AsSplitQuery()` loads each collection Include in its own statement to avoid cartesian explosion. The statements are not transactional on their own (§11). | Should |
 | REL-6 | Filtered Include: `Where`, `OrderBy`, `Skip` and `Take` inside `Include`. | Should |
 | REL-7 | Many-to-many through an explicit join entity (two one-to-many relationships). | Must |
 
@@ -287,11 +287,11 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| WRT-1 | `InsertAsync(entity)` inserts one row right away and writes store-generated values (identity, defaults, computed columns, rowversion) back into the instance in the same round trip (`OUTPUT` / `RETURNING`). | Must |
-| WRT-2 | `InsertRangeAsync(entities)` uses as few batched statements as the provider's parameter limits allow, writes generated values back, and is atomic as a whole. | Must |
-| WRT-3 | `UpdateAsync(entity)` updates every mapped, non-generated column of the row matched by primary key (and by concurrency token, if there is one). It throws `MicroConcurrencyException` when 0 rows are affected, as EF does. | Must |
+| WRT-1 | `InsertAsync(entity)` inserts one row right away and writes store-generated values (identity, defaults, computed columns, rowversion) back into the instance in the same round trip (`OUTPUT` / `RETURNING`). Values of store-generated properties are never sent, even when the entity holds one (MAP-10). An insert that affects no row (a trigger or rule skipped it) throws `MicroUpdateException`. | Must |
+| WRT-2 | `InsertRangeAsync(entities)` uses as few batched statements as the parameter limit and `MaxBatchSize` (default 42 rows per command) allow, writes generated values back, and is atomic as a whole, also inside a `TransactionScope` whose connection does not enlist (`Enlist=false`). When the provider reports which statement failed, `MicroUpdateException.EntityIndex` names the entity. | Must |
+| WRT-3 | `UpdateAsync(entity)` updates every mapped, non-generated column of the row matched by primary key (and by concurrency token, if there is one). It throws `MicroConcurrencyException` when 0 rows are affected, as EF does. Columns generated on add are never written by `UpdateAsync`. | Must |
 | WRT-4 | `DeleteAsync(entity)` deletes the row matched by key (and token), with the same 0-row rule. | Must |
-| WRT-5 | `ExecuteUpdateAsync`/`ExecuteDeleteAsync` work on any query, using the EF Core 10 setter API (values or expressions), and return the number of affected rows. Global query filters apply. | Must |
+| WRT-5 | `ExecuteUpdateAsync`/`ExecuteDeleteAsync` work on any query, using the EF Core 10 setter API (values or expressions), and return the number of rows the statement changed (on SQL Server from `@@ROWCOUNT`, so triggers and `SET NOCOUNT ON` don't change it). Global query filters apply. Setter values that read other tables (navigations) need a query of `Where` and inner joins only: no paging, `DISTINCT`, `GROUP BY` or optional navigations. Database errors are thrown as `MicroUpdateException`. | Must |
 | WRT-6 | **Writes are shallow:** navigation properties are ignored and FK properties must be set. There is no client-side cascade; cascades defined in the database still run. | Must |
 | WRT-7 | On SQL Server tables with triggers, a model flag (`HasTrigger`, as in EF) switches the read-back of generated values to a trigger-safe form. | Must |
 | WRT-8 | ~~Sync counterparts~~. Dropped: write APIs are async-only (decision 2026-12-16). | — |
@@ -301,12 +301,12 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| TX-1 | Outside a transaction, each write call is atomic on its own (multi-statement batches get an implicit transaction). | Must |
-| TX-2 | `BeginTransactionAsync(isolationLevel?)`: every operation on that context uses the transaction until commit or rollback. Disposing without a commit rolls back. | Must |
-| TX-3 | While a transaction is active, concurrent operations on the same context instance throw a clear error. | Must |
-| TX-4 | Interop: `UseTransaction(DbTransaction)` and an existing `DbConnection`, so EF Micro, Dapper and raw ADO.NET can share one connection and transaction. This is also the escape hatch for raw SQL until V2. | Must |
-| TX-5 | An ambient `System.Transactions.TransactionScope` is honored (through ADO.NET enlistment). | Should |
-| TX-6 | Savepoints. | Could |
+| TX-1 | Outside a transaction, each write call is atomic on its own (multi-statement batches get an implicit transaction). Inside a transaction, every entity write gets its own savepoint, so a failed write undoes only itself and the transaction stays usable, also on PostgreSQL. | Must |
+| TX-2 | `BeginTransactionAsync([isolationLevel], [cancellationToken])`: every operation on that context uses the transaction until commit or rollback. Disposing without a commit rolls back (disposing while an operation still runs in the transaction throws, and the rollback happens when that operation ends). Committing a transaction the database already rolled back (PostgreSQL after a failed command) throws; a failed commit ends the transaction. | Must |
+| TX-3 | While a transaction is active (explicit, external or an ambient `TransactionScope`), concurrent operations on the same context instance throw a clear error. Commit, rollback and savepoint calls count as operations. | Must |
+| TX-4 | Interop: `UseTransaction(DbTransaction)` and an existing `DbConnection`, so EF Micro, Dapper and raw ADO.NET can share one connection and transaction. This is also the escape hatch for raw SQL until V2. `UseTransaction` exposes the transaction as `CurrentTransaction`; the caller still owns it (disposing the wrapper or the context does not roll it back). | Must |
+| TX-5 | An ambient `System.Transactions.TransactionScope` is honored (through ADO.NET enlistment). A connection that does not enlist (`Enlist=false`) gets its own implicit transaction for `InsertRangeAsync`, which then commits independently of the scope. | Should |
+| TX-6 | Savepoints. Use plain identifiers that are not SQL keywords as savepoint names (Npgsql sends `check` or `order` unquoted). | Could |
 
 ### 8.7 Global query filters (FLT)
 
@@ -314,10 +314,10 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 |---|---|---|
 | FLT-1 | `HasQueryFilter` per entity type, with multiple **named** filters per entity (EF 10 style). | Must |
 | FLT-2 | Filters apply wherever the entity is queried: top level, navigation joins, `Include`, subqueries, `FindAsync`, `ExecuteUpdate`/`ExecuteDelete`. | Must |
-| FLT-3 | A filter can reference context members (`e => e.TenantId == TenantId`). The value is taken per context instance and sent as a parameter. | Must |
-| FLT-4 | `IgnoreQueryFilters()` turns off all filters, or the named ones. | Must |
-| FLT-5 | Filters can opt in to entity-based writes: `HasQueryFilter("Tenant", e => e.TenantId == TenantId, applyToWrites: true)` adds the filter to the WHERE clause of `UpdateAsync`/`DeleteAsync`. A row outside the filter counts as 0 affected rows and throws `MicroConcurrencyException`, which looks the same as a missing row, so it reveals nothing about other tenants. Filters without the flag (e.g. soft delete) don't apply to these writes, as in EF. | Must |
-| FLT-6 | Inserts are never constrained by filters. The docs say so prominently: the application sets `TenantId` on new entities. Likewise, an `applyToWrites` filter checks the row *as stored*, so `UpdateAsync` can still change `TenantId` itself; the application must not let callers set it. | Must |
+| FLT-3 | A filter can reference context members (`e => e.TenantId == TenantId`). The value is taken per context instance and sent as a parameter, whether the filter is written in `OnModelCreating`, in an `IEntityTypeConfiguration<T>` that receives the context (constructor parameter or field), or in a static helper that receives it. A filter that reaches the context through a method, property getter or delegate of another object (`config.CurrentTenant()`) can't be rebound and is a model error. | Must |
+| FLT-4 | `IgnoreQueryFilters()` turns off all filters, or the named ones (`IgnoreQueryFilters(["SoftDelete"])`), **for the whole query**: called on a subquery or on one operand of `Concat`/`Union`, it still applies to every entity type in the query. A name that no entity type in the query has as a filter throws. | Must |
+| FLT-5 | Filters can opt in to entity-based writes: `HasQueryFilter("Tenant", e => e.TenantId == TenantId, applyToWrites: true)` adds the filter to the WHERE clause of `UpdateAsync`/`DeleteAsync`. A row outside the filter counts as 0 affected rows and throws `MicroConcurrencyException`, which looks the same as a missing row, so it reveals nothing about other tenants. Filters without the flag (e.g. soft delete) don't apply to these writes, as in EF. A write-applied filter that uses a navigation is a model error. | Must |
+| FLT-6 | Inserts are never constrained by filters. The docs say so prominently ([README](https://github.com/rarugitu/ef-micro#query-filters)): the application sets `TenantId` on new entities. Likewise, an `applyToWrites` filter checks the row *as stored*, so `UpdateAsync` can still change `TenantId` itself; the application must not let callers set it. | Must |
 
 ### 8.8 Optimistic concurrency (CON)
 
@@ -326,18 +326,18 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 | ID | Requirement | Priority |
 |---|---|---|
 | CON-1 | Database-generated tokens: SQL Server `rowversion` (`[Timestamp]`/`IsRowVersion()`) and PostgreSQL `xmin`. Updates and deletes add `AND token = @token`, and updates read the new token back into the entity. | Must |
-| CON-2 | Application-managed version counters (`int`/`long` with `[ConcurrencyCheck]`): EF Micro checks the current value and increments it in the same statement. | Must |
-| CON-3 | When 0 rows are affected, `MicroConcurrencyException` is thrown with the entity type and key. | Must |
+| CON-2 | Application-managed version counters (`int`/`long` with `[ConcurrencyCheck]`): EF Micro checks the current value and increments it in the same statement. `ExecuteUpdateAsync` increments the counter too, unless a `SetProperty` call sets it, so a later `UpdateAsync` of an entity read before it fails. | Must |
+| CON-3 | When 0 rows are affected, `MicroConcurrencyException` is thrown with the entity type and key. The key values are on `KeyValues`; the message includes them only with sensitive data logging. | Must |
 | CON-4 | Model validation rejects concurrency tokens on ordinary business columns, because they would need tracked original values. | Must |
 
 ### 8.9 Value objects and converters (VAL)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| VAL-1 | Complex types (`[ComplexType]` or `ComplexProperty`): a class, record or struct mapped to columns of the owner's table (default column names like `Address_City`), including nested complex types. They are usable in queries (`c.Address.City == "Kraków"`) and in writes. | Must |
-| VAL-2 | Optional (nullable) complex types. | Should |
+| VAL-1 | Complex types (`[ComplexType]` on classes and records, or `ComplexProperty` for classes, records and structs): mapped to columns of the owner's table (default column names like `Address_City`), including nested complex types, but not recursive ones (a complex type can't contain itself, directly or through another complex type). They are usable in queries (`c.Address.City == "Kraków"`) and in writes. | Must |
+| VAL-2 | Optional (nullable) complex types. An optional complex type needs at least one required member, so that a stored instance can be told from a missing one. Members of an optional struct are queryable through `HasValue` and `Value` (`b.Size.Value.Width`). | Should |
 | VAL-3 | Value converters: `HasConversion<TProvider>()`, `HasConversion(to, from)`, reusable `ValueConverter<TModel, TProvider>`, and model-wide conventions (`ConfigureConventions`, e.g. every `Money` property). | Must |
-| VAL-4 | Built-in converters: enum ↔ string or number, `Guid` ↔ string or bytes, `bool` ↔ number. | Must |
+| VAL-4 | Built-in converters: enum ↔ string or number, `Guid` ↔ string or bytes, `bool` ↔ number or string. Enum names are read exactly first, then ignoring case; a number in the text is read as that value. `HasConversion<string>()` on `bool` writes `"true"`/`"false"` and reads only those two strings (ignoring case); `HasConversion(new BoolToStringConverter("0", "1"))` stores another pair, for example columns written by EF Core's default conversion. Unknown stored text is an error that names the column and property. | Must |
 | VAL-5 | Converted values translate correctly in comparisons, `Contains` and parameters. Strongly typed IDs (`record struct CustomerId(int Value)`) work as keys and FKs. | Must |
 
 `ValueComparer` is deliberately left out: it exists only for change tracking.
@@ -355,10 +355,10 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 
 | ID | Requirement | Priority |
 |---|---|---|
-| DIA-1 | `ILogger` logging of the executed SQL, duration and row count. Parameter values are logged only with `EnableSensitiveDataLogging()`. | Must |
+| DIA-1 | `ILogger` logging of the executed SQL, duration and row count. Parameter values are logged only with `EnableSensitiveDataLogging()`. The SQL text never contains user data, whether captured or written as a constant (QRY-9). | Must |
 | DIA-2 | `ActivitySource` spans and `Meter` metrics that follow the OpenTelemetry database semantic conventions. | Should |
-| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004) and two informational checks (EFM1005, EFM1007) exist; precompilation status and untranslatable-expression checks don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
-| DIA-4 | A command interceptor hook. | Could |
+| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004), configuration classes (EFM1007, EFM1011) and informational checks (EFM1005, EFM1009, EFM1010) exist; precompilation status and untranslatable-expression checks don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
+| DIA-4 | A command interceptor hook. It runs for every command: queries (each statement of a split query), `FindAsync`, `ExecuteUpdateAsync`/`ExecuteDeleteAsync` and the entity writes. | Could |
 
 ## 9. Non-functional requirements
 
@@ -374,13 +374,14 @@ The targets below are initial values. BenchmarkDotNet measures them against real
 | `InsertAsync` (1 row) / `InsertRangeAsync` (1,000 rows) | ≤ Dapper + 10% / ≤ EF Core 10 `AddRange` + `SaveChanges` |
 | Context instance creation | No model work; allocation-light |
 | Package size (core + one provider) | < 1 MB of IL |
-| Dependencies | Only the ADO.NET provider and `Microsoft.Extensions.*.Abstractions` (DI, Logging). The SQL Server provider also references `Microsoft.Bcl.Cryptography` directly, to pin a patched version of a SqlClient dependency. |
+| Dependencies | Only the ADO.NET provider and `Microsoft.Extensions.*.Abstractions` (DI, Logging). The driver majors follow the .NET major, as for EF Core's providers: the 10.x packages depend on Npgsql 10.0.x and Microsoft.Data.SqlClient 6.1.x. |
 
 ### Native AOT and trimming
 
-- The library has zero trim/AOT warnings. A reference app publishes with NativeAOT and runs every V1 feature (done for PostgreSQL: `samples/Rarugitu.EfMicro.AotSample`, which suppresses the compiler-side warnings of its own query expressions with justifications).
+- The library has zero trim/AOT warnings. A reference app publishes with NativeAOT and runs every V1 feature (done for PostgreSQL, in CI: `samples/Rarugitu.EfMicro.AotSample`, which suppresses the compiler-side warnings of its own query expressions with justifications; it includes collection projections of enums, `short`, `long?` and `DateOnly`). *SQL Server under NativeAOT is not run in CI.*
+- Collection projections of value types work under NativeAOT: common BCL value types are compiled in, and the generator registers the others (enums, user structs) that appear in query expressions. A query expression built at run time that projects a collection of an enum or a user struct needs `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup (or a projection into a class).
 - Warnings an application can still get are documented with workarounds: anonymous-type and member-init projections (IL2026), array literals in queries (IL3050), the SQL Server client (`Microsoft.Data.SqlClient` is not trim-clean), and `InvariantGlobalization`, which the SQL Server client doesn't support.
-- No `Reflection.Emit`, no runtime assembly scanning, no proxies.
+- No runtime assembly scanning, no proxies. EF Micro emits no IL itself; under the JIT, query shapers and the reflection fallback's accessors are compiled with `Expression.Compile`, which is interpreted under NativeAOT.
 - Queries that can't be precompiled still work under AOT, with a documented performance cost, and the analyzer flags them. *Today no query is precompiled: every query is translated at run time on its first execution, and its shaper runs interpreted under AOT. That cost is documented in the README; the analyzer part is not done.*
 
 ### Compatibility
@@ -390,8 +391,8 @@ The targets below are initial values. BenchmarkDotNet measures them against real
 
 ### Security
 
-- Values are always sent as parameters, and identifiers are always quoted by the provider. EF Micro never builds SQL text from values.
-- Parameter values are kept out of logs unless sensitive-data logging is explicitly enabled.
+- Values that can carry user data are always sent as parameters, whether captured or written as constants (QRY-9), and identifiers are always quoted by the provider. The literals EF Micro still renders (`null`, booleans, numbers, enums, the empty string) don't come from user input, and PostgreSQL string literals are written so that `standard_conforming_strings` doesn't matter.
+- Parameter values, provider error text and key values in exception messages are kept out of logs and messages unless sensitive-data logging is explicitly enabled.
 
 ### Quality
 
@@ -404,38 +405,103 @@ This section gives direction only; a separate technical design will cover the de
 
 - **Three parts:** *Core* (model, LINQ → SQL syntax tree, execution, materialization contracts), *Providers* (dialect, type mapping, rendering the syntax tree to SQL, ADO.NET specifics) and a *Generator* (a Roslyn incremental source generator plus analyzers, shipped inside the core package).
 - **At compile time, the generator:**
-  - emits per-entity metadata, property accessors, materializers and parameter writers, so the runtime uses no reflection;
+  - emits per-entity metadata, property accessors and constructor factories, so the runtime needs no reflection for the types it describes (a reflection fallback covers the types it can't name or see);
   - discovers `IEntityTypeConfiguration<T>` implementations;
   - **precompiles queries** (*not implemented yet*) whose shape is visible at the call site, using C# interceptors. Each one becomes a query plan: a translated syntax tree, parameter extractors and a materializer.
 - **Plans don't depend on the dialect.** A plan is rendered to SQL text once per (plan, provider, model) on first execution. That way Fluent API configuration, naming conventions and a provider chosen at runtime still apply to precompiled queries.
 - **At runtime:**
   - the model is built once per context type, from the generated metadata plus `OnModelCreating`;
   - a runtime LINQ translator handles dynamically composed queries (conditional `Where` chains across methods), with a plan cache keyed by expression shape;
-  - under JIT, projections compile to delegates. Under AOT, entity materialization uses the generated code, and arbitrary projections fall back to an interpreted path.
+  - under JIT, query shapers (projections) compile to delegates with `Expression.Compile`. Under AOT, entity materialization uses the generated accessors, and shapers run interpreted.
 - The runtime translator is the reference implementation, and the precompiled path must produce identical SQL. The test suite will check this once precompilation exists.
 
 ## 11. Behavioral differences from EF Core
 
-These differences go into the migration guide.
+The [migration guide](migrating-from-ef-core.md) maps EF Core's API to EF Micro's; this section lists where the behavior differs, and why. Provider-specific translations are in [providers.md](providers.md).
+
+### Writes
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| `Add`/`Update`/`Remove` + `SaveChanges()` | `InsertAsync`/`UpdateAsync`/`DeleteAsync` run immediately. | No change tracker: each call is one predictable statement (principle 1). |
+| `SaveChanges` writes only the changed columns | `UpdateAsync` writes **all** columns. Use `UpdateAsync(entity, e => new { … })` (WRT-9) or `ExecuteUpdateAsync` for partial updates, and a concurrency token against lost updates. | Without a tracker there are no original values to compare. |
+| Saving a graph inserts or updates related entities | Writes are shallow. Navigations are ignored, and you set the FKs. | Writes touch only the root entity (Appendix B). |
+| `SaveChanges()` and `SaveChangesAsync()` | Write APIs are async-only. | Decision Q6 (Appendix B). |
+| An explicit non-default value for a store-generated key is inserted (SQL Server through `IDENTITY_INSERT`) | Values of store-generated properties (identity-like keys by convention, `ValueGeneratedOnAdd`, computed columns, row versions) are never sent, and the database's value is written back over them. Configure `ValueGeneratedNever()` or `[DatabaseGenerated(None)]` to insert explicit keys; a NOT NULL error on such a key says so. | One rule per property, with no "was this value set?" guess and no `IDENTITY_INSERT` statements or permissions. |
+| A `ValueGeneratedOnAdd` property is saved by updates when it changed | `UpdateAsync` never writes columns generated on add. | Without original values, a changed value can't be told from the generated one. |
+| `ExecuteUpdate` doesn't touch concurrency tokens | `ExecuteUpdateAsync` increments `[ConcurrencyCheck]` version counters (CON-2), unless a `SetProperty` call sets them. | A later `UpdateAsync` of an entity read before the set-based update then fails instead of overwriting it. |
+| `ExecuteUpdate`/`ExecuteDelete` return the ADO.NET count (-1 under SQL Server's `SET NOCOUNT ON`, trigger rows included) | They return the rows the statement changed (SQL Server: `SELECT @@ROWCOUNT`). | The ADO.NET value is not reliable on SQL Server. |
+| `ExecuteUpdate`/`ExecuteDelete` throw the provider's exception | They throw `MicroUpdateException`, with the provider exception as `InnerException`. | One exception type for every failed write. |
+| `ExecuteUpdate`/`ExecuteDelete` work on keyless entity types mapped to tables | Every write to a keyless entity type throws (MAP-8). | Keyless types are read-only; use a keyed entity type or ADO.NET for such tables. |
+| Writes by key ignore global query filters | Same by default; a filter marked `applyToWrites: true` also constrains `UpdateAsync`/`DeleteAsync`. | Tenant isolation for entity writes (FLT-5). |
+
+### Model and mapping
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| Shadow FKs allowed; a second navigation to the same principal gets a shadow FK | An explicit FK property is required, and an FK property found by naming convention serves one relationship only: the second navigation is a model error until it has its own FK property. | No tracker to keep shadow values (REL-1). |
+| Skip-navigation many-to-many | Use an explicit join entity. | Skip navigations need tracked join rows. |
+| `[ConcurrencyCheck]` on any column | Only database-generated tokens or version counters. | Other tokens need tracked original values (CON-4). |
+| Configuration classes are applied only by `ApplyConfiguration`, or by `ApplyConfigurationsFromAssembly` (every class to every model) | The generator applies the classes of the context's assembly to the entity types each context reaches, before `OnModelCreating`, unless the context configures that entity type with a class itself (MAP-3). | An AOT-safe replacement for assembly scanning, scoped per context so one context's classes don't leak into another. |
+| `ApplyConfiguration` with the same class and entity type twice runs `Configure` twice | It runs once. | Automatic and manual application can be combined safely. |
+| `OnModelCreating` runs once per model cache key (`IModelCacheKeyFactory`) | The model is built once per context type, provider and naming convention, with the first instance; there is no model cache key. Instance values read in `OnModelCreating` are the first instance's, except in query filters, which are rebound per instance (FLT-3). | Creating a context stays O(1) (CTX-3). |
+| A query filter is rebound to the executing context wherever an expression has the context's static type | Every reference to the context instance that built the model is rebound, whatever its static type (closures, configuration classes, `object`-typed chains). A filter that reaches the context through a method, property getter or delegate of another object is a model error. | EF Core silently keeps the first instance's value in those cases, which leaks data between tenants. |
+| Some facets and names are not validated (`HasMaxLength(0)`, `HasPrecision(50, 60)`, `ToTable("")` are accepted; `IsRequired(false)` on an `int` is ignored) | These are model errors. | Fail when the model is built, not at the first SQL statement (MAP-11). |
+| `HasConversion<string>()` on `bool` stores `"1"`/`"0"` and reads any other text as `false` | It stores `"true"`/`"false"`, and any other text is an error. Use `HasConversion(new BoolToStringConverter("0", "1"))` for columns written by EF Core. | Corrupt data is reported instead of read as `false`. |
+| Include adds to an existing collection and throws for arrays and read-only collections; `ICollection<T>`, `IEnumerable<T>` and `IReadOnlyCollection<T>` navigations are created as `HashSet<T>` | Arrays and read-only collections are replaced through the setter or backing field; interface-typed navigations are created as `List<T>` (REL-3). | Supports the immutable collection shapes common in DDD entities; a list keeps the rows in query order. |
+
+### Queries
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| Constants in the query are inlined into the SQL | Constants that can carry user data (`string`, date/time types, `Guid`, `decimal`, …) are sent as parameters (`@__0`); `null`, booleans, numbers and enums stay literals (QRY-9). | No value ever becomes SQL text, and values stay out of logs and traces. |
+| `DateTime.Now`/`UtcNow` are translated to the database clock | They are evaluated on the client each time the query runs and sent as parameters. | Row-independent expressions are evaluated on the client, like captured values (QRY-9). |
+| Ordering comparisons, `OrderBy` and `Min`/`Max` on enums stored as strings compare names | Rejected with a translation error: store the enum as a number, or compare for equality. | Ordering by name is rarely what the code means. |
+| `IgnoreQueryFilters` with an unknown filter name is ignored | It throws. | A typo would otherwise keep the filter silently. |
+| A required navigation to an entity with a query filter is joined after `Skip`/`Take` (pages can come back short); a model warning is logged | The filtered INNER JOIN is added to the query the navigation is used in, before the paging, so pages stay full (REL-2). No model warning. | The join is placed where the navigation appears; model building has no logger. |
+| `.ToArray()` inside a projection is supported | Rejected; use `ToList()` or `ToHashSet()`. | Collections are filled while rows stream, before their size is known. |
+| SQL Server: a subquery in a `GROUP BY` key is pushed into a derived table | Rejected with a translation error. Aggregates over subquery values are supported. | Not implemented. |
+| `TrimStart(char)`/`TrimEnd(char)` translate on SQL Server 2022 | Not translated on SQL Server; they run on the client in the final projection. | SQL Server 2019 is supported and has no `LTRIM(x, chars)`. |
+| Context is not thread-safe: a second operation, also while a query streams, throws | Outside a transaction, concurrent operations on one context are safe, each on its own pooled connection; an operation started while a query streams opens another connection. Inside a transaction (explicit, external or an ambient `TransactionScope`) they throw (TX-3). | An EF Micro context holds no per-query state (CTX-4). |
+| `Find` may return a tracked instance | `FindAsync` always queries the database. | There is no cache. |
+| Identity map across the context's lifetime | Identity resolution within a single query only. | No tracker. |
+| Lazy and explicit loading | Not available. Use `Include`, a projection or a second query. | Lazy loading hides when SQL runs (principle 1). |
+| Provider differences leak through, as in EF Core | String comparisons follow the database collation (case-insensitive by default on SQL Server, case-sensitive on PostgreSQL), and so do comparisons of `char` properties, which are stored as text. `NULL` sorts first on SQL Server and last on PostgreSQL for ascending order. `Math.Round` on a midpoint and `DATEADD` truncation follow the database's rules. `Trim()` removes spaces only, and SQL Server's `Length` (`LEN`) ignores trailing spaces. Joins on anonymous composite keys compare members with `=`, so null members never match. | Using the database's own operators keeps indexes usable; EF Core behaves the same. |
+
+### Types and parameters
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| SQL Server decimal parameters use the column's facets, so SqlClient drops extra digits | Parameters are widened to the value's own digits: comparisons and arithmetic follow C#, and writes are rounded by the database to the column's scale. | No silent loss of digits. |
+| SQL Server `(decimal)x` casts to `decimal(18,2)` | Integers are cast to an exact `decimal(p,0)`, floating-point values to `decimal(38,18)`. | Same reason. |
+| SQL Server `datetime2(n)` parameters are sent with n digits | They are sent with 7 digits, so a value with more digits than the column does not match its rounded row. | No client-side rounding: the database rounds on write and compares exactly. |
+| SQL Server `money` parameters are sent as `money` | They are sent as `decimal`, widened to the value's digits. | The same rule as for other decimals. |
+| Npgsql: a store type needs a type Npgsql knows | Strings for other PostgreSQL store types (`citext`, native enums) are sent untyped and read by PostgreSQL as the column's type. | Works without registering types with Npgsql. |
+| PostgreSQL `timestamptz`: Npgsql throws its own exception for `Local` and `Unspecified` `DateTime` values | `Local` values are converted to UTC; `Unspecified` values throw EF Micro's `InvalidOperationException`, on every path that sends a value ([providers.md](providers.md#postgresql-datetime-rules)). | A `Local` value has one correct instant, an `Unspecified` one has none. |
+| SQL Server `time`: an out-of-range `TimeSpan` reaches SqlClient, which throws `OverflowException` | EF Micro throws `InvalidOperationException` before sending, without the value in the message. | A clear error, and values stay out of messages. |
+
+### Transactions
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| One savepoint per `SaveChanges` | Every entity write in a transaction gets its own savepoint; set-based writes and queries don't. | A failed write undoes only itself, and the transaction stays usable (TX-1). |
+| PostgreSQL: committing after a failed command returns normally, and nothing is saved | `CommitAsync` throws, and the transaction ends. | PostgreSQL answers `COMMIT` with `ROLLBACK` in an aborted transaction; reporting success would hide the lost data. |
+| Disposing a context while a command runs in its transaction disposes the connection under the command | It throws `InvalidOperationException`; the transaction is rolled back when the operation ends (TX-2). | A busy connection is never used from two threads. |
+
+### Not available
 
 | EF Core | EF Micro |
 |---|---|
-| `Add`/`Update`/`Remove` + `SaveChanges()` | `InsertAsync`/`UpdateAsync`/`DeleteAsync` run immediately. |
-| `SaveChanges` writes only the changed columns | `UpdateAsync` writes **all** columns. Use `ExecuteUpdateAsync` for partial updates, and a concurrency token against lost updates. |
-| Saving a graph inserts or updates related entities | Writes are shallow. Navigations are ignored, and you set the FKs. |
-| Lazy and explicit loading | Not available. Use `Include`, a projection or a second query. |
-| Identity map across the context's lifetime | Identity resolution within a single query only. |
-| Shadow FKs allowed | An explicit FK property is required. |
-| Skip-navigation many-to-many | Use an explicit join entity. |
-| `[ConcurrencyCheck]` on any column | Only database-generated tokens or version counters. |
-| Context is not thread-safe | Concurrent operations are safe outside a transaction. |
-| `Find` may return a tracked instance | `FindAsync` always queries the database. |
-| `SaveChanges()` and `SaveChangesAsync()` | Write APIs are async-only. |
-| Writes by key ignore global query filters | Same by default; a filter marked `applyToWrites: true` also constrains `UpdateAsync`/`DeleteAsync`. |
-| Provider differences leak through, as in EF Core | String comparisons follow the database collation (case-insensitive by default on SQL Server, case-sensitive on PostgreSQL). `NULL` sorts first on SQL Server and last on PostgreSQL for ascending order. `Math.Round` on a midpoint and `DATEADD` truncation follow the database's rules. |
-| Ordering comparisons on enums stored as strings compare names | Rejected with a translation error: store the enum as a number or compare for equality. |
 | Migrations / `EnsureCreated` / scaffolding | Not available; the schema is managed externally. |
 | `FromSql` / `ExecuteSql` | V2. Until then, share the connection with Dapper or ADO.NET (TX-4). |
+
+### Also worth knowing
+
+These behave as in EF Core, but are easy to miss without a change tracker:
+
+- **Split queries are not transactional on their own.** `AsSplitQuery()` runs its statements one after another; outside a transaction each sees the data committed when it starts, so a concurrent write can give a parent without some of its children. For one consistent view, run the query in `BeginTransactionAsync(IsolationLevel.RepeatableRead)` (PostgreSQL) or `IsolationLevel.Snapshot` (SQL Server, with snapshot isolation enabled).
+- **A rollback doesn't undo in-memory changes** EF Micro made to entities: generated keys and values read back, and incremented version counters. Reload such entities after a rollback; otherwise the next `UpdateAsync` of an entity with a version counter throws `MicroConcurrencyException`.
+- **Inserts are never filtered** (FLT-6), and **`IgnoreQueryFilters` applies to the whole query** (FLT-4).
 
 ## 12. Release plan
 
@@ -449,7 +515,7 @@ These differences go into the migration guide.
 | **M5: Filters, value objects, converters** | FLT and VAL items. | FLT and VAL Must items pass. |
 | **M6: AOT hardening and 1.0** | Full precompilation coverage, analyzers, NativeAOT reference app, published benchmarks, documentation and EF migration guide. | §9 targets met; zero AOT warnings. |
 
-**Status (2026-12-16):** M1–M5 are done. M0 wasn't run as a separate spike: the runtime translator was built first, and interceptor precompilation is still open. M6 is partly done: the analyzers (in part), the NativeAOT sample and published benchmarks exist; precompilation, the Northwind port, CI benchmarks and a separate EF migration guide (beyond §11) don't.
+**Status (2026-12-16):** M1–M5 are done. M0 wasn't run as a separate spike: the runtime translator was built first, and interceptor precompilation is still open. M6 is partly done: the analyzers (in part), the NativeAOT sample, published benchmarks (to be re-run before 10.0.0, see [benchmarks.md](benchmarks.md)) and the [EF Core migration guide](migrating-from-ef-core.md) exist; precompilation, the Northwind port and CI benchmarks don't.
 
 **After 1.0 (candidates, no commitments):** upsert and bulk insert (`SqlBulkCopy`/`COPY`); SQLite and MySQL providers; scaffolding tool; raw SQL and stored procedures (**V2**); skip-navigation many-to-many; JSON columns; TPH inheritance; typed database exceptions (unique/FK violations); retry strategies; connection and materialization interceptors (a command interceptor exists, DIA-4).
 
