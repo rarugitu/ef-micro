@@ -631,7 +631,7 @@ internal sealed partial class QueryTranslator
     {
         if (operand is SqlConstantExpression { Value: null })
         {
-            return new SqlConstantExpression(string.Empty, typeof(string), null);
+            return new SqlConstantExpression(string.Empty, typeof(string), null) { IsInline = true };
         }
 
         if (operand.Type != typeof(string))
@@ -640,7 +640,7 @@ internal sealed partial class QueryTranslator
         }
 
         return SqlNullability.IsNullable(operand)
-            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping)], typeof(string), operand.TypeMapping, isNullable: false)
+            ? Sql.Function("COALESCE", [operand, new SqlConstantExpression(string.Empty, typeof(string), operand.TypeMapping) { IsInline = true }], typeof(string), operand.TypeMapping, isNullable: false)
             : operand;
     }
 
@@ -672,8 +672,8 @@ internal sealed partial class QueryTranslator
         {
             var condition = AsCondition(operand);
             var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
-            var @true = new SqlConstantExpression("True", typeof(string), stringMapping);
-            var @false = new SqlConstantExpression("False", typeof(string), stringMapping);
+            var @true = new SqlConstantExpression("True", typeof(string), stringMapping) { IsInline = true };
+            var @false = new SqlConstantExpression("False", typeof(string), stringMapping) { IsInline = true };
             return operand.Type == typeof(bool?)
                 ? Sql.Case([new CaseWhenClause(condition, @true), new CaseWhenClause(Sql.Not(condition), @false)], null)
                 : Sql.Case([new CaseWhenClause(condition, @true)], @false);
@@ -704,7 +704,7 @@ internal sealed partial class QueryTranslator
                     {
                         clauses.Add(new CaseWhenClause(
                             new SqlConstantExpression(Enum.ToObject(enumType, value), enumType, operand.TypeMapping),
-                            new SqlConstantExpression(name, typeof(string), stringMapping)));
+                            new SqlConstantExpression(name, typeof(string), stringMapping) { IsInline = true }));
                     }
                 }
 
@@ -1530,7 +1530,7 @@ internal sealed partial class QueryTranslator
             var text = ToDisplayText(TranslateSql(target), call);
             return Nullable.GetUnderlyingType(target.Type) is null
                 ? text
-                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping)], typeof(string), text.TypeMapping, isNullable: false);
+                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
         }
 
         var instance = call.Object is null ? null : TranslateSql(call.Object);
@@ -1653,7 +1653,7 @@ internal sealed partial class QueryTranslator
                 "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
         }
 
-        return new SqlConstantExpression(defaultValue, call.Type, mapping);
+        return new SqlConstantExpression(defaultValue, call.Type, mapping) { IsInline = true };
     }
 
     /// <summary><c>default(T)</c> of a value type: its zeroed instance (no constructor runs).</summary>
