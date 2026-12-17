@@ -234,8 +234,8 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | CTX-2 | `services.AddMicroContext<TContext>(o => …)` registers the context (scoped by default), with options and model as singletons. `OnConfiguring` and manual construction without DI also work. With several contexts, each context's constructor takes `MicroContextOptions<TContext>`: options built for another context type are rejected by the `MicroContext` constructor, as in EF Core. | Must |
 | CTX-3 | Creating a context instance costs O(1): no model building, no connection opened, no per-instance caches. The model is built once per context type and process. | Must |
 | CTX-4 | Outside an explicit transaction, one context instance can run concurrent operations, each on its own pooled connection. (This throws in EF Core.) | Must |
-| CTX-5 | Provider configuration accepts a connection string, a `DbDataSource` (e.g. `NpgsqlDataSource`), or an existing `DbConnection`. | Must |
-| CTX-6 | `IMicroContextFactory<TContext>` for code without a DI scope (background services, Blazor Server). | Could |
+| CTX-5 | Provider configuration accepts a connection string, a `DbDataSource` where the ADO.NET provider has one (PostgreSQL: `NpgsqlDataSource`), or an existing `DbConnection`. SQL Server takes a connection string (pooled by SqlClient) or a `DbConnection`: Microsoft.Data.SqlClient has no `DbDataSource` of its own, and EF Core's `UseSqlServer` has no such overload either. | Must |
+| CTX-6 | `IMicroContextFactory<TContext>` for code without a DI scope (background services, Blazor Server). `AddMicroContextFactory<TContext>()` also registers `TContext`, created through the factory (scoped, or transient with a transient factory), unless it is already registered, as EF Core 10's `AddDbContextFactory` does. | Could |
 
 ### 8.2 Model and mapping (MAP)
 
@@ -266,9 +266,9 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | QRY-7 | C# null semantics: `==`/`!=` between nullable operands behave like C#, not like SQL three-valued logic. | Must |
 | QRY-8 | Untranslatable expressions throw an exception with the failing sub-expression, the reason and a hint. Client evaluation happens only in the final projection. Client code in the final projection sees complete collections: it runs once all rows of the result (and of its collections) are read; single queries still stream one result at a time. | Must |
 | QRY-9 | Captured variables always become parameters. Constants that can carry user data (`string`, `char`, `byte[]`, date/time types, `Guid`, `decimal`), whether written in the lambda, built with `Expression.Constant` or folded by the compiler, are sent as parameters too; `null`, `bool`, numbers, enums and the empty string stay literals. Constants remain part of the query shape (one plan per distinct value). Local collections in `Contains`, and literal lists, are parameterized in a way that keeps the plan cache effective. Details: [providers.md](providers.md#constants-and-parameters). | Must |
-| QRY-10 | Translated plans are cached by expression shape, so repeated execution does no translation work. | Must |
+| QRY-10 | Translated plans are cached by expression shape, so repeated execution does no translation work. The caches (query plans, query shapes, `ExecuteUpdate`/`ExecuteDelete` plans) hold at most 10,000 entries each per context type and evict the least recently used entries beyond that; the first eviction logs warning 20520, and metrics report the entries and misses ([diagnostics.md](diagnostics.md#query-caches)). Constants are part of the shape: capture changing values in variables instead of building `Expression.Constant` nodes. | Must |
 | QRY-11 | `ToQueryString()` shows the SQL for a query, with each parameter declared with the type it is sent with. | Must |
-| QRY-12 | `TagWith("…")` adds a SQL comment to the statement, for queries and `ExecuteUpdateAsync`/`ExecuteDeleteAsync`. | Should |
+| QRY-12 | `TagWith("…")` adds a SQL comment to the statement, for queries and `ExecuteUpdateAsync`/`ExecuteDeleteAsync`. The tag text is not part of the query shape: queries that differ only in their tags share one plan. | Should |
 
 ### 8.4 Relationships (REL)
 
@@ -355,8 +355,8 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 
 | ID | Requirement | Priority |
 |---|---|---|
-| DIA-1 | `ILogger` logging of the executed SQL, duration and row count. Parameter values are logged only with `EnableSensitiveDataLogging()`. The SQL text never contains user data, whether captured or written as a constant (QRY-9). | Must |
-| DIA-2 | `ActivitySource` spans and `Meter` metrics that follow the OpenTelemetry database semantic conventions. | Should |
+| DIA-1 | `ILogger` logging of the executed SQL, duration and row count. For a query, the duration is the execution time (until the reader opened); the line is written when the reader is closed and also gives the rows read and the total time (`Executed DbCommand (12ms, 30 rows read in 1215ms)`). Parameter values are logged only with `EnableSensitiveDataLogging()`. The SQL text never contains user data, whether captured or written as a constant (QRY-9). | Must |
+| DIA-2 | `ActivitySource` spans and `Meter` metrics that follow the OpenTelemetry database semantic conventions. A command's span is current while the command executes, so the driver's span is its child; a query's span lasts until its reader is closed. `db.client.operation.duration` is the execution time. `error.type` is the database's error code (SQLSTATE, SQL Server error number). | Should |
 | DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004), configuration classes (EFM1007, EFM1011) and informational checks (EFM1005, EFM1009, EFM1010) exist; precompilation status and untranslatable-expression checks don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
 | DIA-4 | A command interceptor hook. It runs for every command: queries (each statement of a split query), `FindAsync`, `ExecuteUpdateAsync`/`ExecuteDeleteAsync` and the entity writes. | Could |
 
@@ -460,6 +460,8 @@ The [migration guide](migrating-from-ef-core.md) maps EF Core's API to EF Micro'
 | `IgnoreQueryFilters` with an unknown filter name is ignored | It throws. | A typo would otherwise keep the filter silently. |
 | A required navigation to an entity with a query filter is joined after `Skip`/`Take` (pages can come back short); a model warning is logged | The filtered INNER JOIN is added to the query the navigation is used in, before the paging, so pages stay full (REL-2). No model warning. | The join is placed where the navigation appears; model building has no logger. |
 | `.ToArray()` inside a projection is supported | Rejected; use `ToList()` or `ToHashSet()`. | Collections are filled while rows stream, before their size is known. |
+| `AsNoTracking()`, `AsTracking()` | `AsNoTracking()` is a no-op, so EF Core code compiles; `AsTracking()` doesn't exist. | No query can track; a compile error is the honest answer for `AsTracking()`. |
+| `TagWith` text is part of the compiled-query cache key | Tags are not part of the query shape; the comment is rendered per execution. | Dynamic tag texts (request ids) would otherwise fill the plan cache. |
 | A subquery over a set that uses no lambda parameter (`db.Customers.Count()` inside a `Select`) is translated as a scalar subquery | It is evaluated on the client like a captured value: a separate query each time the query runs. Run it once before the query and capture the result. | Parameter extraction treats it as row-independent; not changed yet ([providers.md](providers.md#known-limits)). |
 | SQL Server: a subquery in a `GROUP BY` key is pushed into a derived table | Rejected with a translation error. Aggregates over subquery values are supported. | Not implemented. |
 | `TrimStart(char)`/`TrimEnd(char)` translate on SQL Server 2022 | Not translated on SQL Server; they run on the client in the final projection. | SQL Server 2019 is supported and has no `LTRIM(x, chars)`. |
@@ -481,6 +483,15 @@ The [migration guide](migrating-from-ef-core.md) maps EF Core's API to EF Micro'
 | PostgreSQL `timestamptz`: Npgsql throws its own exception for `Local` and `Unspecified` `DateTime` values | `Local` values are converted to UTC; `Unspecified` values throw EF Micro's `InvalidOperationException`, on every path that sends a value ([providers.md](providers.md#postgresql-datetime-rules)). | A `Local` value has one correct instant, an `Unspecified` one has none. |
 | SQL Server `time`: an out-of-range `TimeSpan` reaches SqlClient, which throws `OverflowException` | EF Micro throws `InvalidOperationException` before sending, without the value in the message. | A clear error, and values stay out of messages. |
 
+### Diagnostics
+
+| EF Core | EF Micro | Why |
+|---|---|---|
+| The "Executed DbCommand" log line of a query gives the execution time | Same execution time, plus the rows read and the total time until the reader closed (`Executed DbCommand (12ms, 30 rows read in 1215ms)`). | Shows slow consumers without hiding the database time. |
+| Query spans are named after the operation | Single-table queries are named `SELECT <table>` and carry `db.collection.name`. | OpenTelemetry database conventions. |
+| `error.type` is the exception type | `error.type` and `db.response.status_code` are the database's error code (SQLSTATE on PostgreSQL, the error number on SQL Server); other exceptions keep the type name. | Errors can be grouped by cause. |
+| Compiled queries are kept in a size-limited `MemoryCache` | Plan and shape caches hold 10,000 entries per context type, evict the least recently used, and log warning 20520 at the first eviction. | Bounded memory, and a visible signal when queries put changing values into the expression tree. |
+
 ### Transactions
 
 | EF Core | EF Micro | Why |
@@ -495,6 +506,9 @@ The [migration guide](migrating-from-ef-core.md) maps EF Core's API to EF Micro'
 |---|---|
 | Migrations / `EnsureCreated` / scaffolding | Not available; the schema is managed externally. |
 | `FromSql` / `ExecuteSql` | V2. Until then, share the connection with Dapper or ADO.NET (TX-4). |
+| Non-generic `ModelBuilder.Entity(Type)` | Not available: it needs runtime generic instantiation, which isn't NativeAOT-safe. Use `Entity<T>()`. |
+| Schema-only configuration (`HasIndex`, `HasSequence`, `HasCheckConstraint`, `HasDefaultValueSql`, …) | Not available; there are no migrations. Keep it in the EF Core model that owns the migrations. |
+| Non-generic `IQueryProvider.CreateQuery`/`Execute` (used by dynamic LINQ libraries) | They throw `NotSupportedException` (not NativeAOT-safe); use the generic `CreateQuery<TElement>`/`Execute<TResult>` or the `Queryable` operators. |
 
 ### Also worth knowing
 
@@ -502,7 +516,8 @@ These behave as in EF Core, but are easy to miss without a change tracker:
 
 - **Split queries are not transactional on their own.** `AsSplitQuery()` runs its statements one after another; outside a transaction each sees the data committed when it starts, so a concurrent write can give a parent without some of its children. For one consistent view, run the query in `BeginTransactionAsync(IsolationLevel.RepeatableRead)` (PostgreSQL) or `IsolationLevel.Snapshot` (SQL Server, with snapshot isolation enabled).
 - **A rollback doesn't undo in-memory changes** EF Micro made to entities: generated keys and values read back, and incremented version counters. Reload such entities after a rollback; otherwise the next `UpdateAsync` of an entity with a version counter throws `MicroConcurrencyException`.
-- **Inserts are never filtered** (FLT-6), and **`IgnoreQueryFilters` applies to the whole query** (FLT-4).
+- **Inserts are never filtered** (FLT-6), and **`IgnoreQueryFilters` applies to the whole query** (FLT-4): with tenant filters, `IgnoreQueryFilters()` anywhere in a query, even in a subquery or one operand of `Concat`/`Union`, removes tenant isolation for all of it.
+- **A query can't mix context instances.** Combining queryables of two context instances (a captured `otherDb.Items`, a `Concat` with another instance's set) throws before any SQL is sent.
 
 ## 12. Release plan
 
@@ -573,7 +588,7 @@ Key: ✅ V1 · 🟡 V1 Should/Could · ⏭ later · ❌ dropped by design · ↻
 | Context | `DbContext`, `DbSet<T>` | ↻ `MicroContext`, `MicroSet<T>` | |
 | Context | `AddDbContext`, `OnConfiguring` | ✅ `AddMicroContext` | |
 | Context | Context pooling | ❌ | Not needed: creating a context is O(1) |
-| Context | `IDbContextFactory` | 🟡 | |
+| Context | `IDbContextFactory` | 🟡 | `IMicroContextFactory<T>`; `AddMicroContextFactory` also registers the context |
 | Model | Conventions, DataAnnotations, Fluent API, `IEntityTypeConfiguration` | ✅ | |
 | Model | `ApplyConfigurationsFromAssembly` | ↻ | Generator discovery (AOT-safe) |
 | Model | Compiled models (`dbcontext optimize`) | ↻ | Always on, through the source generator |
@@ -601,7 +616,7 @@ Key: ✅ V1 · 🟡 V1 Should/Could · ⏭ later · ❌ dropped by design · ↻
 | Query | Filtered Include, split queries | 🟡 | |
 | Query | `AutoInclude` | ⏭ | |
 | Query | Lazy loading (proxies), explicit loading | ❌ | |
-| Query | Tracking / NoTracking / identity resolution | ↻ | Always no-tracking; per-query identity resolution |
+| Query | Tracking / NoTracking / identity resolution | ↻ | Always no-tracking; per-query identity resolution; `AsNoTracking()` is a no-op, there is no `AsTracking()` |
 | Query | Client evaluation in the final projection | ✅ | |
 | Query | Compiled queries (`EF.CompileAsyncQuery`) | ↻ | A plan cache keyed by expression shape; automatic build-time precompilation is planned, not built |
 | Query | Precompiled queries for NativeAOT (experimental in EF) | ⏭ | Planned core feature, not built yet. Queries already work under NativeAOT through the runtime translator |

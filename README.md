@@ -96,7 +96,7 @@ public sealed class ShopDb(MicroContextOptions<ShopDb> options, ITenant tenant) 
 - **Filters apply to every query of the entity:** top level, navigation joins, `Include`, subqueries, `FindAsync`, `ExecuteUpdateAsync` and `ExecuteDeleteAsync`. A required navigation to a filtered entity is an inner join, so rows whose principal is filtered out are not returned.
 - **Inserts are never filtered.** Set `TenantId` on new entities yourself.
 - **Entity writes are filtered only when you ask.** With `applyToWrites: true`, `UpdateAsync` and `DeleteAsync` add the filter to their WHERE clause, and a row outside it throws `MicroConcurrencyException`, the same as a missing row. The filter checks the row as stored, so `UpdateAsync` can still change `TenantId` itself; don't let callers set it. Filters without the flag (soft delete) don't apply to entity writes.
-- **`IgnoreQueryFilters()` applies to the whole query.** `IgnoreQueryFilters()` turns off every filter, and `IgnoreQueryFilters(["SoftDelete"])` the named ones, for every entity type in the query, even when called on a subquery or on one side of `Concat`/`Union`. A name that no entity type in the query has as a filter throws.
+- **`IgnoreQueryFilters()` applies to the whole query.** `IgnoreQueryFilters()` turns off every filter, and `IgnoreQueryFilters(["SoftDelete"])` the named ones, for every entity type in the query, even when called on a subquery or on one side of `Concat`/`Union`. With tenant filters, `IgnoreQueryFilters()` anywhere in a query removes tenant isolation for the whole query. A name that no entity type in the query has as a filter throws.
 
 ## Configuration classes
 

@@ -171,6 +171,8 @@ These come from the model builder, the translator and the write pipeline at run 
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
 | Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup, or project the elements into a class. |
 | `FindAsync(null)` throws `ArgumentNullException`; `FindAsync(new object?[] { null })` throws `ArgumentException` naming the key part. | |
+| A query combines queryables of different context instances (a captured `otherDb.Items`, a `Concat` with another instance's set). | Thrown before any SQL is sent, as in EF Core. Use one context instance per query. |
+| The non-generic `IQueryProvider.CreateQuery`/`Execute` (dynamic LINQ libraries). | `NotSupportedException`: use `CreateQuery<TElement>`/`Execute<TResult>` or the generic `Queryable` operators. |
 
 ### Values and materialization
 
@@ -209,3 +211,27 @@ These come from the model builder, the translator and the write pipeline at run 
 | 20102 | `Rarugitu.EfMicro.Database.Command.CommandError` | Error |
 | 20200, 20202, 20204 | `Rarugitu.EfMicro.Database.Transaction.TransactionStarted`, `TransactionCommitted`, `TransactionRolledBack` | Debug |
 | 20504 | `Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning` | Warning |
+| 20520 | `Rarugitu.EfMicro.Query.QueryCacheFullWarning` | Warning |
+
+Event 20101 for a query is written when its reader is closed: `Executed DbCommand (12ms, 30 rows read in 1215ms) [Parameters=[...], ...]`. `Elapsed` is the execution time (until the reader opened, as in EF Core), `TotalElapsed` the time until the reader was closed, which includes the time the caller spent between rows; `Rows` is the number of rows read. Writes log `Executed DbCommand (12ms, 1 rows)`. An error thrown while reading rows, rather than while executing the command, is not logged as a failed command.
+
+### Query caches
+
+Each context type keeps three caches: query plans, query shapes (which skip parameter extraction for warm queries) and `ExecuteUpdate`/`ExecuteDelete` plans. Each holds at most 10,000 entries and then evicts the least recently used ones; an evicted query is compiled again the next time it runs. The first time a cache has to evict, warning 20520 is logged once per cache and logger factory:
+
+> The query plan cache of 'App.ShopDb' reached its limit of 10000 entries: from now on the least recently used entries are evicted and compiled again when they are used. This usually means that queries put changing values into the expression tree, for example with Expression.Constant(value) in dynamically built queries, instead of capturing them in variables, which become parameters.
+
+Constants are part of a query's shape, so each distinct constant value gets its own plan. Capture changing values in variables (they become parameters) instead of building `Expression.Constant` nodes. `TagWith` text is not part of the shape.
+
+Metrics, on the `Rarugitu.EfMicro` meter:
+
+| Instrument | Type | Meaning |
+|---|---|---|
+| `rarugitu.efmicro.query.cache.entries` | observable up-down counter, `{entry}` | Current entries of each cache. |
+| `rarugitu.efmicro.query.cache.misses` | counter, `{miss}` | Misses. A `query_plan` or `write_plan` miss compiles a plan; a `query_shape` miss runs parameter extraction. |
+
+Both carry `rarugitu.efmicro.query.cache.kind` (`query_plan`, `query_shape`, `write_plan`), `rarugitu.efmicro.context` (the context type's full name) and `db.system.name`.
+
+### Spans and command metrics
+
+A command's span (`ActivitySource` `Rarugitu.EfMicro`) is current while the command executes, so the driver's span is its child. A query's span starts before its command executes, gets a `received-first-response` event when the reader opens, and ends when the reader is closed. Single-table queries are named `SELECT <table>` and carry `db.collection.name`; other queries are named `SELECT`. `db.client.operation.duration` is the execution time. On errors, `error.type` and `db.response.status_code` hold the database's error code (the SQLSTATE on PostgreSQL, the error number on SQL Server, e.g. `2627`); other exceptions give the exception type's full name in `error.type`.

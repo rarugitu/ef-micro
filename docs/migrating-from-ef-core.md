@@ -21,10 +21,10 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 | `OnConfiguring(DbContextOptionsBuilder)` | `OnConfiguring(MicroContextOptionsBuilder)` |
 | `OnModelCreating(ModelBuilder)`, `ConfigureConventions(ModelConfigurationBuilder)` | Same names, EF Micro's builder types. |
 | `services.AddDbContext<T>(o => o.UseNpgsql(cs))` | `services.AddMicroContext<T>(o => o.UseNpgsql(cs))` |
-| `AddDbContextFactory<T>()`, `IDbContextFactory<T>` | `AddMicroContextFactory<T>()`, `IMicroContextFactory<T>`. It registers only the factory, not the context itself: call `AddMicroContext<T>()` as well if you also inject `T`. |
+| `AddDbContextFactory<T>()`, `IDbContextFactory<T>` | `AddMicroContextFactory<T>()`, `IMicroContextFactory<T>`. As in EF Core 10, it also registers `T`, created through the factory (scoped, or transient with a transient factory), unless `T` is already registered. |
 | `AddDbContextPool<T>()` | Not needed: creating a context does no model work and allocates little (CTX-3). |
 | `UseNpgsql(connectionString / NpgsqlDataSource / DbConnection)` | Same three forms. |
-| `UseSqlServer(connectionString / DbConnection)` | Same. There is no `DbDataSource` overload for SQL Server. |
+| `UseSqlServer(connectionString / DbConnection)` | Same. There is no `DbDataSource` overload: Microsoft.Data.SqlClient has no `DbDataSource` of its own (SqlClient pools connections by connection string), and EF Core's `UseSqlServer` has none either. |
 | `UseSqlServer(…, o => o.CommandTimeout(30).MaxBatchSize(100))` | `o.CommandTimeout(30)`, `o.MaxBatchSize(100)`. There are no retrying execution strategies (`EnableRetryOnFailure`). |
 | `EnableSensitiveDataLogging()`, `UseLoggerFactory(…)` | Same. |
 | `AddInterceptors(DbCommandInterceptor)` | `AddInterceptors(IMicroCommandInterceptor)`: one interface for every command (queries, entity writes, `ExecuteUpdate`/`ExecuteDelete`). There are no connection, transaction or `SaveChanges` interceptors. |
@@ -36,10 +36,10 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 | EF Core | EF Micro |
 |---|---|
 | DataAnnotations: `[Key]`, `[PrimaryKey]`, `[Keyless]`, `[Table]`, `[Column]`, `[NotMapped]`, `[Required]`, `[MaxLength]`, `[StringLength]`, `[Precision]`, `[Unicode]`, `[Timestamp]`, `[ConcurrencyCheck]`, `[DatabaseGenerated]`, `[ForeignKey]`, `[InverseProperty]`, `[ComplexType]` | Same attributes. |
-| `modelBuilder.Entity<T>()` | Same. There is no non-generic `Entity(Type)`. |
+| `modelBuilder.Entity<T>()` | Same. There is no non-generic `Entity(Type)`: it would need runtime generic instantiation, which isn't NativeAOT-safe. |
 | `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRequired`, `HasConversion`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedNever/OnAdd/OnAddOrUpdate`, `ComplexProperty`, `HasOne`/`HasMany`/`WithOne`/`WithMany`, `HasForeignKey`, `HasPrincipalKey`, `HasQueryFilter`, `HasTrigger`, `HasDefaultSchema`, `Ignore` | Same names. |
 | `OwnsOne` | `ComplexProperty`, or `[ComplexType]` on the class. `OwnsMany` has no equivalent: map a dependent entity type. |
-| Schema-only configuration: `HasIndex`, `HasDefaultValue`, `HasDefaultValueSql`, `HasComputedColumnSql`, `HasCheckConstraint`, `HasComment`, `HasSequence`, `HasData`, `OnDelete` | Not available; remove it, the database already has the schema. Where it said that the database generates a value, say so with `ValueGeneratedOnAdd()` (defaults) or `ValueGeneratedOnAddOrUpdate()` (computed columns). |
+| Schema-only configuration: `HasIndex`, `HasDefaultValue`, `HasDefaultValueSql`, `HasComputedColumnSql`, `HasCheckConstraint`, `HasComment`, `HasSequence`, `HasData`, `OnDelete` | Not available: EF Micro creates no schema. Keep it in the EF Core model that owns your migrations, and leave it out of the EF Micro model. Where it said that the database generates a value, say so with `ValueGeneratedOnAdd()` (defaults) or `ValueGeneratedOnAddOrUpdate()` (computed columns). |
 | `ApplyConfiguration(new X())` | Same. Applying the same class to the same entity type twice runs it once. |
 | `ApplyConfigurationsFromAssembly(…)` | Remove it: the source generator applies the configuration classes for you (see [Configuration classes](#configuration-classes)). |
 | `IModelCacheKeyFactory` | Not available: the model is built once per context type, provider and naming convention. |
@@ -52,14 +52,16 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 | `ToListAsync`, `ToArrayAsync`, `ToDictionaryAsync`, `AsAsyncEnumerable`, `ForEachAsync`, `First/FirstOrDefault/Single/SingleOrDefault/Last/LastOrDefaultAsync`, `Any/All/ContainsAsync`, `Count/LongCountAsync`, `Sum/Average/Min/MaxAsync` | Same names. |
 | `Include`, `ThenInclude`, filtered Include, `AsSplitQuery`, `AsSingleQuery`, `TagWith`, `ToQueryString` | Same. |
 | `IgnoreQueryFilters()`, `IgnoreQueryFilters(["SoftDelete"])` | Same, but always for the whole query, and unknown names throw ([README](../README.md#query-filters)). |
-| `AsNoTracking()`, `AsNoTrackingWithIdentityResolution()`, `AsTracking()` | Remove them. Results are never tracked, and identity is resolved within each query (as with `AsNoTrackingWithIdentityResolution`). |
+| `AsNoTracking()` | Available as a no-op, so existing code compiles. Results are never tracked. |
+| `AsNoTrackingWithIdentityResolution()`, `AsTracking()` | Not available; remove them. Identity is always resolved within each query (as with `AsNoTrackingWithIdentityResolution`), and no query can track. |
 | `Find`/`FindAsync` | `FindAsync` only; it always queries the database. `FindAsync(null)` and a null key part throw. |
 | `EF.Functions.Like` | `MicroFunctions.Like` |
 | Other `EF.Functions`, `EF.Property` | Not available (provider functions are planned, PRV-4). |
 | `FromSql`, `FromSqlRaw`, `SqlQuery`, `ExecuteSql` | Planned for V2. Until then, run SQL through Dapper or ADO.NET on the same connection and transaction (`UseTransaction`). |
 | `EF.CompileQuery`, `EF.CompileAsyncQuery`, compiled models | Not available. Query plans are cached by shape; build-time precompilation is planned. |
 | `.ToArray()` inside a projection | `ToList()` or `ToHashSet()`. |
-| Non-generic `IQueryProvider.CreateQuery(Expression)` and `Execute(Expression)` | They throw `NotSupportedException`; use the generic LINQ operators. |
+| Non-generic `IQueryProvider.CreateQuery(Expression)` and `Execute(Expression)` | They throw `NotSupportedException` (runtime generic instantiation isn't NativeAOT-safe). Use `CreateQuery<TElement>(Expression)`, `Execute<TResult>(Expression)` or the generic `Queryable` operators. Dynamic LINQ libraries that build queries with the non-generic calls are not supported. |
+| A query that combines queryables of two context instances | Throws `InvalidOperationException` before any SQL is sent, as in EF Core. |
 
 The list of translated members and operators per provider is in [providers.md](providers.md). Anything that can't be translated throws, except in the final projection, which may run client code.
 
@@ -103,9 +105,7 @@ Left out by design (PRD §3):
 Not available now:
 
 - Raw SQL (V2), provider-specific functions (PRV-4), precompiled queries.
-- `AsNoTracking()` as a no-op, the non-generic `Entity(Type)`, schema-only builder APIs, a `DbDataSource` overload for SQL Server. Remove the calls when porting.
-- `AddMicroContextFactory<T>()` doesn't register `T` itself.
-- An `IQueryable` from one context instance, captured in a query run by another instance, runs on the executing context; EF Core throws. Don't mix contexts in one query.
+- The non-generic `ModelBuilder.Entity(Type)` and `IQueryProvider.CreateQuery`/`Execute` (not NativeAOT-safe), schema-only builder APIs (no schema creation), a `DbDataSource` overload for SQL Server (SqlClient has none), `AsTracking()`. Remove the calls when porting.
 
 ## Behavior differences
 
@@ -120,6 +120,7 @@ Not available now:
 - **PostgreSQL `DateTime`**: `timestamp with time zone` takes `Utc` values (`Local` is converted, `Unspecified` throws); `timestamp without time zone` rejects `Utc` ([providers.md](providers.md#postgresql-datetime-rules)).
 - **The model is built once**, from the first context instance. Instance values read in `OnModelCreating` (other than in query filters) are the first instance's.
 - **Concurrent operations** on one context are allowed outside a transaction (each uses its own pooled connection) and throw inside one.
+- **Diagnostics:** the query log line gives the execution time like EF Core's, plus the rows read and the total time; single-table query spans are named `SELECT <table>`; `error.type` is the database's error code. Event IDs, metrics and the query cache warning are in [diagnostics.md](diagnostics.md#log-events).
 
 ## Configuration classes
 
