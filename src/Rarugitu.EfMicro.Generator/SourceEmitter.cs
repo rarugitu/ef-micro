@@ -71,16 +71,16 @@ namespace Rarugitu.EfMicro.Generator
         /// Registers the value types that queries may project into collections. The statically typed calls make NativeAOT
         /// compile the collection code for each type (see <see cref="CollectionElementExtractor"/>).
         /// </summary>
-        public static string EmitCollectionElements(EquatableArray<string> elementTypes)
+        public static string EmitCollectionElements(CollectionElementsModel elements)
         {
-            var sb = Header([]);
+            var sb = Header(elements.SuppressedDiagnostics);
             sb.Append(ClassAttributes);
             sb.Append("    internal static class CollectionElementInfo\n");
             sb.Append("    {\n");
             sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
             sb.Append("        internal static void Register()\n");
             sb.Append("        {\n");
-            foreach (var type in elementTypes)
+            foreach (var type in elements.Types)
             {
                 sb.Append("            ").Append(Internal).Append("GeneratedCodeRegistry.RegisterCollectionElement<").Append(type).Append(">();\n");
             }

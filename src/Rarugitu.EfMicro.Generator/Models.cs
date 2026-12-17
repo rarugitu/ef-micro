@@ -156,4 +156,13 @@ namespace Rarugitu.EfMicro.Generator
 
     /// <summary>A configuration class the generator applies to a context, and the entity types it applies it for.</summary>
     internal sealed record AppliedConfiguration(ConfigurationModel Configuration, EquatableArray<string> EntityTypes) : IEquatable<AppliedConfiguration>;
+
+    /// <summary>
+    /// Value types a query may project into collections (<c>typeof</c> names), and the experimental or obsolete diagnostic
+    /// IDs naming them raises (G-1, G-2).
+    /// </summary>
+    internal sealed record CollectionElementsModel(EquatableArray<string> Types, EquatableArray<string> SuppressedDiagnostics) : IEquatable<CollectionElementsModel>
+    {
+        public static CollectionElementsModel Empty { get; } = new(EquatableArray<string>.Empty, EquatableArray<string>.Empty);
+    }
 }

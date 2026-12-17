@@ -68,6 +68,21 @@ namespace Rarugitu.EfMicro.Generator
         /// Whether generated code (another file of the same assembly) can name <paramref name="type"/>: it is accessible to the
         /// assembly, no part of it is a <c>file</c>-local type (G-1), and no part is <c>[Obsolete(error: true)]</c>.
         /// </summary>
+        /// <summary>Whether a type parameter appears anywhere in the type's name: its type arguments, element types, or containing types.</summary>
+        public static bool ContainsTypeParameter(ITypeSymbol type)
+            => type switch
+            {
+                ITypeParameterSymbol => true,
+                IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
+                IPointerTypeSymbol pointer => ContainsTypeParameter(pointer.PointedAtType),
+                INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is { } containing && ContainsTypeParameter(containing)),
+                _ => false,
+            };
+
+        /// <summary>Whether the type declares an instance constructor with parameters (a primary constructor included).</summary>
+        public static bool HasConstructorWithParameters(INamedTypeSymbol type)
+            => type.InstanceConstructors.Any(c => c.Parameters.Length > 0 && !c.IsImplicitlyDeclared);
+
         public static bool CanBeNamed(ITypeSymbol type, Compilation compilation)
             => compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) && !ContainsUnnameablePart(type);
 
@@ -96,6 +111,29 @@ namespace Rarugitu.EfMicro.Generator
                     return named.ContainingType is { } containing && ContainsUnnameablePart(containing);
                 default:
                     return false;
+            }
+        }
+
+        /// <summary>
+        /// <see cref="CollectSuppressions(ISymbol?, ISet{string})"/> for the base types of <paramref name="type"/>, which
+        /// generated accessors name as the declaring type of inherited members, and for the constraint types of generic base
+        /// classes, which generic accessor classes repeat (G-1, M-4).
+        /// </summary>
+        public static void CollectBaseTypeSuppressions(INamedTypeSymbol type, ISet<string> ids)
+        {
+            for (var baseType = type.BaseType; baseType is not null && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); baseType = baseType.BaseType)
+            {
+                CollectSuppressions(baseType, ids);
+                for (var current = baseType.OriginalDefinition; current is not null; current = current.ContainingType)
+                {
+                    foreach (var parameter in current.TypeParameters)
+                    {
+                        foreach (var constraint in parameter.ConstraintTypes)
+                        {
+                            CollectSuppressions(constraint, ids);
+                        }
+                    }
+                }
             }
         }
 

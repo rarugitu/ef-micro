@@ -94,14 +94,16 @@ namespace Rarugitu.EfMicro.Generator
                 .CreateSyntaxProvider(
                     static (node, _) => CollectionElementExtractor.IsCandidate(node),
                     static (syntaxContext, cancellationToken) => CollectionElementExtractor.Extract(syntaxContext, cancellationToken))
-                .Where(static types => types.Count > 0)
+                .Where(static model => model.Types.Count > 0)
                 .Collect()
-                .Select(static (found, _) => found.SelectMany(types => types).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray())
+                .Select(static (found, _) => new CollectionElementsModel(
+                    found.SelectMany(m => m.Types).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray(),
+                    found.SelectMany(m => m.SuppressedDiagnostics).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToEquatableArray()))
                 .Combine(enabled);
 
             context.RegisterSourceOutput(collectionElements, static (spc, pair) =>
             {
-                if (pair.Right && pair.Left.Count > 0)
+                if (pair.Right && pair.Left.Types.Count > 0)
                 {
                     spc.AddSource(SourceEmitter.CollectionElementsHintName, SourceEmitter.EmitCollectionElements(pair.Left));
                 }
