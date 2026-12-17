@@ -93,3 +93,14 @@ belong in PRD §11.
   `System.` (the generator's `SymbolHelpers.IsInSystemNamespace` rule), so `namespace SystemsDomain` types are
   navigation targets again.
 - **Docs:** none needed beyond the changelog (behavior now matches the docs).
+
+## M-5 Class-level `[NotMapped]` is ignored
+
+- **Fix:** a class with `[NotMapped]` (inherited attribute lookup) is excluded like `modelBuilder.Ignore<T>()`: an
+  entity type added by a `MicroSet<T>` property is removed at finalization, and navigations (reference or collection)
+  and complex-shaped properties of that type are ignored. Fluent API configuration of the type (`Entity<T>()`,
+  `ApplyConfiguration`, which now marks `EntityType.IsConfiguredExplicitly` in the `EntityTypeBuilder` constructor)
+  wins over the attribute, as in EF Core. Value-converted scalar properties of a `[NotMapped]` type are not affected.
+- The generator still emits accessors for such types (harmless, unused); it was not changed.
+- **Docs:** PRD MAP-2 already lists `[NotMapped]`; the README/MAP-2 text can add "on a property or a class (the class
+  is excluded unless configured with `Entity<T>()`)". Same as EF Core.

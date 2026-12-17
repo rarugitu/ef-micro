@@ -249,6 +249,9 @@ internal sealed class EntityType : TypeBase, IEntityType
     // ----- configuration -----
     public string? SetName { get; set; }
 
+    /// <summary>Whether the Fluent API configured the type (<c>Entity&lt;T&gt;()</c>), which wins over a class-level <c>[NotMapped]</c>.</summary>
+    public bool IsConfiguredExplicitly { get; set; }
+
     public string? ConfiguredTableName { get; set; }
 
     public string? ConfiguredSchema { get; set; }

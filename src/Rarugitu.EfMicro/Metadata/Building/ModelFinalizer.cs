@@ -38,6 +38,16 @@ internal sealed class ModelFinalizer
 
     private void Run()
     {
+        // M-5 (MAP-2): a class marked [NotMapped] is excluded like Ignore<T>(), unless it is configured with
+        // Entity<T>() / ApplyConfiguration (Fluent API wins over data annotations, as in EF Core).
+        foreach (var entityType in _model.EntityTypeList)
+        {
+            if (!entityType.IsConfiguredExplicitly && IsNotMappedType(entityType.ClrType))
+            {
+                _model.IgnoredTypes.Add(entityType.ClrType);
+            }
+        }
+
         foreach (var ignored in _model.IgnoredTypes)
         {
             _model.RemoveEntityType(ignored);
@@ -169,6 +179,11 @@ internal sealed class ModelFinalizer
             return IsComputed(owner, member) ? MemberKind.Ignored : MemberKind.Scalar;
         }
 
+        if (IsNotMappedType(TypeDiscovery.TryGetCollectionElementType(member.ClrType, out var notMappedElement) ? notMappedElement : type))
+        {
+            return MemberKind.Ignored;
+        }
+
         if (IsComplexType(type))
         {
             return IsComputed(owner, member) ? MemberKind.Ignored : MemberKind.Complex;
@@ -227,6 +242,11 @@ internal sealed class ModelFinalizer
            && !IsInSystemNamespace(type)
            && !IsComplexType(type)
            && !IsScalarType(type);
+
+    /// <summary>A class with <c>[NotMapped]</c> that is not configured with the Fluent API (M-5).</summary>
+    private bool IsNotMappedType(Type type)
+        => type.IsDefined(typeof(NotMappedAttribute), inherit: true)
+           && _model.FindEntityTypeInternal(type) is not { IsConfiguredExplicitly: true };
 
     /// <summary>BCL types: the <c>System</c> namespace and its children only (M-6: not <c>SystemsDomain</c>), as the generator.</summary>
     private static bool IsInSystemNamespace(Type type)
