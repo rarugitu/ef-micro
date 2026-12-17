@@ -1232,7 +1232,8 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// <c>collection.Contains(item)</c>: a local collection parameter becomes <c>IN</c> rendered per execution (QRY-9), a
-    /// literal array becomes <c>IN</c> with constants, a query becomes <c>IN (subquery)</c> or <c>EXISTS</c>.
+    /// literal array becomes <c>IN</c> with constants (sent as one collection parameter when they could carry user data,
+    /// S-5), a query becomes <c>IN (subquery)</c> or <c>EXISTS</c>.
     /// </summary>
     private SqlExpression TranslateContains(Expression source, Expression item, Expression origin)
     {

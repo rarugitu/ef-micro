@@ -19,7 +19,7 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
     private static readonly TypeMapping Long = new LongTypeMapping("bigint");
     private static readonly TypeMapping Float = new FloatTypeMapping("real");
     private static readonly TypeMapping Double = new DoubleTypeMapping("double precision");
-    private static readonly TypeMapping Text = new StringTypeMapping("text", unicode: true);
+    private static readonly TypeMapping Text = new NpgsqlStringTypeMapping("text");
     private static readonly TypeMapping Guid = new NpgsqlGuidTypeMapping();
     private static readonly TypeMapping Bytea = new NpgsqlByteArrayTypeMapping();
     private static readonly TypeMapping DateTime = new NpgsqlDateTimeTypeMapping();
@@ -76,7 +76,7 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
 
         if (type == typeof(string))
         {
-            return info.Size is { } size ? new StringTypeMapping($"character varying({size})", size: size, unicode: true) : Text;
+            return info.Size is { } size ? new NpgsqlStringTypeMapping($"character varying({size})", size) : Text;
         }
 
         // Types PostgreSQL has no native column type for are stored through a wider type (MAP-9).
@@ -88,6 +88,35 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
 
         return null;
     }
+}
+
+/// <summary>
+/// PostgreSQL strings. Values are sent as parameters (S-5); the literals still rendered (LIKE pattern pieces, enum names
+/// stored as strings, <c>ToQueryString</c>) are safe whatever <c>standard_conforming_strings</c> is: a string holding a
+/// backslash is written as an escape string <c>E'...'</c> with the backslashes doubled, so it is never read as an escape.
+/// </summary>
+[Experimental("EFMICRO001")]
+internal sealed class NpgsqlStringTypeMapping : StringTypeMapping
+{
+    public NpgsqlStringTypeMapping(string storeType, int? size = null)
+        : base(storeType, size: size, unicode: true)
+    {
+    }
+
+    private NpgsqlStringTypeMapping(TypeMappingParameters parameters)
+        : base(parameters)
+    {
+    }
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlStringTypeMapping(parameters);
+
+    protected override string GenerateNonNullSqlLiteral(object value) => Quote((string)value);
+
+    /// <summary>A PostgreSQL string literal with the same value under either <c>standard_conforming_strings</c> setting.</summary>
+    internal static string Quote(string value)
+        => value.Contains('\\', StringComparison.Ordinal)
+            ? "E'" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal) + "'"
+            : "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 }
 
 [Experimental("EFMICRO001")]
@@ -123,7 +152,8 @@ internal sealed class NpgsqlByteArrayTypeMapping : ByteArrayTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlByteArrayTypeMapping(parameters);
 
-    protected override string GenerateNonNullSqlLiteral(object value) => $"'\\x{Convert.ToHexString((byte[])value)}'::bytea";
+    /// <summary>An escape string, so the <c>\x</c> prefix means the same whatever <c>standard_conforming_strings</c> is.</summary>
+    protected override string GenerateNonNullSqlLiteral(object value) => $"E'\\\\x{Convert.ToHexString((byte[])value)}'::bytea";
 }
 
 /// <summary>

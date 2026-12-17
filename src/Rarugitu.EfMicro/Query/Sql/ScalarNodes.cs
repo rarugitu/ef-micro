@@ -40,14 +40,24 @@ public sealed class SqlParameterExpression(string name, Type type, TypeMapping? 
     protected internal override SqlExpression VisitChildren(SqlExpressionVisitor visitor) => this;
 }
 
-/// <summary>A literal value written in the query (QRY-9).</summary>
+/// <summary>
+/// A constant value of the query (QRY-9). Constants of value types that could carry user data (strings, binary,
+/// date/time, <see cref="Guid"/>, <see langword="decimal"/>) are sent as parameters when the plan is compiled (S-5); the
+/// others (null, booleans, numbers, enums) are rendered as literals.
+/// </summary>
 [Experimental("EFMICRO001")]
 public sealed class SqlConstantExpression(object? value, Type type, TypeMapping? typeMapping)
     : SqlExpression(type, typeMapping)
 {
     public object? Value { get; } = value;
 
-    public SqlConstantExpression WithTypeMapping(TypeMapping? mapping) => new(Value, Type, mapping);
+    /// <summary>
+    /// A constant the translator itself adds (such as the 0 of <c>COALESCE(SUM(x), 0)</c>): always rendered as a literal,
+    /// never sent as a parameter.
+    /// </summary>
+    internal bool IsInline { get; init; }
+
+    public SqlConstantExpression WithTypeMapping(TypeMapping? mapping) => new(Value, Type, mapping) { IsInline = IsInline };
 
     protected internal override SqlExpression Accept(SqlExpressionVisitor visitor) => visitor.VisitConstant(this);
 

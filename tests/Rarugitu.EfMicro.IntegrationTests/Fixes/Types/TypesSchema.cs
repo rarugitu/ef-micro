@@ -33,6 +33,26 @@ public static class TypesSchema
             (1, 1.23, 10, 0.125),
             (2, 2.50, 3, 2.5),
             (3, 0.00, 7, 1024.0625);
+        CREATE TABLE "TypesValues" (
+            "Id" integer PRIMARY KEY,
+            "Text" text NOT NULL,
+            "Code" character varying(1) NOT NULL,
+            "Data" bytea NOT NULL,
+            "At" timestamp with time zone NOT NULL,
+            "AtOffset" timestamp with time zone NOT NULL,
+            "Day" date NOT NULL,
+            "Time" time NOT NULL,
+            "Span" interval NOT NULL,
+            "Uid" uuid NOT NULL,
+            "Amount" numeric(18,4) NOT NULL
+        );
+        INSERT INTO "TypesValues" VALUES
+            (1, 'alpha', 'a', decode('cafe', 'hex'), '2031-02-03T04:05:06Z', '2031-02-03T04:05:06Z', '2031-02-03', '04:05:06', '01:00:00',
+             '4f9a2c1e-0000-4000-8000-000000000001', 10.5),
+            (2, 'it''s a \ back', 'b', decode('0102', 'hex'), '2031-02-03T04:05:06.5Z', '2031-02-03T07:05:06+02:00', '2031-02-04', '04:05:06.25', '02:00:30',
+             '4f9a2c1e-0000-4000-8000-000000000002', 1.2345);
+        CREATE TABLE "TypesVictims" ("Id" integer PRIMARY KEY);
+        INSERT INTO "TypesVictims" VALUES (1);
         """;
 
     public const string SqlServer = """
@@ -70,5 +90,25 @@ public static class TypesSchema
             (2, 2.50, 3, 2.5),
             (3, 0.00, 7, 1024.0625);
         SET IDENTITY_INSERT [TypesDecimals] OFF;
+        GO
+        CREATE TABLE [TypesValues] (
+            [Id] int PRIMARY KEY,
+            [Text] nvarchar(max) NOT NULL,
+            [Code] nvarchar(1) NOT NULL,
+            [Data] varbinary(max) NOT NULL,
+            [At] datetime2 NOT NULL,
+            [AtOffset] datetimeoffset NOT NULL,
+            [Day] date NOT NULL,
+            [Time] time NOT NULL,
+            [Span] time NOT NULL,
+            [Uid] uniqueidentifier NOT NULL,
+            [Amount] decimal(18,4) NOT NULL
+        );
+        GO
+        INSERT INTO [TypesValues] VALUES
+            (1, N'alpha', N'a', 0xCAFE, '2031-02-03T04:05:06', '2031-02-03T04:05:06+00:00', '2031-02-03', '04:05:06', '01:00:00',
+             '4f9a2c1e-0000-4000-8000-000000000001', 10.5),
+            (2, N'it''s a \ back', N'b', 0x0102, '2031-02-03T04:05:06.5', '2031-02-03T07:05:06+02:00', '2031-02-04', '04:05:06.25', '02:00:30',
+             '4f9a2c1e-0000-4000-8000-000000000002', 1.2345);
         """;
 }

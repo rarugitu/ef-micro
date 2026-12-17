@@ -12,9 +12,11 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Where_with_bool_column_and_literal),
             """
+            -- @__0='x'
+
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."IsActive" AND "a"."Name" = 'x'
+            WHERE "a"."IsActive" AND "a"."Name" = @__0
             """);
 
     [Fact]
@@ -74,9 +76,11 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Negated_conjunction_uses_De_Morgan_with_null_checks),
             """
+            -- @__0='PL'
+
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."Country" <> 'PL' OR "a"."Country" IS NULL OR "a"."Rating" <= 3 OR "a"."Rating" IS NULL
+            WHERE "a"."Country" <> @__0 OR "a"."Country" IS NULL OR "a"."Rating" <= 3 OR "a"."Rating" IS NULL
             """);
 
     [Fact]
@@ -143,9 +147,11 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Contains_on_literal_array_uses_constants),
             """
+            -- @__0='{PL,DE}'
+
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."Country" IN ('PL', 'DE')
+            WHERE ("a"."Country" = ANY (@__0) OR ("a"."Country" IS NULL AND array_position(@__0, NULL) IS NOT NULL))
             """);
 
     [Fact]
@@ -184,10 +190,11 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(String_matching_escapes_parameters_and_literals),
             """
             -- @__name_0_contains='%a\%b\_c[d%'
+            -- @__0='ab%'
 
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."Name" LIKE @__name_0_contains AND "a"."Name" LIKE 'ab%' AND right("a"."Country", length("a"."Name")) = "a"."Name"
+            WHERE "a"."Name" LIKE @__name_0_contains AND "a"."Name" LIKE @__0 AND right("a"."Country", length("a"."Name")) = "a"."Name"
             """);
 
     [Fact]
@@ -196,7 +203,12 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(String_functions_and_concatenation),
             """
-            SELECT upper("a"."Name") AS "U", length("a"."Name") AS "L", substring("a"."Name", 2, 2) AS "S", strpos("a"."Name", 'x') - 1 AS "I", replace("a"."Name", 'a', 'b') AS "R", btrim("a"."Name") AS "T", COALESCE("a"."Country" IS NULL OR "a"."Country" = '', FALSE) AS "E", "a"."Name" || '-' || COALESCE("a"."Country", '') || CAST("a"."Id" AS text) AS "C"
+            -- @__0='x'
+            -- @__1='a'
+            -- @__2='b'
+            -- @__3='-'
+
+            SELECT upper("a"."Name") AS "U", length("a"."Name") AS "L", substring("a"."Name", 2, 2) AS "S", strpos("a"."Name", @__0) - 1 AS "I", replace("a"."Name", @__1, @__2) AS "R", btrim("a"."Name") AS "T", COALESCE("a"."Country" IS NULL OR "a"."Country" = '', FALSE) AS "E", "a"."Name" || @__3 || COALESCE("a"."Country", '') || CAST("a"."Id" AS text) AS "C"
             FROM "Authors" AS "a"
             """);
 
@@ -207,8 +219,9 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(Math_functions),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='10'
 
-            SELECT abs("b"."Price") AS "A", round("b"."Price", 1) AS "R", floor("b"."Price") AS "F", GREATEST("b"."Price", 10.0) AS "M"
+            SELECT abs("b"."Price") AS "A", round("b"."Price", 1) AS "R", floor("b"."Price") AS "F", GREATEST("b"."Price", @__0) AS "M"
             FROM "Books" AS "b"
             WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
             """);
@@ -244,9 +257,11 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Like_function),
             """
+            -- @__0='%x%'
+
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."Name" LIKE '%x%'
+            WHERE "a"."Name" LIKE @__0
             """);
 
     [Fact]
@@ -268,9 +283,13 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Coalesce_and_conditional),
             """
-            SELECT COALESCE("a"."Country", 'none') AS "N", CASE
-                WHEN "a"."Rating" > 3 THEN 'good'
-                ELSE 'bad'
+            -- @__0='none'
+            -- @__1='good'
+            -- @__2='bad'
+
+            SELECT COALESCE("a"."Country", @__0) AS "N", CASE
+                WHEN "a"."Rating" > 3 THEN @__1
+                ELSE @__2
             END AS "C"
             FROM "Authors" AS "a"
             """);
@@ -407,11 +426,12 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(Reference_navigation_in_where_is_an_inner_join),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='x'
 
             SELECT "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
             FROM "Books" AS "b"
             INNER JOIN "Authors" AS "a" ON "b"."AuthorId" = "a"."Id"
-            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "a"."Name" = 'x'
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "a"."Name" = @__0
             """);
 
     [Fact]
@@ -438,13 +458,14 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(Collection_navigation_any_is_EXISTS),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='10'
 
             SELECT "a"."Id", "a"."Name", "a"."Country", "a"."IsActive", "a"."IsVip", "a"."Rating", "a"."Born", "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
             WHERE EXISTS (
                 SELECT 1
                 FROM "Books" AS "b"
-                WHERE "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 10.0
+                WHERE "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > @__0
             )
             """);
 
@@ -503,6 +524,7 @@ public sealed class PostgreSqlQuerySqlTests
             """
             -- @__p_0='5'
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='5'
 
             SELECT "a0"."Id", "a0"."Name", "a0"."Country", "a0"."IsActive", "a0"."IsVip", "a0"."Rating", "a0"."Born", "a0"."Contact_Email", "a0"."Contact_Phone", "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
             FROM (
@@ -511,7 +533,7 @@ public sealed class PostgreSqlQuerySqlTests
                 ORDER BY "a"."Name", "a"."Id"
                 LIMIT @__p_0
             ) AS "a0"
-            LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 5.0
+            LEFT JOIN "Books" AS "b" ON "a0"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > @__0
             ORDER BY "a0"."Name", "a0"."Id", "b"."Title", "b"."Id"
             """);
 
@@ -599,9 +621,10 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(GroupBy_with_aggregates_and_conditional_count),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='10'
 
             SELECT "b"."AuthorId", COUNT(*)::int AS "Count", MAX("b"."Price") AS "Max", COUNT(CASE
-                WHEN "b"."Price" < 10.0 THEN 1
+                WHEN "b"."Price" < @__0 THEN 1
             END)::int AS "Cheap"
             FROM "Books" AS "b"
             WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
@@ -664,10 +687,11 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(Collection_projection),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='1'
 
             SELECT "a"."Name", "a"."Id", "b"."Id", "b"."Title"
             FROM "Authors" AS "a"
-            LEFT JOIN "Books" AS "b" ON "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 1.0
+            LEFT JOIN "Books" AS "b" ON "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > @__0
             ORDER BY "a"."Id", "b"."Id"
             """);
 
@@ -728,10 +752,11 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(SelectMany_with_filtered_navigation_and_result_selector),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='3'
 
             SELECT "a"."Name", "b"."Title"
             FROM "Authors" AS "a"
-            INNER JOIN "Books" AS "b" ON "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 3.0
+            INNER JOIN "Books" AS "b" ON "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > @__0
             """);
 
     [Fact]
@@ -863,9 +888,11 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Complex_type_member_and_projection),
             """
+            -- @__0='x'
+
             SELECT "a"."Contact_Email", "a"."Contact_Phone"
             FROM "Authors" AS "a"
-            WHERE "a"."Contact_Email" = 'x'
+            WHERE "a"."Contact_Email" = @__0
             """);
 
     [Fact]
@@ -1020,9 +1047,10 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(ExecuteDelete_applies_filters),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='5'
 
             DELETE FROM "Books" AS "b"
-            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" < 5.0;
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" < @__0;
             """);
 
     [Fact]
@@ -1032,10 +1060,11 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(ExecuteDelete_with_navigation),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='x'
 
             DELETE FROM "Books" AS "b"
             USING "Authors" AS "a"
-            WHERE "b"."AuthorId" = "a"."Id" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "a"."Name" = 'x';
+            WHERE "b"."AuthorId" = "a"."Id" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "a"."Name" = @__0;
             """);
 
     [Fact]
@@ -1071,13 +1100,16 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Concat_keeps_constant_members_per_branch),
             """
+            -- @__0='first'
+            -- @__1='second'
+
             SELECT "a1"."Id", "a1"."Kind"
             FROM (
-                SELECT "a"."Id", 'first' AS "Kind"
+                SELECT "a"."Id", @__0 AS "Kind"
                 FROM "Authors" AS "a"
                 WHERE "a"."Id" = 1
                 UNION ALL
-                SELECT "a0"."Id", 'second' AS "Kind"
+                SELECT "a0"."Id", @__1 AS "Kind"
                 FROM "Authors" AS "a0"
                 WHERE "a0"."Id" = 2
             ) AS "a1"
@@ -1378,10 +1410,11 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(DateTime_UTC_literal),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='2020-01-01T00:00:00Z'
 
             SELECT "b"."Id"
             FROM "Books" AS "b"
-            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."PublishedAt" > TIMESTAMPTZ '2020-01-01 00:00:00Z'
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."PublishedAt" > @__0
             """);
 
     [Fact]
@@ -1566,9 +1599,10 @@ public sealed class PostgreSqlQuerySqlTests
             """
             -- @__Value_0='9.5'
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='!'
 
             UPDATE "Books" AS "b"
-            SET "Price" = @__Value_0, "Title" = "b"."Title" || '!'
+            SET "Price" = @__Value_0, "Title" = "b"."Title" || @__0
             WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Pages" > 3;
             """);
 
@@ -1634,9 +1668,12 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(Converted_bool_negated_and_in_conditional_projection),
             """
+            -- @__0='vip'
+            -- @__1='regular'
+
             SELECT "a"."IsVip" <> 1 AS "NotVip", CASE
-                WHEN "a"."IsVip" = 1 THEN 'vip'
-                ELSE 'regular'
+                WHEN "a"."IsVip" = 1 THEN @__0
+                ELSE @__1
             END AS "Label"
             FROM "Authors" AS "a"
             """);
@@ -1711,11 +1748,12 @@ public sealed class PostgreSqlQuerySqlTests
             nameof(Count_with_predicate_over_navigation),
             """
             -- @__ef_filter_TenantId_0='1'
+            -- @__0='10'
 
             SELECT (
                 SELECT COUNT(*)::int
                 FROM "Books" AS "b"
-                WHERE "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > 10.0
+                WHERE "a"."Id" = "b"."AuthorId" AND NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND "b"."Price" > @__0
             )
             FROM "Authors" AS "a"
             """);

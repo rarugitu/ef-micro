@@ -210,13 +210,19 @@ public abstract partial class QrySpecTests
         var secret = "Zebra-Secret-7731";
 
         var parameterized = db.Customers.Where(c => c.Name == secret).ToQueryString();
-        var literal = db.Customers.Where(c => c.Name == "Alice").ToQueryString();
+        var stringLiteral = db.Customers.Where(c => c.Name == "Alice").ToQueryString();
+        var numberLiteral = db.Customers.Where(c => c.Id == 4242).ToQueryString();
 
         Assert.Contains("SELECT", parameterized, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Customers", parameterized);
         Assert.DoesNotContain(secret, SqlBody(parameterized));
         Assert.Matches(ParameterMarker, SqlBody(parameterized));
-        Assert.Contains("'Alice'", SqlBody(literal));
+
+        // S-5: string (and other user-data) constants are sent as parameters too; numbers stay literals.
+        Assert.DoesNotContain("Alice", SqlBody(stringLiteral));
+        Assert.Matches(ParameterMarker, SqlBody(stringLiteral));
+        Assert.Contains("4242", SqlBody(numberLiteral));
+        Assert.DoesNotMatch(ParameterMarker, SqlBody(numberLiteral));
         Assert.Empty(await db.Customers.Where(c => c.Name == secret).ToListAsync(Ct));
     }
 

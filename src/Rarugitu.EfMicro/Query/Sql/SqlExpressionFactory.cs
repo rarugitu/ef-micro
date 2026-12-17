@@ -208,7 +208,8 @@ public class SqlExpressionFactory
         operand = ApplyDefaultTypeMapping(operand);
         var type = Nullable.GetUnderlyingType(resultType) ?? resultType;
         var sum = Function("SUM", [operand], resultType, operand.TypeMapping);
-        return Function("COALESCE", [sum, Constant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping)], resultType, operand.TypeMapping, isNullable: false);
+        var zero = Constant(System.Convert.ChangeType(0, type, System.Globalization.CultureInfo.InvariantCulture), type, operand.TypeMapping);
+        return Function("COALESCE", [sum, new SqlConstantExpression(zero.Value, zero.Type, zero.TypeMapping) { IsInline = true }], resultType, operand.TypeMapping, isNullable: false);
     }
 
     /// <summary><c>AVG</c> over a floating-point value (integers are cast first, as SQL averages them as integers).</summary>

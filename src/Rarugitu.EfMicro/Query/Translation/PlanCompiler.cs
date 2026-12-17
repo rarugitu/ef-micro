@@ -88,6 +88,7 @@ internal sealed class PlanCompiler
 
         var provider = _context.Provider;
         var statements = new StatementPlan[_statements.Count];
+        var constants = new ConstantParameterizer(_context);
         for (var i = 0; i < statements.Length; i++)
         {
             var current = _statements[i];
@@ -98,7 +99,7 @@ internal sealed class PlanCompiler
             }
 
             select = (SelectExpression)new TypeMappingFinalizer(Sql).Visit(select)!;
-            statements[i] = new StatementPlan((SelectExpression)provider.PostProcess(select), provider);
+            statements[i] = new StatementPlan((SelectExpression)constants.Visit(provider.PostProcess(select)), provider);
         }
 
         var nodes = _nodes.Select(n => n!).ToArray();

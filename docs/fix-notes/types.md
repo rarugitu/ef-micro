@@ -80,3 +80,52 @@ Docs:
   extra digits in comparisons, arithmetic and writes; EF Micro widens them (comparisons follow C#, writes round).
   EF Core casts `(decimal)x` to `decimal(18,2)`; EF Micro uses an exact decimal for integers and `decimal(38,18)` for
   floating-point values on SQL Server.
+
+## S-5 Constants are sent as parameters
+
+Behavior now (after translation, type mapping and provider post-processing, `ConstantParameterizer`):
+- Values of constants whose type could carry user data are sent as parameters: `string`, `char`, `byte[]`,
+  `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `decimal` (by the provider type of the
+  mapping, so a value-converted type stored as one of these is covered too). This includes literals written in the
+  lambda (`c.Name == "Alice"`), `Expression.Constant(userInput)` built at run time, and folded values
+  (`new DateTime(2024, 1, 1)`, `new Guid("...")`).
+- Stay literals: `null`, `bool`, integer and floating-point numbers, enums (numeric or stored as names), the empty
+  string, and constants the translator adds itself (the `0` of `COALESCE(SUM(x), 0)`, the LIKE `ESCAPE` character).
+- Parameter names: `__0`, `__1`, ... (never collide with `__name_N` captured parameters, `__ef_filter_*` filter
+  parameters or names derived from them). Equal constants (same value, type and mapping) share one parameter, so an
+  expression in SELECT and GROUP BY stays identical. Each parameter has the constant's inferred mapping (a string
+  compared with a `varchar(20)` column is sent as `varchar(20)`).
+- Constants are still part of the query shape: a plan is compiled per distinct constant value as before (no cache
+  change); the plan's parameter always carries the value it was compiled for.
+- A literal list in `Contains` (`new[] { "a", "b" }.Contains(x)`, `Expression.Constant(list)`) is sent as one collection
+  parameter, exactly like a captured list: SQL Server `IN (@__0_0, @__0_1)` (padded; OPENJSON beyond 2,000 values),
+  PostgreSQL `= ANY (@__0)` (plus the null check for a nullable column). Exception: in write filters
+  (`HasQueryFilter(..., applyToWrites: true)` for `UpdateAsync`/`DeleteAsync`), each value is its own parameter
+  (SQL generated once); a list of more than ~2,000 user-data constants in a write filter exceeds SQL Server's limit.
+- Applies to queries, `ExecuteUpdate`/`ExecuteDelete` and write filters; `ToQueryString` declares the parameters
+  (`-- @__0='Alice'` on PostgreSQL, `DECLARE @__0 nvarchar(4000) = N'Alice';` on SQL Server).
+- Logs and traces: parameter values are masked like any other parameter (`@__0='?'`) unless
+  `EnableSensitiveDataLogging`; `db.query.text` holds no user-data values.
+- PostgreSQL string literals still rendered (enum names stored as strings, empty string, ESCAPE characters, any other
+  literal) no longer depend on `standard_conforming_strings`: a string containing a backslash is written as
+  `E'...'` with backslashes doubled; `bytea` literals are `E'\\x...'::bytea`. SQL Server literals were already safe
+  (`N'...'` with quotes doubled; no backslash escapes).
+- Before: all constants were literals. On PostgreSQL with `standard_conforming_strings=off` a constant such as
+  `\'; DELETE FROM t; --` broke out of the literal and ran (reproduced in
+  `PostgreSqlConstantParameterTests.A_constant_cannot_inject_SQL_when_standard_conforming_strings_is_off`), and
+  backslashes in literals were silently dropped; constant values appeared in logs and traces.
+
+Tests updated mechanically (expected SQL now shows parameters instead of literals): 53 tests: 44 in
+`tests/Rarugitu.EfMicro.Tests/Query/*QuerySqlTests.cs` (22 PostgreSQL + 22 SQL Server, regenerated with `SqlTestGenerator`),
+`PostgreSqlSqlTests` (2), `SqlServerSqlTests` (4), `QueryShapeCacheTests` (1), `QueryTranslationErrorTests` (1, DateTime
+constants follow the parameter Kind rules), and the QRY-9 spec test
+`QrySpecTests.Captured_variables_become_parameters_and_literals_stay_constants` (now: string literals are parameters,
+number literals stay literals).
+
+Docs:
+- PRD QRY-9: replace "literals stay constants" with the rule above (which constants become parameters, which stay
+  literals, constants are still part of the cache key, literal lists in Contains are a collection parameter).
+- PRD DIA-1/DIA-2 and the logging docs: SQL text never contains user-data values, whether captured or constant.
+- Security notes (provider docs, PostgreSQL): safe under `standard_conforming_strings=off`.
+- PRD §11 (differences from EF Core): EF Core inlines constants as literals; EF Micro sends user-data constants as
+  parameters (SQL text differs: `@__0` instead of `'Alice'`).
