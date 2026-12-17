@@ -181,14 +181,17 @@ public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestB
     }
 
     [Fact]
-    public async Task ToArray_in_a_collection_projection_is_a_clear_translation_error()
+    public async Task ToArray_in_a_collection_projection()
     {
         await using var db = Db();
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => db.Docs.Select(d => new { d.Id, Refs = db.DocRefs.Where(r => r.DocId == d.Id).ToArray() }).ToListAsync(Ct));
+        var actual = await db.Docs.OrderBy(d => d.Id)
+            .Select(d => new { d.Id, Refs = db.DocRefs.Where(r => r.DocId == d.Id).OrderBy(r => r.Id).Select(r => r.Id).ToArray() })
+            .ToListAsync(Ct);
 
-        Assert.Contains("ToList()", error.Message);
+        var expected = QexprSeed.Docs.Where(d => !d.IsDeleted).OrderBy(d => d.Id)
+            .Select(d => d.Id + ":" + string.Join(",", QexprSeed.DocRefs.Where(r => r.DocId == d.Id).OrderBy(r => r.Id).Select(r => r.Id)));
+        Assert.Equal(expected, actual.Select(a => a.Id + ":" + string.Join(",", a.Refs)));
     }
 
     private static List<int> Ids(IQueryable<QxNum> query) => query.Select(n => n.Id).OrderBy(i => i).ToList();

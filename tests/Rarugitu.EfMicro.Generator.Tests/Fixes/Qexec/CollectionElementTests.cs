@@ -110,6 +110,32 @@ public sealed class CollectionElementTests
         => GeneratorHarness.CompileAndLoad(Source);
 
     [Fact]
+    public void Value_types_projected_into_arrays_are_registered()
+    {
+        // ToArray() in a projection (Q-14) is filled as a List<T> and copied to T[]: the same registration covers both.
+        const string source = """
+            using System.Collections.Generic;
+            using System.Linq;
+            using Rarugitu.EfMicro;
+            public enum Kind { A, B }
+            public readonly record struct Point(int X);
+            public sealed class Item { public int Id { get; set; } public int OwnerId { get; set; } public Kind Kind { get; set; } }
+            public sealed class Owner { public int Id { get; set; } public List<Item> Items { get; set; } = []; }
+            public sealed class Db : MicroContext
+            {
+                public MicroSet<Owner> Owners { get; set; } = null!;
+                public object Kinds() => Owners.Select(o => new { o.Id, Kinds = o.Items.Select(i => i.Kind).ToArray() });
+                public object Points() => Owners.Select(o => o.Items.Select(i => new Point(i.Id)).ToArray());
+            }
+            """;
+        var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
+        var generated = GeneratorHarness.Generated(result).Single(s => s.HintName == "EfMicro.CollectionElements.g.cs").SourceText.ToString();
+
+        Assert.Contains("GeneratedCodeRegistry.RegisterCollectionElement<global::Kind>();", generated, StringComparison.Ordinal);
+        Assert.Contains("GeneratedCodeRegistry.RegisterCollectionElement<global::Point>();", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void No_output_without_value_type_collections()
     {
         const string source = """

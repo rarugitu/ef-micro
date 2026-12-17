@@ -217,7 +217,6 @@ Both providers:
 
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
 - Bitwise operators on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected.
-- `.ToArray()` inside a projection is rejected; use `ToList()` or `ToHashSet()`.
 - A subquery that uses no lambda parameter of the query (`db.Customers.Count()` or `db.Docs.First().Title` inside a `Select`) is evaluated on the client like a captured value: it runs as a separate query each time the query runs (and for `ToQueryString`). EF Core translates it as a scalar subquery. Run it once before the query and capture its result.
 
 PostgreSQL:

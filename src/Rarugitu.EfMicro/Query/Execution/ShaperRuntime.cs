@@ -337,6 +337,7 @@ internal static class ShaperRuntime
     public static readonly MethodInfo ParameterMethod = typeof(ShaperRuntime).GetMethod(nameof(Parameter))!;
     public static readonly MethodInfo NullResultMethod = typeof(ShaperRuntime).GetMethod(nameof(NullResult))!;
     public static readonly MethodInfo NewValuesMethod = typeof(ShaperRuntime).GetMethod(nameof(NewValues))!;
+    public static readonly MethodInfo ToArrayMethod = typeof(ShaperRuntime).GetMethod(nameof(ToArray))!;
     public static readonly MethodInfo IsDBNullMethod = typeof(DbDataReader).GetMethod(nameof(DbDataReader.IsDBNull), [typeof(int)])!;
 
     /// <summary>The typed <see cref="DbDataReader"/> getters, by the CLR type they return.</summary>
@@ -517,6 +518,12 @@ internal static class ShaperRuntime
 
         return collection;
     }
+
+    /// <summary>
+    /// The array of a <c>ToArray()</c> collection projection: the elements of its list (<paramref name="list"/>, as
+    /// <see cref="StartCollection"/> returned it), called by deferred client code once the result is complete (QRY-8).
+    /// </summary>
+    public static object ToArray(object list, CollectionFactory.Accessor accessor) => accessor.ToArray(list);
 
     public static object? Parameter(ShaperContext context, string name) => context.QueryContext.ParameterValues.GetValueOrDefault(name);
 
