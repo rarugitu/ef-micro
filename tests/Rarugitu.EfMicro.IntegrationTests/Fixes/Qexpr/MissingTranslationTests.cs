@@ -73,6 +73,48 @@ public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestB
     }
 
     [Fact]
+    public async Task Trim_with_several_chars()
+    {
+        await using var db = Db();
+
+        // The filter on T makes the database compute it (a projection alone could run on the client). The quote and the
+        // characters special to LIKE are only values.
+        var actual = await db.Nums
+            .Select(n => new { n.Id, T = n.Name.Trim('e', '\'', 'y', 'A', '%', 'e'), W = n.Name.Trim(new char[] { }) })
+            .Where(x => x.T != "#" && x.W != "#")
+            .OrderBy(x => x.Id)
+            .ToListAsync(Ct);
+
+        // SQL Server's default collation ignores case, so there TRIM also removes the other case of each character.
+        char[] chars = Fixture.IsSqlServer ? ['e', 'E', '\'', 'y', 'Y', 'A', 'a', '%'] : ['e', '\'', 'y', 'A', '%'];
+        var expected = ExpectedNums.OrderBy(n => n.Id).Select(n => new { n.Id, T = n.Name.Trim(chars), W = n.Name.Trim() }).ToList();
+        Assert.Equal(expected, actual);
+        Assert.Contains(Fixture.IsSqlServer ? "TRIM(" : "btrim(", db.Nums.Where(n => n.Name.Trim('e', 'y') == "x").ToQueryString());
+    }
+
+    [Fact]
+    public async Task TrimStart_and_TrimEnd_with_several_chars()
+    {
+        await using var db = Db();
+        var start = db.Nums.Where(n => n.Name.TrimStart('A', 'l', 'B') != n.Name);
+        var end = db.Nums.Where(n => n.Name.TrimEnd('e', 'y', 'c') != n.Name);
+
+        if (!Fixture.IsSqlServer)
+        {
+            Assert.Equal(Ids(ExpectedNums.Where(n => n.Name.TrimStart('A', 'l', 'B') != n.Name)), await IdsAsync(start));
+            Assert.Equal(Ids(ExpectedNums.Where(n => n.Name.TrimEnd('e', 'y', 'c') != n.Name)), await IdsAsync(end));
+            return;
+        }
+
+        // SQL Server 2019 has no LTRIM/RTRIM(x, chars): a translation error in a filter, client evaluation in the projection.
+        Assert.Contains("could not be translated", (await Assert.ThrowsAsync<InvalidOperationException>(() => start.ToListAsync(Ct))).Message);
+        Assert.Contains("could not be translated", (await Assert.ThrowsAsync<InvalidOperationException>(() => end.ToListAsync(Ct))).Message);
+        Assert.Equal(
+            ExpectedNums.OrderBy(n => n.Id).Select(n => n.Name.TrimEnd('e', 'y', 'c')).ToList(),
+            await db.Nums.OrderBy(n => n.Id).Select(n => n.Name.TrimEnd('e', 'y', 'c')).ToListAsync(Ct));
+    }
+
+    [Fact]
     public async Task StringComparison_overloads_are_clear_translation_errors()
     {
         await using var db = Db();

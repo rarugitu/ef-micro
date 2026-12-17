@@ -65,6 +65,73 @@ public sealed class MissingTranslationSqlTests
     }
 
     [Theory]
+    [InlineData("PostgreSql", "btrim(\"q\".\"Name\", @__0)")]
+    [InlineData("SqlServer", "TRIM(@__0 FROM [q].[Name])")]
+    public void Trim_with_several_chars_sends_them_as_one_string(string provider, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+
+        // Repeated characters are sent once; a quote is a value like any other (a parameter, never SQL text).
+        var sql = db.Nums.Where(n => n.Name.Trim('a', '\'', '%', 'a', '_', '[') == "x").ToQueryString();
+
+        Assert.Contains(expected, sql);
+        Assert.Contains(provider == "SqlServer" ? "@__0 nvarchar(4000) = N'a''%_['" : "@__0='a'%_['", sql);
+    }
+
+    [Theory]
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    public void TrimStart_and_TrimEnd_with_several_chars_translate_only_on_PostgreSql(string provider)
+    {
+        using var db = QxuContext.Create(provider);
+        var start = db.Nums.Where(n => n.Name.TrimStart('A', 'b') == "x");
+        var end = db.Nums.Where(n => n.Name.TrimEnd('A', 'b') == "x");
+
+        if (provider == "PostgreSql")
+        {
+            Assert.Contains("ltrim(\"q\".\"Name\", @__0) = @__1", start.ToQueryString());
+            Assert.Contains("rtrim(\"q\".\"Name\", @__0) = @__1", end.ToQueryString());
+            Assert.Contains("@__0='Ab'", end.ToQueryString());
+        }
+        else
+        {
+            // LTRIM/RTRIM(x, chars) need SQL Server 2022: an error in a filter, evaluated on the client in a projection.
+            Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => start.ToQueryString()).Message);
+            Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => end.ToQueryString()).Message);
+            Assert.DoesNotContain("TRIM", db.Nums.Select(n => n.Name.TrimEnd('A', 'b')).ToQueryString());
+        }
+    }
+
+    [Theory]
+    [InlineData("PostgreSql", "btrim(\"q\".\"Name\") = ", "rtrim(\"q\".\"Name\", @__0)")]
+    [InlineData("SqlServer", "LTRIM(RTRIM([q].[Name])) = ", "TRIM(@__0 FROM [q].[Name])")]
+    public void Trim_with_no_chars_trims_white_space_and_one_char_is_the_char_form(string provider, string none, string one)
+    {
+        using var db = QxuContext.Create(provider);
+
+        // C# trims white space when the array is empty or null, as Trim() does.
+        Assert.Contains(none, db.Nums.Where(n => n.Name.Trim(new char[] { }) == "x").ToQueryString());
+        Assert.Contains(none, db.Nums.Where(n => n.Name.Trim((char[]?)null) == "x").ToQueryString());
+        var single = provider == "SqlServer"
+            ? db.Nums.Where(n => n.Name.Trim(new[] { 'A', 'A' }) == "x")
+            : db.Nums.Where(n => n.Name.TrimEnd(new[] { 'A' }) == "x");
+        Assert.Contains(one, single.ToQueryString());
+    }
+
+    [Theory]
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    public void Trim_with_a_captured_char_array_is_not_translated(string provider)
+    {
+        using var db = QxuContext.Create(provider);
+        var chars = new[] { 'a', 'b' };
+
+        var error = Assert.Throws<InvalidOperationException>(() => db.Nums.Where(n => n.Name.Trim(chars) == "x").ToQueryString());
+
+        Assert.Contains("could not be translated", error.Message);
+    }
+
+    [Theory]
     [InlineData("PostgreSql", "COUNT(CASE\n    WHEN \"q\".\"N\" IS NOT NULL THEN CASE\n        WHEN \"q\".\"N\" > 0 THEN NULL\n        ELSE 1\n    END\nEND)::int = 0 AS \"All\"")]
     [InlineData("SqlServer", "WHEN COUNT(CASE\n        WHEN [q].[N] IS NOT NULL THEN CASE\n            WHEN [q].[N] > 0 THEN NULL\n            ELSE 1\n        END\n    END) = 0 THEN CAST(1 AS bit)")]
     public void All_over_a_group_counts_failing_rows(string provider, string expected)

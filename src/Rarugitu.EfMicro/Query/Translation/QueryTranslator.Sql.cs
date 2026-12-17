@@ -1533,6 +1533,16 @@ internal sealed partial class QueryTranslator
                 : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
         }
 
+        // Trim/TrimStart/TrimEnd(params char[]) with characters written in the query (Q-14): the characters as one string,
+        // translated like Trim(char); no characters (an empty or null array) trim white space, as Trim() does.
+        if (method.DeclaringType == typeof(string) && !method.IsStatic && call.Object is not null
+            && method.Name is nameof(string.Trim) or nameof(string.TrimStart) or nameof(string.TrimEnd)
+            && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(char[])
+            && LiteralChars(call.Arguments[0]) is { } trimChars)
+        {
+            return TranslateTrimChars(call, TranslateSql(call.Object), trimChars);
+        }
+
         var instance = call.Object is null ? null : TranslateSql(call.Object);
         var arguments = new SqlExpression[call.Arguments.Count];
         for (var i = 0; i < arguments.Length; i++)
@@ -1571,6 +1581,46 @@ internal sealed partial class QueryTranslator
     }
 
     private static readonly MethodInfo SubstringMethod = typeof(string).GetMethod(nameof(string.Substring), [typeof(int), typeof(int)])!;
+
+    /// <summary>
+    /// The distinct characters of a <c>char[]</c> written in the query (<c>new[] { 'a', 'b' }</c>, or a constant array),
+    /// in order, as one string; <c>""</c> for <see langword="null"/>; <see langword="null"/> when the array is a captured
+    /// value (its contents, and so the translation, could change between executions of one plan).
+    /// </summary>
+    private static string? LiteralChars(Expression array)
+        => array switch
+        {
+            NewArrayExpression { NodeType: ExpressionType.NewArrayInit } init when init.Expressions.All(e => e is ConstantExpression { Value: char })
+                => string.Concat(init.Expressions.Select(e => (char)((ConstantExpression)e).Value!).Distinct()),
+            ConstantExpression { Value: char[] chars } => string.Concat(chars.Distinct()),
+            ConstantExpression { Value: null } => string.Empty,
+            _ => null,
+        };
+
+    /// <summary>
+    /// <c>x.Trim(chars)</c> (or <c>TrimStart</c>/<c>TrimEnd</c>) with the characters as one string: providers translate it
+    /// as they translate the one-character form, with the string as the character argument (sent as a parameter, S-5).
+    /// With no characters it is <c>x.Trim()</c>.
+    /// </summary>
+    private SqlExpression TranslateTrimChars(MethodCallExpression call, SqlExpression text, string chars)
+    {
+        if (text.TypeMapping?.Converter is null)
+        {
+            SqlExpression[] arguments = chars.Length == 0 ? [] : [new SqlConstantExpression(chars, typeof(string), null)];
+            foreach (var translator in _context.Provider.MethodTranslators)
+            {
+                if (translator.Translate(text, call.Method, arguments, Sql) is { } translated)
+                {
+                    return translated;
+                }
+            }
+        }
+
+        throw TranslationErrors.Untranslatable(
+            call,
+            $"the method 'String.{call.Method.Name}' with these characters has no SQL translation for this database.",
+            "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+    }
 
     /// <summary>A char argument as a one-character string.</summary>
     private SqlExpression CharAsText(SqlExpression value, Expression argument)
