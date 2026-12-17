@@ -68,6 +68,12 @@ internal sealed class PlanCompiler
 
             root.Select = root.Select.WithOrderings(AppendOrderings(root.Select.Orderings, [], root.Identifier));
         }
+        else if (!root.CanAddJoins && _translator.IncludesFilteredRequiredReference(root.Projection))
+        {
+            // An included required reference to a filtered entity is an INNER JOIN that drops rows (Q-8): after
+            // Skip/Take it applies to the page's rows, so the page is taken first.
+            root = _translator.Pushdown(root);
+        }
 
         var statement = AddStatement(root);
         var level = new Level(statement, root.Identifier);

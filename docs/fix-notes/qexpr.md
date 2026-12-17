@@ -75,17 +75,27 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   query filter is now an INNER JOIN to the filtered derived table, so a dependent whose principal is filtered out is
   filtered out too, in projections, filters, aggregates and `Include`. Before, it was a LEFT JOIN and the required
   navigation came back null. Optional navigations and principal-to-dependent references stay LEFT JOIN.
-- **EF Core difference (PRD §11):** EF Micro adds the reference join to the query it is used in, so when the
-  navigation is used after `Skip`/`Take` (`q.OrderBy(…).Take(10).Select(r => r.Doc.Title)`, `…Take(10).Include(r => r.Doc)`)
-  the filtered INNER JOIN applies before the paging and pages stay full; EF Core joins after the paging (pages may be
-  short). No model-build warning is emitted (EF Core logs "required end of a relationship with a query filter"); the
-  optional warning was not added because model building has no logger.
+- **Paging (fixed in the follow-up "Q-8: Page before joining a filtered required navigation"):** the filtered INNER
+  JOIN removes rows, so it applies to the query's result rows, as in EF Core: when the navigation is used after
+  `Skip`/`Take`, a set operation or `Distinct` (`q.OrderBy(…).Take(10).Select(r => r.Doc.Title)`,
+  `…Take(10).Include(r => r.Doc)`), the query is pushed down to a derived table first (as Join/SelectMany are, Q-1),
+  so the page is taken first and rows whose principal is filtered out are then dropped: pages can be short. The first
+  Q-8 commit joined inside the paged query, so `Take(2)` returned rows from beyond the page (ids [1, 3] instead of [1]).
+  `Where` and `OrderBy` after paging already pushed down. Included collections: an element whose included required
+  principal is filtered out is dropped inside the collection's query, after the collection's own page (filtered
+  Include), in single and split queries alike (single queries used to keep it with a null navigation, because the
+  element is LEFT JOINed). That reference is then joined a second time outside the collection, to read its values.
+  Optional navigations are LEFT JOINs, which keep every row, so they are still joined directly to a paged query (same
+  rows either way).
+- **EF Core difference (PRD §11):** none for row selection. No model-build warning is emitted (EF Core logs "required
+  end of a relationship with a query filter"); the optional warning was not added because model building has no logger.
 - **Tests changed:** `PostgreSqlQuerySqlTests`/`SqlServerQuerySqlTests.Navigation_chain_in_projection_to_a_filtered_entity`
   (now INNER JOINs) and `LibraryQueryTests.Navigations_in_where_select_orderby_and_aggregates` /
   `Branching_and_deep_ThenInclude_including_many_to_many` (reviews of filtered books are no longer returned with a null
   `Book`).
 - **Docs:** query filters docs (FLT) and REL-2: say that required navigations to filtered entities filter the
-  dependents out (and recommend making the relationship optional when that is not wanted).
+  dependents out, after paging (a page can come back short), and recommend making the relationship optional when that
+  is not wanted.
 
 ## Q-11 Expressions that failed in the database
 
