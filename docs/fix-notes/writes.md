@@ -54,3 +54,11 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   section: "thrown when a write (entity write or ExecuteUpdate/ExecuteDelete) fails in the database".
 - **PRD §11:** EF Core throws the raw provider exception from `ExecuteUpdate`/`ExecuteDelete`; EF Micro wraps it in
   `MicroUpdateException` (catch that, or inspect `InnerException`).
+
+## W-9 TagWith on set-based writes
+
+- **Behavior:** `TagWith` comments are now emitted before `ExecuteUpdateAsync`/`ExecuteDeleteAsync` statements, as for
+  queries (`-- tag` lines and a blank line, same sanitising of line breaks and `*/`), on both providers and for both
+  the simple and the key-subquery forms. The tags travel on the command's source `SelectExpression`.
+- **Docs:** PRD QRY-12 needs no change (it is now true for set-based writes too). If the README/PRD lists where tags
+  apply, add ExecuteUpdate/ExecuteDelete. Same as EF Core (it tags ExecuteUpdate/ExecuteDelete too).

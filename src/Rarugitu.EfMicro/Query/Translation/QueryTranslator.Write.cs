@@ -59,6 +59,8 @@ internal sealed partial class QueryTranslator
             translatedSetters.Add((column, value));
         }
 
+        // TagWith (QRY-12): the tags travel on the command's source and are rendered before the statement (W-9).
+        IReadOnlyList<string> tags = _context.Tags.ToArray();
         var select = query.Select;
         var simple = select.Tables.Count >= 1 && select.Tables[0] is TableExpression first && first.Name == entityType.TableName
                      && IsOwnTable(entity, first.Alias!)
@@ -67,7 +69,7 @@ internal sealed partial class QueryTranslator
         if (simple)
         {
             var target = (TableExpression)select.Tables[0];
-            var source = select.WithProjections([]).WithOrderings([]).WithTags([]);
+            var source = select.WithProjections([]).WithOrderings([]).WithTags(tags);
             return setters is null
                 ? new DeleteFromQueryCommand(target, source)
                 : new UpdateFromQueryCommand(target, source, translatedSetters.Select(s => new ColumnValueSetter(s.Column, s.Value)).ToList());
@@ -128,7 +130,7 @@ internal sealed partial class QueryTranslator
             predicate = Sql.Exists(subquery);
         }
 
-        var targetSource = new SelectExpression([], [table], predicate);
+        var targetSource = new SelectExpression([], [table], predicate).WithTags(tags);
         return setters is null ? new DeleteFromQueryCommand(table, targetSource) : new UpdateFromQueryCommand(table, targetSource, rebased);
     }
 

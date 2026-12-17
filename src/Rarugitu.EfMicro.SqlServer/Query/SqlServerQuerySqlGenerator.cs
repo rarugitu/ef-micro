@@ -112,6 +112,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary><c>UPDATE [o] SET [o].[X] = … FROM [Orders] AS [o] INNER JOIN … WHERE …; SELECT @@ROWCOUNT;</c> (WRT-5).</summary>
     protected override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("UPDATE ");
         Append(DelimitIdentifier(node.Target.Alias!));
         AppendLine();
@@ -131,6 +132,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary><c>DELETE FROM [o] FROM [Orders] AS [o] INNER JOIN … WHERE …; SELECT @@ROWCOUNT;</c> (WRT-5).</summary>
     protected override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("DELETE FROM ");
         Append(DelimitIdentifier(node.Target.Alias!));
         GenerateFromClause(node.Source);

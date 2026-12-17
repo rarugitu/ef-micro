@@ -1115,10 +1115,12 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     /// <summary>
     /// Renders ExecuteUpdate (WRT-5). The source select's first table is the target (same alias); the remaining tables
-    /// are inner joins. The default is the PostgreSQL/ANSI form: <c>UPDATE t AS a SET c = v FROM … WHERE …</c>.
+    /// are inner joins. The default is the PostgreSQL/ANSI form: <c>UPDATE t AS a SET c = v FROM … WHERE …</c>. The
+    /// source's tags (<c>TagWith</c>, QRY-12) are rendered as comments before the statement.
     /// </summary>
     protected internal override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("UPDATE ");
         Visit(node.Target);
         AppendLine();
@@ -1137,6 +1139,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     /// <summary>Renders ExecuteDelete (WRT-5): <c>DELETE FROM t AS a USING … WHERE …</c>.</summary>
     protected internal override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("DELETE FROM ");
         Visit(node.Target);
         GenerateWriteSource(node.Source, "USING ");
