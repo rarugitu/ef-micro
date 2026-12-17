@@ -249,3 +249,9 @@ one-connection guard; its error says "transaction" only when the connection is (
 
 **Docs to change.** Where the W-6 entry says overlapping operations in one scope throw TX-3, add "on connections that
 enlist in the scope (not with `Enlist=false`)".
+
+## W-2 follow-up: the shared `AtomicWrite.None` keeps no state
+
+`AtomicWrite.None` is one instance shared by every write on every thread. `Fail` stored the first failure in it (an
+exception with inner `DbException` and key values, kept for the process lifetime) and `CommitAsync` set a flag, both
+from many threads. Now `Fail`, `CommitAsync` and `DisposeAsync` do nothing for kind `None`. Internal only; no doc change.

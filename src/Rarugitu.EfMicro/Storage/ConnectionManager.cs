@@ -750,7 +750,10 @@ internal sealed class AtomicWrite : IAsyncDisposable
 {
     public const string SavepointName = "__EFMicroSavepoint";
 
-    /// <summary>Nothing to do (no transaction, an ambient one, or no savepoint support); shared, as it has no state.</summary>
+    /// <summary>
+    /// Nothing to do (no transaction, an ambient one, or no savepoint support). Shared by every operation on every
+    /// thread, so it never changes: <see cref="Fail"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
+    /// </summary>
     internal static readonly AtomicWrite None = new(null, null, AtomicWriteKind.None);
 
     private readonly ConnectionLease? _lease;
@@ -783,12 +786,18 @@ internal sealed class AtomicWrite : IAsyncDisposable
     /// savepoint exists only when the command reached the database, and rolling back to a savepoint that does not exist
     /// would itself abort a PostgreSQL transaction.
     /// </summary>
-    public void Fail(Exception exception) => _failure ??= exception;
+    public void Fail(Exception exception)
+    {
+        if (_kind != AtomicWriteKind.None)
+        {
+            _failure ??= exception;
+        }
+    }
 
     /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
     public async ValueTask CommitAsync(CancellationToken cancellationToken)
     {
-        if (_completed)
+        if (_completed || _kind == AtomicWriteKind.None)
         {
             return;
         }
@@ -820,7 +829,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (_completed)
+        if (_completed || _kind == AtomicWriteKind.None)
         {
             return;
         }
