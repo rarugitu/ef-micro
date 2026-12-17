@@ -25,6 +25,65 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     public override SqlExpression StringEndsWith(SqlExpression instance, SqlExpression value)
         => Equal(Function("RIGHT", [instance, Function("LEN", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
 
+    /// <summary>MIN and MAX do not accept <c>bit</c>: a boolean is aggregated as <c>tinyint</c> and cast back.</summary>
+    public override SqlExpression MinMax(string function, SqlExpression operand, Type resultType)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        if (!IsStoredBoolean(operand))
+        {
+            return base.MinMax(function, operand, resultType);
+        }
+
+        var tinyint = TypeMappingSource.GetMapping(typeof(byte));
+        var aggregate = Function(function, [Convert(operand, typeof(byte), tinyint)], typeof(byte?), tinyint);
+        return Convert(aggregate, resultType, operand.TypeMapping);
+    }
+
+    /// <summary>SQL Server has no interval type: <c>datetime2</c> and <c>time</c> do not add or subtract.</summary>
+    public override SqlExpression? DateArithmetic(SqlBinaryOperator operatorType, SqlExpression left, SqlExpression right, Type resultType) => null;
+
+    /// <summary><c>DATEDIFF_BIG(microsecond, earlier, later) / 1e6</c>.</summary>
+    public override SqlExpression DateDifferenceSeconds(SqlExpression later, SqlExpression earlier)
+    {
+        var (l, e) = (ApplyDefaultTypeMapping(later), ApplyDefaultTypeMapping(earlier));
+        var mapping = l.TypeMapping ?? e.TypeMapping;
+        return Microseconds(ApplyTypeMapping(e, mapping), ApplyTypeMapping(l, mapping));
+    }
+
+    /// <summary>A <c>time</c> value in seconds: <c>DATEDIFF_BIG(microsecond, '00:00:00', x) / 1e6</c>.</summary>
+    public override SqlExpression IntervalSeconds(SqlExpression interval)
+    {
+        interval = ApplyDefaultTypeMapping(interval);
+        return Microseconds(Constant(TimeSpan.Zero, typeof(TimeSpan), interval.TypeMapping), interval);
+    }
+
+    private SqlExpression Microseconds(SqlExpression from, SqlExpression to)
+    {
+        var doubleMapping = TypeMappingSource.GetMapping(typeof(double));
+        var microseconds = Function("DATEDIFF_BIG", [Fragment("microsecond"), from, to], typeof(long));
+        return MakeBinary(SqlBinaryOperator.Divide, Convert(microseconds, typeof(double), doubleMapping), Constant(1_000_000d, typeof(double), doubleMapping), typeof(double));
+    }
+
+    public override SqlExpression CharFromCode(SqlExpression code, Type type, TypeMapping charMapping)
+        => Function("NCHAR", [code], type, charMapping);
+
+    public override bool CastTruncatesFractions => true;
+
+    public override SqlExpression Truncate(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("ROUND", [operand, Constant(0, typeof(int)), Constant(1, typeof(int))], operand.Type, operand.TypeMapping);
+    }
+
+    public override SqlExpression RoundToWhole(SqlExpression operand)
+    {
+        operand = ApplyDefaultTypeMapping(operand);
+        return Function("ROUND", [operand, Constant(0, typeof(int))], operand.Type, operand.TypeMapping);
+    }
+
+    public override SqlExpression CharCode(SqlExpression operand, Type type)
+        => Function("UNICODE", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
+
     public override SqlExpression ToText(SqlExpression operand)
         => Convert(operand, typeof(string), TypeMappingSource.GetMapping(typeof(string)));
 }

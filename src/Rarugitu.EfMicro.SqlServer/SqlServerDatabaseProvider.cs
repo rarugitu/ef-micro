@@ -33,6 +33,8 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
 
     public override bool SupportsBooleanPredicatesInProjection => false;
 
+    public override bool SupportsSubqueriesInAggregates => false;
+
     public override DbConnection? Connection => _options.Connection;
 
     public override int? CommandTimeout => _options.Timeout;

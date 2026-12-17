@@ -203,6 +203,20 @@ internal sealed class SearchConditionConverter(SqlExpressionFactory sql) : SqlEx
 
         if (!searchCondition && isCondition)
         {
+            // A bool? predicate (C#'s lifted operators) keeps its NULL: CASE WHEN p THEN 1 WHEN NOT (p) THEN 0 END.
+            if (expression.Type == typeof(bool?))
+            {
+                return new CaseExpression(
+                    null,
+                    [
+                        new CaseWhenClause(expression, sql.Constant(true, typeof(bool), sql.BoolTypeMapping)),
+                        new CaseWhenClause(new SqlUnaryExpression(SqlUnaryOperator.Not, expression, typeof(bool), sql.BoolTypeMapping), sql.Constant(false, typeof(bool), sql.BoolTypeMapping)),
+                    ],
+                    null,
+                    typeof(bool?),
+                    sql.BoolTypeMapping);
+            }
+
             return new CaseExpression(
                 null,
                 [new CaseWhenClause(expression, sql.Constant(true, typeof(bool), sql.BoolTypeMapping))],

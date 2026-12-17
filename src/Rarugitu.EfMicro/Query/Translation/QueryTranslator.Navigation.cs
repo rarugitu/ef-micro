@@ -109,9 +109,12 @@ internal sealed partial class QueryTranslator
     }
 
     /// <summary>
-    /// Joins a reference navigation (REL-2): INNER JOIN when the relationship is required, LEFT JOIN when it is optional,
-    /// the source may be absent or the target has query filters (then the target is a filtered derived table).
-    /// Reference joins never change the number of rows, so they can be added to any query.
+    /// Joins a reference navigation (REL-2): INNER JOIN when the relationship is required, LEFT JOIN when it is optional
+    /// or the source may be absent. A target with query filters is joined as a filtered derived table; a required
+    /// navigation still uses an INNER JOIN, as in EF Core, so a dependent whose principal is filtered out is filtered
+    /// out too (it never shows a null required navigation). Apart from that case, reference joins never change the
+    /// number of rows, so they can be added to any query (the filtered INNER JOIN then applies before the query's own
+    /// Skip/Take).
     /// </summary>
     internal EntityBinding BindReferenceNavigation(EntityBinding source, INavigation navigation)
     {
@@ -122,7 +125,7 @@ internal sealed partial class QueryTranslator
 
         var targetType = navigation.TargetEntityType;
         var filtered = _context.ActiveFilters(targetType).Any();
-        var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired || filtered;
+        var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired;
         TableExpressionBase table;
         IReadOnlyDictionary<IProperty, SqlExpression> columns;
         if (filtered)

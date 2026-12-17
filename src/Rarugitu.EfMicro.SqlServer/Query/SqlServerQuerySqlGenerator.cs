@@ -115,6 +115,21 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
 
     protected override string GetStringConcatOperator() => "+";
 
+    /// <summary>
+    /// T-SQL precedence (Q-4): <c>~</c> binds tightest, then <c>* / %</c>, then unary and binary <c>+ -</c> together with
+    /// <c>&amp; ^ |</c> at one level. A negative literal is a unary minus, so <c>a * -4 % b</c> could read as
+    /// <c>a * -(4 % b)</c>: it is parenthesized like one.
+    /// </summary>
+    protected override int GetPrecedence(SqlExpression expression)
+        => expression switch
+        {
+            SqlBinaryExpression { OperatorType: SqlBinaryOperator.BitwiseAnd or SqlBinaryOperator.BitwiseOr or SqlBinaryOperator.ExclusiveOr or SqlBinaryOperator.Add } => 60,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.BitwiseNot } => 90,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Negate } => 60,
+            SqlConstantExpression when IsNegativeLiteral(expression) => 60,
+            _ => base.GetPrecedence(expression),
+        };
+
     protected override string GenerateNonFiniteLiteral(double value, Rarugitu.EfMicro.Storage.TypeMapping mapping)
         => throw new InvalidOperationException(
             $"EF Micro: SQL Server's float and real types cannot hold {value.ToString(System.Globalization.CultureInfo.InvariantCulture)}, so the query cannot use it. "

@@ -918,12 +918,12 @@ public sealed class PostgreSqlQuerySqlTests
 
             SELECT "r"."Stars", "b0"."Title", "a"."Name"
             FROM "Reviews" AS "r"
-            LEFT JOIN (
+            INNER JOIN (
                 SELECT "b"."Id", "b"."AuthorId", "b"."Title", "b"."Price", "b"."Pages", "b"."IsAvailable", "b"."Genre", "b"."PublishedAt", "b"."IsDeleted", "b"."TenantId"
                 FROM "Books" AS "b"
                 WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0
             ) AS "b0" ON "r"."BookId" = "b0"."Id"
-            LEFT JOIN "Authors" AS "a" ON "b0"."AuthorId" = "a"."Id"
+            INNER JOIN "Authors" AS "a" ON "b0"."AuthorId" = "a"."Id"
             """);
 
     [Fact]
