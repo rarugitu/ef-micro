@@ -30,6 +30,14 @@ internal sealed partial class QueryTranslator
         }
 
         entityType = entity.EntityType;
+        if (entityType.IsKeyless)
+        {
+            // MAP-8: keyless entity types are read-only, for set-based writes as for entity writes (W-10).
+            throw new InvalidOperationException(
+                $"EF Micro: '{entityType.DisplayName}' is keyless{(entityType.IsView ? " (mapped to a view)" : string.Empty)} and cannot be {(setters is null ? "deleted" : "updated")} with {operation}. "
+                + "Keyless entity types are read-only (MAP-8).");
+        }
+
         if (entityType.IsView)
         {
             throw TranslationErrors.Untranslatable(queryExpression, $"{operation} cannot target the view '{entityType.TableName}'.");
@@ -76,12 +84,7 @@ internal sealed partial class QueryTranslator
         }
 
         // Anything else (paging, DISTINCT, outer joins): target the table again and match its keys in a subquery.
-        if (entityType.PrimaryKey is not { } key)
-        {
-            throw TranslationErrors.Untranslatable(
-                queryExpression,
-                $"{operation} on a keyless entity type needs a simple query (Where and inner joins only).");
-        }
+        var key = entityType.PrimaryKey!;
 
         var alias = _context.CreateTableAlias(entityType.ClrType.Name);
         var table = new TableExpression(entityType.TableName, entityType.Schema, alias);

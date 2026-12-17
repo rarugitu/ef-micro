@@ -62,3 +62,14 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
   the simple and the key-subquery forms. The tags travel on the command's source `SelectExpression`.
 - **Docs:** PRD QRY-12 needs no change (it is now true for set-based writes too). If the README/PRD lists where tags
   apply, add ExecuteUpdate/ExecuteDelete. Same as EF Core (it tags ExecuteUpdate/ExecuteDelete too).
+
+## W-10 Keyless entities and set-based writes
+
+- **Decision (made):** block. `ExecuteDeleteAsync`/`ExecuteUpdateAsync` on a keyless entity type (`[Keyless]`,
+  `HasNoKey()`, with or without `ToView`) throw `InvalidOperationException` ("'X' is keyless and cannot be deleted
+  with ExecuteDelete. Keyless entity types are read-only (MAP-8).") before any SQL is sent, matching entity writes.
+  The misleading "SetProperty must select a mapped property" message for keyless updates is gone.
+- **Docs:** PRD MAP-8 ("writes throw") is now true for all writes; the docs agent may spell out "including
+  ExecuteUpdate/ExecuteDelete". **PRD §11:** EF Core allows `ExecuteDelete`/`ExecuteUpdate` on keyless entity types
+  mapped to tables; EF Micro rejects every write to keyless types. Use a keyed entity type (or raw ADO.NET) for such
+  tables.
