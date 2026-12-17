@@ -64,17 +64,22 @@ public abstract class TxFixAmbientGuardTests(TxFixFixture fixture) : TxFixTestBa
     {
         var p = Unique("w6-two");
         await using var db = Fixture.Db();
-        using (var outer = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+
+        // The outer row is committed first and every scope reads committed data: with TransactionScope's default
+        // Serializable isolation, SQL Server's range and row locks would make the other flows wait for the outer
+        // transaction, which waits for them.
+        await db.TxFixItems.InsertAsync(Item(p + "outer"), Ct);
+        var readCommitted = new TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted };
+        using (var outer = new TransactionScope(TransactionScopeOption.Required, readCommitted, TransactionScopeAsyncFlowOption.Enabled))
         {
-            await db.TxFixItems.InsertAsync(Item(p + "outer"), Ct);
-            await using (var stream = db.TxFixItems.Where(i => i.Name.StartsWith(p)).AsAsyncEnumerable().GetAsyncEnumerator(Ct))
+            await using (var stream = db.TxFixItems.Where(i => i.Name == p + "outer").AsAsyncEnumerable().GetAsyncEnumerator(Ct))
             {
                 Assert.True(await stream.MoveNextAsync());
 
                 // Another flow with its own transaction, and one with none, may overlap the open stream.
                 await Task.Run(async () =>
                 {
-                    using var inner = new TransactionScope(TransactionScopeOption.RequiresNew, TransactionScopeAsyncFlowOption.Enabled);
+                    using var inner = new TransactionScope(TransactionScopeOption.RequiresNew, readCommitted, TransactionScopeAsyncFlowOption.Enabled);
                     await db.TxFixItems.InsertAsync(Item(p + "inner"), Ct);
                     inner.Complete();
                 }, Ct);

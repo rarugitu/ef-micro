@@ -101,7 +101,8 @@ public abstract class WritesFixFixture : IAsyncLifetime
 
     protected static async Task RunScriptAsync(DbConnection connection, string script)
     {
-        foreach (var batch in script.Replace("\r\n", "\n").Split("\nGO\n", StringSplitOptions.RemoveEmptyEntries))
+        // Batches end at a line holding only GO (the script's last line is one, with no line break after it).
+        foreach (var batch in System.Text.RegularExpressions.Regex.Split(script.Replace("\r\n", "\n"), @"^[ \t]*GO[ \t]*$", System.Text.RegularExpressions.RegexOptions.Multiline))
         {
             if (string.IsNullOrWhiteSpace(batch))
             {
