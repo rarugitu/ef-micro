@@ -12,12 +12,7 @@ internal static class RuntimeConverters
     public static ValueConverter EnumToUnderlying(Type enumType) => new EnumToUnderlyingConverter(enumType);
 
     /// <summary>Converts between two <see cref="IConvertible"/> types, e.g. <c>ushort</c> → <c>int</c>.</summary>
-    public static ValueConverter Casting(Type modelType, Type providerType)
-        => new DelegateConverter(
-            modelType,
-            providerType,
-            v => Convert.ChangeType(v, providerType, CultureInfo.InvariantCulture),
-            v => Convert.ChangeType(v, modelType, CultureInfo.InvariantCulture));
+    public static ValueConverter Casting(Type modelType, Type providerType) => new CastingConverter(modelType, providerType);
 
     /// <summary>Enum ↔ name.</summary>
     public static ValueConverter EnumToString(Type enumType)
@@ -37,6 +32,17 @@ internal static class RuntimeConverters
             Enum.GetUnderlyingType(enumType),
             v => Convert.ChangeType(v, Enum.GetUnderlyingType(enumType), CultureInfo.InvariantCulture),
             v => Enum.ToObject(enumType, v!));
+
+    /// <summary>
+    /// A <see cref="Casting"/> converter: the store holds the same value in another type (a byte in a smallint, a char in
+    /// a one-character string), so queries can compare and compute in the store type (M-1).
+    /// </summary>
+    internal sealed class CastingConverter(Type modelType, Type providerType)
+        : DelegateConverter(
+            modelType,
+            providerType,
+            v => Convert.ChangeType(v, providerType, CultureInfo.InvariantCulture),
+            v => Convert.ChangeType(v, modelType, CultureInfo.InvariantCulture));
 
     internal class DelegateConverter(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
         : ValueConverter(model, provider)

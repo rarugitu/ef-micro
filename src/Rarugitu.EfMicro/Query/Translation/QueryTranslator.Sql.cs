@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -437,9 +438,17 @@ internal sealed partial class QueryTranslator
                 throw TranslationErrors.Untranslatable(binary, "array indexing is not supported.");
         }
 
-        var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
-        var leftSql = TranslateSql(leftOperand);
-        var rightSql = TranslateSql(rightOperand);
+        SqlExpression leftSql, rightSql;
+        if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual)
+        {
+            (leftSql, rightSql) = TranslateComparisonOperands(binary.Left, binary.Right);
+        }
+        else
+        {
+            var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
+            leftSql = TranslateSql(leftOperand);
+            rightSql = TranslateSql(rightOperand);
+        }
 
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
         {
@@ -585,7 +594,21 @@ internal sealed partial class QueryTranslator
             return new SqlConstantExpression(Evaluate(convert), convert.Type, null);
         }
 
-        var operand = TranslateSql(convert.Operand);
+        var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        // A captured char widened to a number (n.I == c) is sent as its code.
+        if (convert.Operand is QueryParameterExpression parameter && from == typeof(char) && Metadata.Conventions.BuiltInConverterFactory.IsNumeric(to))
+        {
+            return DerivedParameter(parameter, "code", convert.Type, v => System.Convert.ChangeType((int)(char)v, to, CultureInfo.InvariantCulture));
+        }
+
+        return ConvertTranslated(convert, TranslateSql(convert.Operand));
+    }
+
+    /// <summary>The conversion <paramref name="convert"/> applied to its translated operand.</summary>
+    private SqlExpression ConvertTranslated(UnaryExpression convert, SqlExpression operand)
+    {
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
 
@@ -596,14 +619,138 @@ internal sealed partial class QueryTranslator
             return operand;
         }
 
-        if (operand.TypeMapping?.Converter is not null)
+        if (operand.TypeMapping?.Converter is { } converter)
         {
+            // M-1: a built-in casting converter stores the same value in another type: a byte in a smallint is cast
+            // like a number, a char in a one-character string converts to its code.
+            if (converter is Metadata.Conventions.RuntimeConverters.CastingConverter && Metadata.Conventions.BuiltInConverterFactory.IsNumeric(to))
+            {
+                if (Metadata.Conventions.BuiltInConverterFactory.IsNumeric(converter.ProviderClrType))
+                {
+                    return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+                }
+
+                if (converter.ModelClrType == typeof(char))
+                {
+                    var code = Sql.CharCode(operand, to == typeof(int) ? convert.Type : typeof(int));
+                    return to == typeof(int) ? code : Sql.Convert(code, convert.Type, MappingFor(convert, to));
+                }
+            }
+
             throw TranslationErrors.Untranslatable(convert, $"a value-converted property ('{from.Name}') cannot be cast to '{to.Name}' in SQL.");
         }
 
-        var mapping = _context.SqlFactory.TypeMappingSource.FindMapping(to)
-                      ?? throw TranslationErrors.Untranslatable(convert, $"there is no store type for '{to.Name}'.");
-        return Sql.Convert(operand, convert.Type, mapping);
+        return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+    }
+
+    private Storage.TypeMapping MappingFor(Expression origin, Type type)
+        => _context.SqlFactory.TypeMappingSource.FindMapping(type)
+           ?? throw TranslationErrors.Untranslatable(origin, $"there is no store type for '{type.Name}'.");
+
+    /// <summary>
+    /// The operands of a comparison. C# widens small operands to int (<c>n.B &gt; 3</c> is <c>(int)n.B &gt; 3</c>,
+    /// <c>n.Grade == 'A'</c> is <c>(int)n.Grade == 65</c>); when the column stores its value through a built-in casting
+    /// converter (byte in a smallint, char in a one-character string) the comparison is made in the store type instead
+    /// (M-1): a numeric store is compared with the other side as a number; a char store with another char column, a
+    /// char parameter or a constant in the char range. Otherwise the conversion is translated as usual.
+    /// </summary>
+    private (SqlExpression Left, SqlExpression Right) TranslateComparisonOperands(Expression left, Expression right)
+    {
+        (left, right) = UnwrapEnumConversions(left, right);
+        var leftWidened = TranslateWidened(left);
+        var rightWidened = TranslateWidened(right);
+
+        if (leftWidened is { } l && InStoreType(l, rightWidened, right) is { } rightSql)
+        {
+            return (l.Operand, rightSql);
+        }
+
+        if (rightWidened is { } r && InStoreType(r, leftWidened, left) is { } leftSql)
+        {
+            return (leftSql, r.Operand);
+        }
+
+        return (
+            leftWidened is { } a ? ConvertTranslated(a.Convert, a.Operand) : TranslateSql(left),
+            rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right));
+    }
+
+    private enum StoredAs
+    {
+        Other,
+        Number,
+        CharText,
+    }
+
+    /// <summary>A widening numeric conversion of a translated (non-literal, non-parameter) operand.</summary>
+    private (UnaryExpression Convert, SqlExpression Operand, StoredAs Store)? TranslateWidened(Expression expression)
+    {
+        if (expression is not UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert
+            || IsLiteral(convert.Operand)
+            || convert.Operand is QueryParameterExpression
+            || !IsWidening(Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type, Nullable.GetUnderlyingType(convert.Type) ?? convert.Type))
+        {
+            return null;
+        }
+
+        var operand = TranslateSql(convert.Operand);
+        var store = operand.TypeMapping?.Converter is Metadata.Conventions.RuntimeConverters.CastingConverter converter
+            ? Metadata.Conventions.BuiltInConverterFactory.IsNumeric(converter.ProviderClrType) ? StoredAs.Number
+            : converter.ModelClrType == typeof(char) && converter.ProviderClrType == typeof(string) ? StoredAs.CharText
+            : StoredAs.Other
+            : StoredAs.Other;
+        return (convert, operand, store);
+    }
+
+    /// <summary>The other side of a comparison with <paramref name="widened"/>'s store value, or null when it cannot be compared in the store type.</summary>
+    private SqlExpression? InStoreType(
+        (UnaryExpression Convert, SqlExpression Operand, StoredAs Store) widened,
+        (UnaryExpression Convert, SqlExpression Operand, StoredAs Store)? otherWidened,
+        Expression other)
+    {
+        switch (widened.Store)
+        {
+            case StoredAs.Number:
+                // Numbers compare by value whatever their SQL types; the other side keeps its own type.
+                return otherWidened is { } o
+                    ? o.Store == StoredAs.Number ? o.Operand : ConvertTranslated(o.Convert, o.Operand)
+                    : Sql.ApplyDefaultTypeMapping(TranslateSql(other));
+            case StoredAs.CharText when otherWidened is { Store: StoredAs.CharText } otherChar:
+                return otherChar.Operand;
+            case StoredAs.CharText when other is UnaryExpression { NodeType: ExpressionType.Convert, Operand: QueryParameterExpression { } parameter }
+                                        && (Nullable.GetUnderlyingType(parameter.Type) ?? parameter.Type) == typeof(char):
+                return TranslateSql(parameter);
+            case StoredAs.CharText when otherWidened is null && IsLiteral(other) && Evaluate(other) is { } value
+                                        && System.Convert.ToInt64(value, CultureInfo.InvariantCulture) is >= char.MinValue and <= char.MaxValue and var code:
+                return new SqlConstantExpression((char)code, typeof(char), null);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>C#'s implicit numeric conversions (the ones it inserts to compare or compute with small types).</summary>
+    private static bool IsWidening(Type from, Type to)
+    {
+        if (from == to)
+        {
+            return false;
+        }
+
+        return Type.GetTypeCode(from) switch
+        {
+            TypeCode.SByte => to == typeof(short) || to == typeof(int) || to == typeof(long) || IsFloating(to),
+            TypeCode.Byte or TypeCode.Char => (to == typeof(short) && from == typeof(byte)) || to == typeof(ushort) || to == typeof(int) || to == typeof(uint)
+                                             || to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int16 => to == typeof(int) || to == typeof(long) || IsFloating(to),
+            TypeCode.UInt16 => to == typeof(int) || to == typeof(uint) || to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int32 => to == typeof(long) || IsFloating(to),
+            TypeCode.UInt32 => to == typeof(long) || to == typeof(ulong) || IsFloating(to),
+            TypeCode.Int64 or TypeCode.UInt64 => IsFloating(to),
+            TypeCode.Single => to == typeof(double),
+            _ => false,
+        };
+
+        static bool IsFloating(Type type) => type == typeof(float) || type == typeof(double) || type == typeof(decimal);
     }
 
     private SqlExpression TranslateConditional(ConditionalExpression conditional)
@@ -635,8 +782,8 @@ internal sealed partial class QueryTranslator
             return StructuralEquality(leftResolved, rightResolved, origin);
         }
 
-        var (leftOperand, rightOperand) = UnwrapEnumConversions(left, right);
-        return Equal(TranslateSql(leftOperand), TranslateSql(rightOperand));
+        var (leftSql, rightSql) = TranslateComparisonOperands(left, right);
+        return Equal(leftSql, rightSql);
     }
 
     private Expression ResolveOperand(Expression expression)

@@ -277,6 +277,10 @@ public class SqlExpressionFactory
     public virtual SqlExpression StringEndsWith(SqlExpression instance, SqlExpression value)
         => Equal(Function("right", [instance, Function("length", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
 
+    /// <summary>The UTF-16 code of a one-character string: <c>(int)c</c> for a <c>char</c> stored as text. The default is <c>ascii(x)</c>.</summary>
+    public virtual SqlExpression CharCode(SqlExpression operand, Type type)
+        => Function("ascii", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
+
     /// <summary>Converts a value to text for string concatenation (<c>"#" + o.Id</c>).</summary>
     public virtual SqlExpression ToText(SqlExpression operand)
         => Convert(operand, typeof(string), TypeMappingSource.GetMapping(typeof(string)));

@@ -39,3 +39,20 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
   query fails with the standard translation error and the hint to use `GetValueOrDefault(value)` or `??`. Never
   `COALESCE(x, NULL)`.
 - **Docs:** providers.md (D-19): `GetValueOrDefault()` and `GetValueOrDefault(value)` on nullable value types.
+
+## M-1 Widening conversions of converted small types
+
+- **Behavior:** properties the provider stores through a built-in casting converter (PostgreSQL: byte/sbyte in
+  smallint, ushort in integer, uint in bigint, char in a one-character string; SQL Server: sbyte in smallint, ushort in
+  int, uint in bigint, char in nvarchar(1)) now work where C# widens them to int. Comparisons strip the C#-inserted
+  `(int)x` and compare in the store type (`"B" > 16`, `[Grade] = N'B'`, `"SB" < @p`), so indexes stay usable; the
+  other side keeps its own type (numbers compare by value) or, for a char column, becomes a char literal/parameter.
+  Arithmetic, projections and aggregates (`Sum(n => n.B)`, `Average`) CAST the store value to the target type; a char
+  stored as text converts to its code with `ascii(x)` (PostgreSQL) / `UNICODE(x)` (SQL Server). A captured `char`
+  compared with a number (`n.I == c`) is sent as its code. The converters are now `RuntimeConverters.CastingConverter`
+  so the translator can recognize them; value-converted properties with other converters still throw the
+  "cannot be cast" translation error.
+- **EF Core difference (PRD §11):** char comparisons (`==`, `<`, …) run in the store type, so they follow the column's
+  collation like string comparisons (case-insensitive on SQL Server's default collation: `n.Grade == 'b'` matches 'B').
+- **Docs:** providers.md / mapping docs (D-19): small integer types and char are queryable like other numbers/strings;
+  the collation note for char comparisons.

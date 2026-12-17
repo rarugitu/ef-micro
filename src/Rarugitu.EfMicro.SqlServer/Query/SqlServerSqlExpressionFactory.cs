@@ -25,6 +25,9 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     public override SqlExpression StringEndsWith(SqlExpression instance, SqlExpression value)
         => Equal(Function("RIGHT", [instance, Function("LEN", [value], typeof(int))], typeof(string), instance.TypeMapping), value);
 
+    public override SqlExpression CharCode(SqlExpression operand, Type type)
+        => Function("UNICODE", [operand], type, TypeMappingSource.GetMapping(typeof(int)));
+
     public override SqlExpression ToText(SqlExpression operand)
         => Convert(operand, typeof(string), TypeMappingSource.GetMapping(typeof(string)));
 }
