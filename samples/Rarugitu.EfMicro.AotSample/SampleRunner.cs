@@ -7,7 +7,7 @@ internal interface ISampleSection
 {
     string Name { get; }
 
-    /// <summary>Whether the section needs a live PostgreSQL database.</summary>
+    /// <summary>Whether the section needs a live database.</summary>
     bool NeedsDatabase { get; }
 
     Task RunAsync(SampleRunner runner);
@@ -29,18 +29,18 @@ internal sealed class SampleRunner(string? connectionString)
 
     public bool HasDatabase => connectionString is not null;
 
-    public SampleContext CreateContext() => new(connectionString ?? "Host=localhost;Database=efmicro_sample");
+    public SampleContext CreateContext() => new(connectionString ?? SampleDatabase.OfflineConnectionString);
 
     /// <summary>Creates a context from options built by hand (the constructor DI uses), on the sample database.</summary>
     public SampleContext CreateContext(Action<MicroContextOptionsBuilder<SampleContext>> configure)
     {
         var builder = new MicroContextOptionsBuilder<SampleContext>();
-        builder.UseNpgsql(ConnectionString);
+        SampleDatabase.Use(builder, ConnectionString);
         configure(builder);
         return new SampleContext(builder.Options);
     }
 
-    public string ConnectionString => connectionString ?? throw new InvalidOperationException("EFMICRO_PG_CONNECTION is not set.");
+    public string ConnectionString => connectionString ?? throw new InvalidOperationException($"{SampleDatabase.ConnectionVariable} is not set.");
 
     public void Check(bool condition, string what)
     {
@@ -127,13 +127,13 @@ internal sealed class SampleRunner(string? connectionString)
 
     public async Task<int> RunAsync(IReadOnlyList<ISampleSection> sections, IReadOnlyList<string> pending)
     {
-        Console.WriteLine($"EF Micro AOT sample, running {(IsNativeAot ? "as a NativeAOT binary" : "under the JIT")}");
+        Console.WriteLine($"EF Micro AOT sample, running {(IsNativeAot ? "as a NativeAOT binary" : "under the JIT")} on {SampleDatabase.Provider}");
         foreach (var section in sections)
         {
             _section = section.Name;
             if (section.NeedsDatabase && !HasDatabase)
             {
-                Console.WriteLine($"[skip] {section.Name} (EFMICRO_PG_CONNECTION not set)");
+                Console.WriteLine($"[skip] {section.Name} ({SampleDatabase.ConnectionVariable} not set)");
                 continue;
             }
 

@@ -42,7 +42,7 @@ The source generator and analyzers (`Rarugitu.EfMicro.Generator`, a `netstandard
 ## What CI does
 
 On every push and pull request, the `ci` job:
-1. builds and tests (PostgreSQL, SQL Server, and the NativeAOT sample against PostgreSQL; SQL Server is not run under NativeAOT);
+1. builds and tests (PostgreSQL, SQL Server, a build of the libraries with the .NET 10 SDK, and the NativeAOT sample against PostgreSQL and SQL Server);
 2. packs the three packages;
 3. runs the **package smoke test** (`tests/PackageSmokeTest`): a fresh app references only `Rarugitu.EfMicro.PostgreSql` from the packed files, checks that the generator ran, publishes with NativeAOT (warnings are errors) and queries PostgreSQL;
 4. uploads the packages as the `packages` artifact.

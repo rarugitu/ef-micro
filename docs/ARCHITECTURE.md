@@ -18,7 +18,7 @@ tests/
   Rarugitu.EfMicro.IntegrationTests/      # real databases via Testcontainers (net10.0;net11.0)
   Rarugitu.EfMicro.Generator.Tests/       # generator/analyzer tests
 samples/
-  Rarugitu.EfMicro.AotSample/    # NativeAOT console app exercising every V1 feature against PostgreSQL
+  Rarugitu.EfMicro.AotSample/    # NativeAOT console app exercising every V1 feature (PostgreSQL or SQL Server build)
 benchmarks/
   Rarugitu.EfMicro.Benchmarks/   # BenchmarkDotNet vs Dapper, EF Core 10, linq2db
 ```
@@ -27,7 +27,7 @@ The core package ships the generator in `analyzers/dotnet/cs`. Inside the repo, 
 
 ## 2. Build settings
 
-- Libraries target `net10.0` only. Integration tests target `net10.0;net11.0`. The installed SDK is 11.0.x, and the .NET 10 runtime is also installed.
+- Libraries target `net10.0` only. Integration tests target `net10.0;net11.0`. The installed SDK is 11.0.x, and the .NET 10 runtime is also installed. `global.json` doesn't pin an SDK; CI also builds the libraries and the AOT sample with the .NET 10 SDK (in a worktree whose `global.json` pins it, SourceLink off because SDK 10's SourceLink rejects SHA-256 commit IDs), so neither C# 15 nor SDK 11-only MSBuild can creep in.
 - `Nullable=enable`, `LangVersion=latest`, `ImplicitUsings=enable`, `TreatWarningsAsErrors=true` in `src/`.
 - `IsAotCompatible=true` on all `src/` runtime libraries. This turns on the trim, AOT and single-file analyzers, and **zero warnings is a hard requirement**.
 - No `Reflection.Emit`, no `Assembly.GetTypes()` scanning, no `MakeGenericType`/`MakeGenericMethod` on runtime-chosen types without proper annotations.
@@ -311,8 +311,8 @@ It was not started: (1) needs the query pipeline (owned by the Query workstream)
   - Each fixture creates its schema with raw SQL scripts (tests may use raw SQL; the library doesn't).
   - Containers are shared per test collection. Tests isolate data by unique keys or by rolling back transactions.
 - Every requirement ID in the PRD (CTX-*, MAP-*, QRY-*, …) has at least one test, named or traited with the ID.
-- **AOT:** `samples/Rarugitu.EfMicro.AotSample` publishes with `PublishAot=true` with **zero warnings**, and running it against PostgreSQL exercises every V1 feature (exit code 0 = pass).
-  The sample includes collection projections of an enum, `short`, `long?` and `DateOnly`, and runs in CI. The sample's own query code suppresses the compiler-side IL2026/IL3050 warnings of anonymous-type and member-init projections and array literals, with justifications (`AotJustification` in `SampleRunner.cs`): those warnings come from the C# compiler's expression-tree factory calls, not from EF Micro. Applications see them too; the README's NativeAOT notes list the workarounds. The sample is PostgreSQL-only; SQL Server under NativeAOT is not run in CI, and `Microsoft.Data.SqlClient` brings its own trim warnings.
+- **AOT:** `samples/Rarugitu.EfMicro.AotSample` publishes with `PublishAot=true` with **zero warnings**, and running it exercises every V1 feature (exit code 0 = pass). It is built for one provider: PostgreSQL by default, SQL Server with `-p:SampleProvider=SqlServer`; CI publishes and runs both.
+  The sample includes collection projections of an enum, `short`, `long?` and `DateOnly`, and runs in CI. The sample's own query code suppresses the compiler-side IL2026/IL3050 warnings of anonymous-type and member-init projections and array literals, with justifications (`AotJustification` in `SampleRunner.cs`): those warnings come from the C# compiler's expression-tree factory calls, not from EF Micro. Applications see them too; the README's NativeAOT notes list the workarounds. `Microsoft.Data.SqlClient` and `System.Configuration.ConfigurationManager` are not trim-clean, so the SQL Server build exempts their per-assembly summaries (IL2104/IL3053) and turns `InvariantGlobalization` off, which SqlClient requires. Warnings from the sample and from EF Micro (project references) are never summarized, so they still fail the build; the PostgreSQL build has no exemption.
 
 ## 10. Ownership during parallel work
 

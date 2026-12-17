@@ -140,7 +140,7 @@ EF Micro's mapping is source-generated, so an app publishes with `PublishAot` wi
 - Anonymous-type and object-initializer projections and array literals in queries give compiler-side IL2026/IL3050 warnings; constructor projections and captured arrays avoid them ([README](../README.md#nativeaot-notes)).
 - The generator registers the value types that query expressions in your code project into collections (`Select(o => o.Lines.Select(l => l.Status).ToList())` with an enum `Status`). A query expression built at run time with `Expression` APIs or a dynamic LINQ library isn't seen: for a collection of an enum or of your own struct in such a query, call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup. Common value types (`int`, `long`, `decimal`, `Guid`, `DateTime`, `DateOnly`, …, and their nullable forms) always work. Element types nested in a generic type or marked `[Obsolete(error: true)]` are never registered by the generator: project them into a class.
 - Types the generator can't name (private nested, `file`-local, `[Obsolete(error: true)]`) are mapped by reflection (EFM1009).
-- SQL Server under NativeAOT is not run in CI, and `Microsoft.Data.SqlClient` has its own trim warnings. Test your app's AOT build.
+- With SQL Server, `Microsoft.Data.SqlClient` has its own trim warnings (IL2104/IL3053; exempt them if you build with warnings as errors) and doesn't support `InvariantGlobalization`. CI runs the AOT sample against SQL Server; still test your app's AOT build.
 
 ## Entities in another project
 

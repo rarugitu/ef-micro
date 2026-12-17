@@ -7,7 +7,7 @@ Results and their interpretation are in [docs/benchmarks.md](../docs/benchmarks.
 |---|---|
 | `Rarugitu.EfMicro.Benchmarks` | BenchmarkDotNet, EF Micro vs Dapper (baseline) vs EF Core 10 (`AsNoTracking`) vs linq2db 6 on PostgreSQL: single row by key, 100-row list, DTO projection, collection Include, Count, insert 1 row, insert 1,000 rows, context instance creation. It also contains an in-memory plan-cache benchmark (`QueryStringBenchmarks`). |
 | `Rarugitu.EfMicro.ColdStart` | Time to the first query in a fresh process, 100-entity model: EF Micro vs EF Core 10 without a compiled model, with raw Npgsql and Dapper as the floor. |
-| `aot-size.sh` | NativeAOT publish of `samples/Rarugitu.EfMicro.AotSample`: binary size, publish warnings, start-up time, and the IL size of core + provider. |
+| `aot-size.sh` | NativeAOT publish of `samples/Rarugitu.EfMicro.AotSample` (its default PostgreSQL build): binary size, publish warnings, start-up time, and the IL size of core + provider. |
 
 ## Requirements
 

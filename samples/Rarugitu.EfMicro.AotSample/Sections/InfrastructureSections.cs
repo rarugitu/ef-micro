@@ -4,7 +4,9 @@ using System.Diagnostics.Metrics;
 using System.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+#if !SAMPLE_SQLSERVER
 using Npgsql;
+#endif
 using Rarugitu.EfMicro.AotSample.Model;
 using Rarugitu.EfMicro.Diagnostics;
 
@@ -71,19 +73,21 @@ internal sealed class AdvancedTransactionSection : ISampleSection
         }
 
         // TX-4 / CTX-5: an external DbConnection and DbTransaction shared with raw ADO.NET.
-        await using (var connection = new NpgsqlConnection(runner.ConnectionString))
+        await using (var connection = SampleDatabase.CreateConnection(runner.ConnectionString))
         {
             await connection.OpenAsync();
-            var options = new MicroContextOptionsBuilder<SampleContext>().UseNpgsql(connection).Options;
+            var options = SampleDatabase.Use(new MicroContextOptionsBuilder<SampleContext>(), connection).Options;
             await using (var db = new SampleContext(options))
             {
                 await using (var transaction = await connection.BeginTransactionAsync())
                 {
                     db.UseTransaction(transaction);
                     await db.Notes.InsertAsync(new Note("external rolled back"));
-                    await using (var command = new NpgsqlCommand("SELECT count(*) FROM aot_sample.notes WHERE text = 'external rolled back'", connection, transaction))
+                    await using (var command = connection.CreateCommand())
                     {
-                        runner.Equal(1L, (long?)await command.ExecuteScalarAsync(), "raw ADO.NET sees the write in the shared transaction");
+                        command.Transaction = transaction;
+                        command.CommandText = "SELECT count(*) FROM aot_sample.notes WHERE text = 'external rolled back'";
+                        runner.Equal(1L, Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture), "raw ADO.NET sees the write in the shared transaction");
                     }
 
                     await transaction.RollbackAsync();
@@ -138,7 +142,7 @@ internal sealed class DependencyInjectionSection : ISampleSection
         var logs = new CapturingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Debug));
-        services.AddMicroContext<SampleContext>(options => options.UseNpgsql(runner.ConnectionString).UseSnakeCaseNamingConvention());
+        services.AddMicroContext<SampleContext>(options => SampleDatabase.Use(options, runner.ConnectionString).UseSnakeCaseNamingConvention());
         services.AddMicroContextFactory<SampleContext>();
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
 
@@ -168,12 +172,14 @@ internal sealed class DependencyInjectionSection : ISampleSection
 
         runner.Check(logs.Entries.Any(e => e.Category == MicroLoggerCategories.Command), "the registered ILoggerFactory receives EF Micro logs");
 
-        // CTX-5: a DbDataSource (NpgsqlDataSource) instead of a connection string.
+#if !SAMPLE_SQLSERVER
+        // CTX-5: a DbDataSource (NpgsqlDataSource) instead of a connection string. Microsoft.Data.SqlClient has no DbDataSource.
         await using var dataSource = NpgsqlDataSource.Create(runner.ConnectionString);
         await using (var db = new SampleContext(new MicroContextOptionsBuilder<SampleContext>().UseNpgsql(dataSource).Options))
         {
             runner.Equal(4, await db.Customers.CountAsync(), "a context over an NpgsqlDataSource");
         }
+#endif
     }
 }
 
@@ -236,7 +242,7 @@ internal sealed class DiagnosticsSection : ISampleSection
 
         meterListener.RecordObservableInstruments();
         var spans = activities.ToList();
-        runner.Check(spans.Any(a => Tag(a, "db.system.name") == "postgresql" && Tag(a, "db.operation.name") == "SELECT" && Tag(a, "db.namespace") is not null), "SELECT span with OpenTelemetry tags (DIA-2)");
+        runner.Check(spans.Any(a => Tag(a, "db.system.name") == SampleDatabase.DbSystemName && Tag(a, "db.operation.name") == "SELECT" && Tag(a, "db.namespace") is not null), "SELECT span with OpenTelemetry tags (DIA-2)");
         runner.Check(spans.Any(a => Tag(a, "db.operation.name") == "INSERT" && Tag(a, "db.collection.name") == "notes"), "INSERT span with the table name");
         runner.Check(spans.All(a => Tag(a, "db.query.text") is not { } text || !text.Contains("'Bob'", StringComparison.Ordinal)), "spans never contain values");
         runner.Check(measurements.Any(m => m.Instrument == MicroDiagnosticNames.OperationDuration && m.Value > 0), "operation duration histogram");
