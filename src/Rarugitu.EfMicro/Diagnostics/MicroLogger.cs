@@ -75,10 +75,13 @@ internal sealed class MicroLogger
 
     public bool SensitiveDataLogging { get; }
 
-    /// <summary>REL-5: a single query includes two or more collection navigations.</summary>
-    public void MultipleCollectionIncludeWarning(Func<string> query)
+    /// <summary>
+    /// REL-5: a single query includes two or more collection navigations. Logged once per <paramref name="loggedBy"/>
+    /// (the plan's record) and logger factory: the query logger of a factory is the same instance for every context.
+    /// </summary>
+    public void MultipleCollectionIncludeWarning(Func<string> query, System.Runtime.CompilerServices.ConditionalWeakTable<object, object> loggedBy)
     {
-        if (_query.IsEnabled(LogLevel.Warning))
+        if (_query.IsEnabled(LogLevel.Warning) && loggedBy.TryAdd(_query, _query))
         {
             MultipleCollectionIncludeWarningMessage(_query, query(), null);
         }

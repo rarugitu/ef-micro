@@ -113,6 +113,9 @@ internal sealed class PlanCompiler
         }
 
         var nodes = _nodes.Select(n => n!).ToArray();
+
+        // REL-5: two or more collection Includes in one statement, unless AsSingleQuery() asked for it deliberately.
+        var warn = _context.SplitQuery is null && _includeCollections >= 2;
         return new QueryPlan
         {
             Statements = statements,
@@ -125,8 +128,8 @@ internal sealed class PlanCompiler
             ThrowOnEmptyScalar = root.ThrowOnEmptyScalar,
             ElementType = root.ElementType,
             RuntimeParameters = _context.RuntimeParameters.Values.ToArray(),
-            WarnMultipleCollections = !_split && _includeCollections >= 2,
-            WarningQuery = !_split && _includeCollections >= 2 ? root.Projection : null,
+            WarnMultipleCollections = warn,
+            WarningQuery = warn ? root.Projection : null,
         };
     }
 

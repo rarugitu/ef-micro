@@ -25,3 +25,20 @@ for ..." error, when the client code uses the value.
   reads a collection is split in two: a capture step that reads the row values into an array, and a finish step that
   runs the client code when the result is complete (`QueryPlan.Finish`, `CollectionNode.Finish`).
 - No EF Core difference: EF Core also gives client code complete collections.
+
+## G-5 AsSingleQuery() silences the REL-5 runtime warning; logged once per plan
+
+**Behavior now.** The runtime warning `MultipleCollectionIncludeWarning` (event 20504) is logged only when a single
+query loads two or more collection Includes and neither `AsSplitQuery()` nor `AsSingleQuery()` was called. It is logged
+once per query plan and logger factory (the plan remembers the query `ILogger` instances that logged it; a factory hands
+out one logger instance per category), not on every execution.
+
+**Decisions:** `AsSingleQuery()` silences it, as `docs/diagnostics.md` (EFM1004) already says. "Once per plan" is kept
+per logger factory, because plans are shared by every context of a type: a second application component with its own
+logger factory (or a test capturing logs) still sees the warning once. This matches EF Core, which logs the warning when
+it compiles a query and caches compiled queries per logger configuration.
+
+**Docs to update:**
+- `docs/diagnostics.md` EFM1004: keep "AsSingleQuery() also silences the runtime warning"; add "The runtime warning is
+  logged once per query shape and logger factory, not on every execution."
+- `docs/PRD.md` REL-5 (if it describes the warning): same sentence.

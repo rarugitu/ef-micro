@@ -278,8 +278,15 @@ internal sealed class QueryPlan
     /// <summary>Parameters computed per execution (filter values from the context, LIKE patterns, …), in dependency order.</summary>
     public RuntimeParameter[] RuntimeParameters { get; init; } = [];
 
-    /// <summary>REL-5: the single query includes two or more collection navigations.</summary>
+    /// <summary>REL-5: the single query includes two or more collection navigations and AsSingleQuery() was not called.</summary>
     public bool WarnMultipleCollections { get; init; }
+
+    /// <summary>
+    /// The loggers that logged the REL-5 warning for this plan: it is logged once per plan and logger factory (EF Core
+    /// logs it when it compiles a query, and caches compiled queries per logger configuration).
+    /// </summary>
+    public System.Runtime.CompilerServices.ConditionalWeakTable<object, object> WarningLoggedBy
+        => field ?? Interlocked.CompareExchange(ref field, new(), null) ?? field;
 
     /// <summary>The query printed in the REL-5 warning; printed only when the warning is logged.</summary>
     public System.Linq.Expressions.Expression? WarningQuery { get; init; }
