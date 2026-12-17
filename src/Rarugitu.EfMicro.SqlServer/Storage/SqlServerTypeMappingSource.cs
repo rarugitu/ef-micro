@@ -363,6 +363,9 @@ internal sealed class SqlServerDateTimeTypeMapping : DateTimeTypeMapping, ISqlSe
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerDateTimeTypeMapping(parameters);
 
+    /// <summary><c>datetime</c> or <c>smalldatetime</c>, whose conversion from text takes at most 3 fractional digits.</summary>
+    internal bool IsLegacyType => _sqlDbType is SqlDbType.DateTime or SqlDbType.SmallDateTime;
+
     protected override string DateTimeFormat => _sqlDbType switch
     {
         SqlDbType.DateTime => "yyyy-MM-dd'T'HH:mm:ss.fff",

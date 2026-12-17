@@ -201,3 +201,28 @@ Docs:
   with more digits than the column does not match its rounded row; `money` parameters are sent as decimal widened to
   the value's digits (EF Core: money); unknown PostgreSQL store types send strings untyped (EF Core Npgsql requires a
   mapped type).
+
+## Q-13 SQL Server OPENJSON lists keep their values
+
+Lists of more than ~2,000 values on SQL Server are sent as one JSON array (`@p_json`) read with
+`OPENJSON(...) WITH ([value] <type> '$')`.
+
+Behavior now:
+- JSON values use culture-independent ISO 8601 formats with every fractional digit: `DateOnly` `2024-01-13`,
+  `TimeOnly`/`TimeSpan` `01:02:03.4560000`, `DateTime` `2024-01-13T01:02:03.4560000` (wall-clock value, Kind ignored, like a
+  `datetime2` parameter), `DateTimeOffset` `2024-01-13T01:02:03.4560000+02:00` (`+` appears JSON-escaped as `+`).
+  Before: `IFormattable.ToString(null, InvariantCulture)`: `TimeOnly` `01:02` (seconds lost), `DateOnly` `01/13/2024`.
+- The `WITH` type keeps the values as sent: decimals use the facets of the list's own values (like scalar parameters,
+  S-3), e.g. `decimal(19,3)` for a `decimal(18,2)` column with values of 3 decimals (before: the column's type, so
+  10.50001 was rounded to 10.5000 and matched a 10.5 row); `time`/`datetime2`/`datetimeoffset` without precision (7
+  digits); `datetime`/`smalldatetime` columns read the values as `datetime2` then `CAST` to the column type (their text
+  conversion rejects 7 digits); `text`/`ntext` read as `varchar(max)`/`nvarchar(max)`. The decimal type is part of the
+  SQL text cache key.
+- PostgreSQL is unaffected (lists are one typed array parameter).
+
+Tests: unit `SqlServerJsonListTests` (JSON text and WITH types under the pl-PL culture); integration `LongListTests`
+(2,500-value lists of every date/time type and decimals, both providers; the OPENJSON path only on SQL Server CI) and
+`SqlServerStoreTypeTests.Long_lists_keep_the_values_of_legacy_date_times`.
+
+Docs: QRY-9 notes on large lists (OPENJSON beyond 2,000 values) can mention that values are exact (no rounding to the
+column's scale; ISO formats).

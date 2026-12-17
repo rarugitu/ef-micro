@@ -145,7 +145,12 @@ internal sealed class StatementPlan
         return items;
     }
 
-    /// <summary>A JSON array of provider values for OPENJSON (SQL Server lists too large for one parameter per element).</summary>
+    /// <summary>
+    /// A JSON array of provider values for OPENJSON (SQL Server lists too large for one parameter per element). Date and
+    /// time values use culture-independent ISO 8601 formats with every fractional digit (Q-13): <c>2024-01-13</c>,
+    /// <c>01:02:03.4560000</c>, <c>2024-01-13T01:02:03.4560000</c> (the wall-clock value, like a <c>datetime2</c> parameter),
+    /// <c>2024-01-13T01:02:03.4560000+02:00</c>.
+    /// </summary>
     internal static string ToJson(List<object?> items, TypeMapping elementMapping)
     {
         using var stream = new MemoryStream();
@@ -190,10 +195,21 @@ internal sealed class StatementPlan
                         writer.WriteStringValue(g);
                         break;
                     case DateTime dt:
-                        writer.WriteStringValue(dt);
+                        writer.WriteStringValue(dt.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture));
                         break;
                     case DateTimeOffset dto:
-                        writer.WriteStringValue(dto);
+                        writer.WriteStringValue(dto.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffffzzz", System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case DateOnly date:
+                        writer.WriteStringValue(date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case TimeOnly time:
+                        writer.WriteStringValue(time.ToString("HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case TimeSpan span:
+                        writer.WriteStringValue(span >= TimeSpan.Zero && span.Ticks < TimeSpan.TicksPerDay
+                            ? span.ToString(@"hh\:mm\:ss\.fffffff", System.Globalization.CultureInfo.InvariantCulture)
+                            : span.ToString("c", System.Globalization.CultureInfo.InvariantCulture));
                         break;
                     case IFormattable formattable:
                         writer.WriteStringValue(formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture));

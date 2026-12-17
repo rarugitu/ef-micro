@@ -262,6 +262,18 @@ public sealed class SqlServerStoreTypeTests(TypesSqlServerFixture fixture)
     }
 
     [Fact]
+    public async Task Long_lists_keep_the_values_of_legacy_date_times()
+    {
+        await using var db = Db();
+        var row = await InsertAsync(db);
+        var legacies = Enumerable.Range(1, 2499).Select(i => new DateTime(2001, 1, 1).AddMinutes(i)).Append(new DateTime(2026, 7, 2, 23, 30, 5, 123)).ToList();
+        var smalls = Enumerable.Range(1, 2499).Select(i => new DateTime(2001, 1, 1).AddMinutes(i)).Append(row.Small).ToList();
+        var texts = Enumerable.Range(1, 2499).Select(i => "value " + i).Append("abc").ToList();
+
+        Assert.Equal([row.Id], await Ids(db, row.Id, r => legacies.Contains(r.Legacy) && smalls.Contains(r.Small) && texts.Contains(r.Ansi)));
+    }
+
+    [Fact]
     public async Task ToQueryString_runs_as_printed()
     {
         await using var db = Db();
