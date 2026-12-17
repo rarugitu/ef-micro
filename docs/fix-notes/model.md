@@ -46,3 +46,26 @@ belong in PRD §11.
   or an explicit `HasForeignKey`/`[ForeignKey]`".
 - **EF Core comparison:** EF Core gives the second navigation a shadow FK (`PayerId`); EF Micro has no shadow FKs
   (REL-1), so it is a validation error. Already covered by the REL-1 difference in PRD §11.
+
+## M-4 Private setters / get-only auto-properties on a base class (runtime/reflection side)
+
+- **Fix (runtime only; the gen agent fixes `ModelExtractor.cs`):** `TypeBase.DiscoverMembers` now reflects each
+  property from its declaring type (a property inherited from a base class, reflected through the derived type, hides
+  its private accessors), so `EntityBase<TKey>.Id { get; private set; }` and private `init` accessors on base classes
+  are found. The compiler backing field of a get-only auto-property is looked up on the property's declaring type
+  (generic or not, any assembly). An override that redeclares only the getter uses the setter of the declaration it
+  overrides (as the generator does through `OverriddenProperty`); a `new` property does not borrow the hidden
+  property's setter. `ReflectionPropertyAccessor` takes that setter and its compiled setter calls the setter method
+  directly. `ContextServices.SetProperties` walks base context types, so a private `MicroSet<T>` on a base context is
+  mapped and initialized without the generator, as with it. The conventional field names (`_camel`, `_Name`,
+  `m_camel`) keep their rule (the type itself, or a non-private field of a base type), which already matched the
+  generator.
+- With the generator, members of generic base classes are left to the runtime; with this fix they work (integration
+  test `BaseClassMemberRoundTripTests` passes on the generator path without generator changes).
+- Known remaining difference: the generator requires a conventional field (`_name`) to have the property's type; the
+  reflection path does not check the type (unchanged, it matters for navigations such as
+  `IReadOnlyCollection<T> Kids => _kids`, which belong to M-2).
+- **Docs:** MAP-6 should say non-public setters, init accessors and get-only auto-properties work when declared on a
+  base class too (generic or not, same or another assembly), and that an override redeclaring only the getter uses
+  the inherited setter. README "entity shapes": DDD base classes such as `EntityBase<TKey> { TKey Id { get; private
+  set; } }` are supported.

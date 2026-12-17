@@ -20,12 +20,15 @@ internal sealed class ReflectionPropertyAccessor : PropertyAccessor
     private Action<object, object?>? _compiledSetter;
     private int _calls;
 
-    public ReflectionPropertyAccessor(PropertyInfo? property, FieldInfo? field)
+    /// <param name="property">The property, reflected from its declaring type.</param>
+    /// <param name="field">The field itself, or the backing field of a property without a setter.</param>
+    /// <param name="setter">The setter when it is not the property's own (a getter-only override); defaults to the property's.</param>
+    public ReflectionPropertyAccessor(PropertyInfo? property, FieldInfo? field, MethodInfo? setter = null)
     {
         _property = property;
         _field = field;
         _getter = property?.GetGetMethod(nonPublic: true);
-        _setter = property?.GetSetMethod(nonPublic: true);
+        _setter = setter ?? property?.GetSetMethod(nonPublic: true);
         if (_getter is null && field is null)
         {
             throw new InvalidOperationException($"EF Micro: member '{property?.Name}' has no getter.");
@@ -96,10 +99,13 @@ internal sealed class ReflectionPropertyAccessor : PropertyAccessor
     {
         var instance = Expression.Parameter(typeof(object), "instance");
         var value = Expression.Parameter(typeof(object), "value");
-        var declaring = _property!.DeclaringType!;
-        var body = Expression.Assign(
-            Expression.Property(Expression.Convert(instance, declaring), _property),
-            Expression.Convert(value, _property.PropertyType));
+        // Calls the setter method itself: it may be a private setter of a base class or the inherited setter of a
+        // getter-only override, which a property assignment through the derived declaration cannot reach.
+        var declaring = _setter!.DeclaringType!;
+        var body = Expression.Call(
+            Expression.Convert(instance, declaring),
+            _setter,
+            Expression.Convert(value, _setter.GetParameters()[0].ParameterType));
         return Expression.Lambda<Action<object, object?>>(body, instance, value).Compile();
     }
 }
