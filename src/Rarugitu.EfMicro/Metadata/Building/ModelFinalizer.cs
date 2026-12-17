@@ -562,26 +562,28 @@ internal sealed class ModelFinalizer
 
         prefixes.Add(principal.ClrType.Name);
 
+        string? taken = null;
         foreach (var prefix in prefixes)
         {
             var result = new List<Property>();
             foreach (var keyProperty in principalKey.PropertyList)
             {
-                var candidates = new List<string> { prefix + keyProperty.Name };
-                if (principalKey.PropertyList.Count == 1)
-                {
-                    candidates.Add(prefix + "Id");
-                    if (keyProperty.Name.StartsWith(principal.ClrType.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        candidates.Add(keyProperty.Name);
-                    }
-                }
-
+                var candidates = ForeignKeyCandidates(prefix, principal, principalKey, keyProperty);
                 var match = candidates
                     .Select(c => dependent.Members.FirstOrDefault(m => m.Kind == MemberKind.Scalar && string.Equals(m.Name, c, StringComparison.OrdinalIgnoreCase)))
                     .FirstOrDefault(m => m is not null);
                 if (match is null)
                 {
+                    break;
+                }
+
+                // S-4: a property found by convention is never shared with another relationship. It is taken when an
+                // existing foreign key uses it, or, when it was not found through this navigation's own name, when
+                // another navigation to the same principal claims it through its name (so declaration order does not
+                // decide which navigation keeps it).
+                if (IsForeignKeyPropertyTaken(configuration, principalKey, keyProperty, match))
+                {
+                    taken ??= match.Name;
                     break;
                 }
 
@@ -610,10 +612,52 @@ internal sealed class ModelFinalizer
                 $"The relationship between '{dependent.DisplayName}' and '{principal.DisplayName}'"
                 + (configuration.DependentToPrincipal is { } n ? $" (navigation '{dependent.DisplayName}.{n}')" : configuration.PrincipalToDependent is { } p ? $" (navigation '{principal.DisplayName}.{p}')" : string.Empty)
                 + $" has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): add {expected} to '{dependent.DisplayName}', "
-                + "or configure it with HasForeignKey or [ForeignKey].");
+                + "or configure it with HasForeignKey or [ForeignKey]."
+                + (taken is null ? string.Empty : $" ('{dependent.DisplayName}.{taken}' matches by name but is the foreign key of another navigation to '{principal.DisplayName}'; a foreign key property is not shared by convention.)"));
         }
 
         return null;
+    }
+
+    /// <summary>The dependent property names that match <paramref name="keyProperty"/> for a navigation or type-name <paramref name="prefix"/>.</summary>
+    private static List<string> ForeignKeyCandidates(string prefix, EntityType principal, Key principalKey, Property keyProperty)
+    {
+        var candidates = new List<string> { prefix + keyProperty.Name };
+        if (principalKey.PropertyList.Count == 1)
+        {
+            candidates.Add(prefix + "Id");
+            if (keyProperty.Name.StartsWith(principal.ClrType.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                candidates.Add(keyProperty.Name);
+            }
+        }
+
+        return candidates;
+    }
+
+    private bool IsForeignKeyPropertyTaken(RelationshipConfiguration configuration, Key principalKey, Property keyProperty, MemberEntry match)
+    {
+        var dependent = configuration.Dependent;
+        if (dependent.ForeignKeyList.Any(fk => fk.PropertyList.Any(p => p.Name == match.Name)))
+        {
+            return true;
+        }
+
+        bool NamedAfter(string navigation)
+            => ForeignKeyCandidates(navigation, configuration.Principal, principalKey, keyProperty)
+                .Take(principalKey.PropertyList.Count == 1 ? 2 : 1)
+                .Any(c => string.Equals(c, match.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (configuration.DependentToPrincipal is { } own && NamedAfter(own))
+        {
+            return false;
+        }
+
+        return dependent.Members.Any(m => m.Kind == MemberKind.Navigation
+                                          && m.Name != configuration.DependentToPrincipal
+                                          && !TypeDiscovery.TryGetCollectionElementType(m.ClrType, out _)
+                                          && NavigationTargetType(m.ClrType) == configuration.Principal.ClrType
+                                          && NamedAfter(m.Name));
     }
 
     private List<Property>? CheckForeignKey(RelationshipConfiguration configuration, Key principalKey, List<Property> properties, bool reportErrors)

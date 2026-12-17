@@ -31,3 +31,18 @@ belong in PRD §11.
   type/interface of it, except `object`), by type, without evaluating. EF Micro replaces by value (the building
   instance), so it also handles `object`-typed chains, leaves other context instances alone, and reports the
   unbindable shapes instead of silently freezing them (EF Core freezes a `config.CurrentTenant()` call too).
+
+## S-4 Two navigations silently share one FK property
+
+- **Fix:** `ModelFinalizer.FindForeignKeyProperties` no longer lets the name-based convention pick a dependent property
+  that is already the FK of another relationship, nor (when the property was not found through the navigation's own
+  name, i.e. through the principal type name) a property that another reference navigation to the same principal
+  claims through its own name (`<Navigation>Id` / `<Navigation><Key>`). The navigation then gets the existing "has no
+  foreign key property ... add 'PayerId'" error, with an extra sentence naming the property that matched but is taken.
+  Declaration order does not decide which navigation keeps the property. Explicit FKs (`HasForeignKey`,
+  `[ForeignKey]`) may still share a property, as in EF Core.
+- **Docs:** REL-1 / README relationships: "a foreign key property found by naming convention is used by one
+  relationship only; two navigations to the same principal need one FK property each (e.g. `CustomerId`, `PayerId`)
+  or an explicit `HasForeignKey`/`[ForeignKey]`".
+- **EF Core comparison:** EF Core gives the second navigation a shadow FK (`PayerId`); EF Micro has no shadow FKs
+  (REL-1), so it is a validation error. Already covered by the REL-1 difference in PRD §11.
