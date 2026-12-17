@@ -41,12 +41,25 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         var values = ReadInsertValues(plan, entity);
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(plan.Sql.CommandText, context.Options.Provider!.CommandTimeout);
+
+        // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
+        await using var savepoint = await lease.BeginStatementSavepointAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
         AddInsertParameters(command, plan, values, 0);
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
-        await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, 0, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, 0, new CommandInfo("INSERT", plan.Table.Name), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            savepoint.Fail(e);
+            throw;
+        }
+
+        await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
         WriteBack(plan.Returning, entity, generated, 0);
     }
 
@@ -469,7 +482,10 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(plan.Sql.CommandText, context.Options.Provider!.CommandTimeout);
+
+        // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
+        await using var savepoint = await lease.BeginStatementSavepointAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
         for (var i = 0; i < entityValues.Length; i++)
         {
             var parameter = plan.EntityParameters[i];
@@ -517,6 +533,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
         catch (Exception e)
         {
+            savepoint.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
             if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
             {
@@ -526,6 +543,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             throw;
         }
 
+        await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
         if (rows == 0)
         {

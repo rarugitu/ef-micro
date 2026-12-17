@@ -77,6 +77,47 @@ public abstract class DatabaseProvider
     public virtual void ValidateModel(IModel model, ICollection<string> errors)
     {
     }
+
+    /// <summary>
+    /// Whether <paramref name="connection"/>, opened inside an ambient <see cref="System.Transactions.TransactionScope"/>,
+    /// enlisted in it automatically: the <c>Enlist</c> connection-string keyword, true unless set to false (TX-5). A
+    /// multi-statement write on a connection that did not enlist starts its own local transaction (TX-1).
+    /// </summary>
+    public virtual bool EnlistsInAmbientTransaction(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var builder = new DbConnectionStringBuilder { ConnectionString = connection.ConnectionString };
+        return !builder.TryGetValue("Enlist", out var value)
+               || Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)?.Trim().ToUpperInvariant() is not ("FALSE" or "NO" or "0");
+    }
+
+    /// <summary>
+    /// Whether savepoint statements can be sent in the same command as a write. A single-row write inside a transaction
+    /// is protected by a savepoint, so a failure undoes only that write (TX-1); with this enabled the savepoint costs no
+    /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>
+    /// before the write instead.
+    /// </summary>
+    public virtual bool SupportsSavepointStatements => false;
+
+    /// <summary>The statement, ending with <c>;</c>, that creates a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string CreateSavepointSql(string name) => "SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string ReleaseSavepointSql(string name) => "RELEASE SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>The statement, ending with <c>;</c>, that rolls back to a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    public virtual string RollbackToSavepointSql(string name) => "ROLLBACK TO SAVEPOINT " + DelimitIdentifier(name) + ";";
+
+    /// <summary>
+    /// Commits a transaction started with <c>BeginTransactionAsync</c> or passed to <c>UseTransaction</c> (TX-2). A
+    /// provider whose database can end a transaction without committing it, and without an error, must detect that here
+    /// and throw: PostgreSQL answers <c>COMMIT</c> with <c>ROLLBACK</c> after a statement in the transaction failed.
+    /// </summary>
+    public virtual Task CommitTransactionAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        return transaction.CommitAsync(cancellationToken);
+    }
 }
 
 /// <summary>Translates a method call to SQL, or returns <see langword="null"/> when it does not handle it (QRY-4).</summary>
