@@ -85,7 +85,7 @@ The list of translated members and operators per provider is in [providers.md](p
 | `db.Database.UseTransaction(tx)` | `db.UseTransaction(tx)`; `CurrentTransaction` then wraps `tx` without owning it. |
 | `db.Database.CurrentTransaction` | `db.CurrentTransaction` |
 | `CommitAsync`, `RollbackAsync`, `CreateSavepointAsync`, `RollbackToSavepointAsync`, `ReleaseSavepointAsync` | Same. Savepoint names should be plain identifiers that are not SQL keywords. |
-| `TransactionScope` | Supported, with `TransactionScopeAsyncFlowOption.Enabled`. On PostgreSQL, writes in a scope get savepoints, and a failed query or set-based write that aborts the transaction makes completing the scope throw `TransactionAbortedException` (PRD TX-5). |
+| `TransactionScope` | Supported, with `TransactionScopeAsyncFlowOption.Enabled`. Writes in a scope get savepoints where they need them (every write on PostgreSQL, `InsertRangeAsync` on SQL Server), and a failed command that aborts the transaction makes completing the scope throw `TransactionAbortedException` (PRD TX-5). |
 | `db.Database.GetDbConnection()` | Not available. To share a connection with Dapper or ADO.NET, create it yourself and pass it to `UseNpgsql`/`UseSqlServer`, then call `UseTransaction`. |
 
 ## Not supported

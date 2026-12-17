@@ -44,6 +44,11 @@ public sealed class WritesFakeConnection : DbConnection
 
     public override void Open() => _state = ConnectionState.Open;
 
+    /// <summary>Accepts the ambient transaction (as an open connection enlisted in a TransactionScope).</summary>
+    public override void EnlistTransaction(System.Transactions.Transaction? transaction)
+    {
+    }
+
     public override Task OpenAsync(CancellationToken cancellationToken)
     {
         _state = ConnectionState.Open;
@@ -217,8 +222,18 @@ public class WritesUnitNote
     public string? Text { get; set; }
 }
 
+/// <summary>A client-generated Guid key (MAP-10).</summary>
+public class WritesUnitGuidKeyed
+{
+    public Guid Id { get; set; }
+
+    public string Name { get; set; } = "";
+}
+
 public sealed class WritesUnitContext(MicroContextOptions options) : MicroContext(options)
 {
+    public MicroSet<WritesUnitGuidKeyed> GuidKeyed { get; set; } = null!;
+
     public MicroSet<WritesUnitNote> Notes { get; set; } = null!;
 
     public MicroSet<WritesUnitVersioned> Versioned { get; set; } = null!;

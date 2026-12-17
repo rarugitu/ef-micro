@@ -67,6 +67,8 @@ public sealed class SqlServerOptionsBuilder
 
     internal int BatchSize { get; private set; } = 42;
 
+    internal bool Version7GuidKeys { get; private set; }
+
     /// <summary>The command timeout in seconds.</summary>
     public SqlServerOptionsBuilder CommandTimeout(int? commandTimeout)
     {
@@ -84,6 +86,18 @@ public sealed class SqlServerOptionsBuilder
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBatchSize, 1);
         BatchSize = maxBatchSize;
+        return this;
+    }
+
+    /// <summary>
+    /// Generates client-generated <see cref="Guid"/> keys as version 7 Guids (<see cref="Guid.CreateVersion7()"/>), as on
+    /// PostgreSQL, instead of the default SQL Server-ordered Guids (MAP-10). SQL Server compares <c>uniqueidentifier</c>
+    /// values by their last six bytes first, so version 7 keys land at random places in a clustered index; use this
+    /// only when the keys must be standard version 7 Guids (e.g. read their timestamp elsewhere).
+    /// </summary>
+    public SqlServerOptionsBuilder UseVersion7GuidKeys(bool useVersion7GuidKeys = true)
+    {
+        Version7GuidKeys = useVersion7GuidKeys;
         return this;
     }
 

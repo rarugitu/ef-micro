@@ -43,6 +43,11 @@ internal static class QueryExecutor
         {
             diagnostics.Failed(e);
             interception?.Failed(e);
+            if (lease.ExplainCommandError(e, "a query") is { } explained)
+            {
+                throw explained;
+            }
+
             throw;
         }
 
@@ -136,6 +141,11 @@ internal static class QueryExecutor
                 await interception.FailedAsync(e).ConfigureAwait(false);
             }
 
+            if (lease.ExplainCommandError(e, "a query") is { } explained)
+            {
+                throw explained;
+            }
+
             throw;
         }
 
@@ -227,6 +237,11 @@ internal static class QueryExecutor
             {
                 diagnostics.Failed(e);
                 interception?.Failed(e);
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
+                }
+
                 throw;
             }
 
@@ -283,6 +298,11 @@ internal static class QueryExecutor
                 if (interception is not null)
                 {
                     await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
                 }
 
                 throw;
@@ -345,6 +365,11 @@ internal static class QueryExecutor
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate") is { } explained)
+            {
+                throw explained;
+            }
+
             if (WrapWriteError(e, plan, context, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
@@ -421,6 +446,11 @@ internal static class QueryExecutor
                 if (interception is not null)
                 {
                     await interception.FailedAsync(e).ConfigureAwait(false);
+                }
+
+                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                {
+                    throw explained;
                 }
 
                 throw;

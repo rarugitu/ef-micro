@@ -37,7 +37,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         ArgumentNullException.ThrowIfNull(entity);
         var plans = GetPlans(typeof(TEntity));
         var plan = GetInsertPlan(plans);
-        GenerateClientValues(plan, entity);
+        GenerateClientValues(context, plan, entity);
 
         var values = ReadInsertValues(plan, entity);
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
@@ -50,7 +50,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
         try
         {
-            await ExecuteInsertAsync(context, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
+            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -94,7 +94,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             foreach (var entity in list)
             {
-                GenerateClientValues(plan, entity);
+                GenerateClientValues(context, plan, entity);
             }
         }
 
@@ -121,7 +121,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 }
 
                 var info = new CommandInfo(rows > 1 ? "BATCH INSERT" : "INSERT", plan.Table.Name, rows);
-                await ExecuteInsertAsync(context, plans.EntityType, plan, command, Slice(list, offset, rows), generated, offset, info, cancellationToken)
+                await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, Slice(list, offset, rows), generated, offset, info, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -142,6 +142,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
     // null for InsertAsync.
     private static async Task ExecuteInsertAsync(
         MicroContext context,
+        ConnectionLease lease,
         IEntityType entityType,
         InsertPlan plan,
         DbCommand command,
@@ -217,6 +218,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync") is { } explained)
+            {
+                throw explained;
+            }
+
             var failed = current >= 0 ? current : entities.Count == 1 ? 0 : -1;
             if (Wrap(
                     e,
@@ -633,6 +639,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             savepoint.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync") is { } explained)
+            {
+                throw explained;
+            }
+
             if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
             {
                 throw wrapped;
@@ -802,8 +813,11 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         return property.Accessor.GetValue(current);
     }
 
-    /// <summary>Assigns version 7 Guids to client-generated keys that are still empty (MAP-10).</summary>
-    private static void GenerateClientValues(InsertPlan plan, object entity)
+    /// <summary>
+    /// Assigns new Guids to client-generated keys that are still empty (MAP-10), from the configured provider: version 7
+    /// by default, SQL Server-ordered on SQL Server.
+    /// </summary>
+    private static void GenerateClientValues(MicroContext context, InsertPlan plan, object entity)
     {
         if (!plan.HasClientGeneratedValues)
         {
@@ -835,7 +849,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
             if (owner is not null && IsEmptyGuid(property.Accessor.GetValue(owner)))
             {
-                SetValue(property, owner, Guid.CreateVersion7());
+                SetValue(property, owner, context.Options.Provider!.GenerateGuidKey());
             }
         }
     }

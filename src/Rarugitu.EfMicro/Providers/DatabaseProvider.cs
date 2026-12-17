@@ -46,6 +46,14 @@ public abstract class DatabaseProvider
     /// <summary>The command timeout in seconds, or <see langword="null"/> for the ADO.NET default.</summary>
     public virtual int? CommandTimeout => null;
 
+    /// <summary>
+    /// A new value for a client-generated <see cref="Guid"/> key that is still empty when the entity is inserted (MAP-10).
+    /// The default is a version 7 Guid (<see cref="Guid.CreateVersion7()"/>), whose bytes sort in generation order when
+    /// compared one by one, as PostgreSQL compares <c>uuid</c>. A provider whose database compares Guids differently
+    /// returns values that sort in generation order there (SQL Server). Called once per generated key, on any thread.
+    /// </summary>
+    public virtual Guid GenerateGuidKey() => Guid.CreateVersion7();
+
     /// <summary>The maximum number of statements batched in one command (WRT-2).</summary>
     public virtual int MaxBatchSize => 42;
 
@@ -111,14 +119,41 @@ public abstract class DatabaseProvider
     /// extra round trip. When <see langword="false"/> (the default), EF Micro calls <see cref="DbTransaction.SaveAsync"/>
     /// before the write instead. When <see langword="true"/>, writes on a connection enlisted in an ambient
     /// <see cref="System.Transactions.TransactionScope"/> are protected the same way (and a range with separate savepoint
-    /// statements), so the enlisted connection's commands must run in a database transaction where savepoints work.
+    /// statements, see <see cref="SupportsSavepointsInAmbientTransaction"/>), so the enlisted connection's commands must
+    /// run in a database transaction where savepoints work.
     /// </summary>
     public virtual bool SupportsSavepointStatements => false;
+
+    /// <summary>
+    /// Whether <c>InsertRangeAsync</c> on a connection enlisted in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> is protected by a savepoint sent as statements
+    /// (<see cref="CreateSavepointSql"/>, <see cref="RollbackToSavepointSql"/>, <see cref="ReleaseSavepointSql"/>), so a
+    /// failed range leaves none of its rows in the scope's transaction and the transaction stays usable. Defaults to
+    /// <see cref="SupportsSavepointStatements"/>; SQL Server overrides it (<c>SAVE TRANSACTION</c>, unless distributed
+    /// transactions are enabled: a transaction with a savepoint cannot be promoted). When <see langword="false"/>, or when
+    /// the savepoint statement fails (SQL Server allows no savepoint in a distributed transaction), a failed range rolls
+    /// the scope's transaction back instead, so completing the scope throws.
+    /// </summary>
+    public virtual bool SupportsSavepointsInAmbientTransaction => SupportsSavepointStatements;
+
+    /// <summary>
+    /// Whether a command on a connection with a local transaction must be given that transaction, or fails before it is
+    /// sent (SqlClient: "… requires the command to have a transaction …"). When <see langword="true"/>, an
+    /// <see cref="InvalidOperationException"/> from a command on the user-supplied connection, outside any transaction
+    /// EF Micro knows about, is reported as a transaction that was not passed to <c>UseTransaction</c> (TX-4), with the
+    /// provider's exception as the inner exception. The default is <see langword="false"/>: the provider runs such
+    /// commands in the connection's transaction (Npgsql).
+    /// </summary>
+    public virtual bool RequiresTransactionOnCommands => false;
 
     /// <summary>The statement, ending with <c>;</c>, that creates a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
     public virtual string CreateSavepointSql(string name) => "SAVEPOINT " + DelimitIdentifier(name) + ";";
 
-    /// <summary>The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
+    /// <summary>
+    /// The statement, ending with <c>;</c>, that releases a savepoint (used with <see cref="SupportsSavepointStatements"/>
+    /// and <see cref="SupportsSavepointsInAmbientTransaction"/>), or an empty string when the database has none and keeps
+    /// savepoints until the transaction ends (SQL Server).
+    /// </summary>
     public virtual string ReleaseSavepointSql(string name) => "RELEASE SAVEPOINT " + DelimitIdentifier(name) + ";";
 
     /// <summary>The statement, ending with <c>;</c>, that rolls back to a savepoint (used with <see cref="SupportsSavepointStatements"/>).</summary>
@@ -126,9 +161,11 @@ public abstract class DatabaseProvider
 
     /// <summary>
     /// Whether the database transaction <paramref name="connection"/> runs in was aborted, so it can only be rolled back
-    /// (PostgreSQL after a failed statement). EF Micro asks after an operation on a connection enlisted in an ambient
-    /// <see cref="System.Transactions.TransactionScope"/> failed, because it does not run that transaction's commit: an
-    /// aborted transaction then rolls the scope back, so completing it throws instead of silently committing nothing.
+    /// (PostgreSQL after a failed statement), or was already rolled back by the database (SQL Server after some errors,
+    /// e.g. a failed conversion or any error under <c>XACT_ABORT ON</c>). EF Micro asks after an operation on a
+    /// connection enlisted in an ambient <see cref="System.Transactions.TransactionScope"/> failed, because it does not
+    /// run that transaction's commit: an aborted transaction then rolls the scope back, so completing it throws instead of
+    /// silently committing nothing, and later operations in the scope fail instead of running without a transaction.
     /// The default returns <see langword="false"/>: a failed statement does not abort the transaction.
     /// </summary>
     public virtual bool IsTransactionAborted(DbConnection connection) => false;

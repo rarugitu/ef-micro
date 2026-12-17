@@ -172,15 +172,14 @@ public abstract class QuerySliceTests(IDatabaseFixture fixture)
     [Fact]
     [Trait("Requirement", "WRT-1")]
     [Trait("Requirement", "MAP-10")]
-    public async Task InsertAsync_generates_version_7_guid_keys_on_the_client()
+    public async Task InsertAsync_generates_guid_keys_on_the_client()
     {
         await using var db = fixture.CreateContext();
         var payment = new Payment { OrderId = 1, Amount = 1.5m, PaidAt = DateTime.UtcNow };
 
         await db.Payments.InsertAsync(payment, Ct);
 
-        Assert.NotEqual(Guid.Empty, payment.Id);
-        Assert.Equal(7, payment.Id.Version);
+        GeneratedGuids.AssertGenerated(fixture.Provider == ProviderKind.SqlServer, payment.Id);
         Assert.Equal(1.5m, (await db.Payments.FirstOrDefaultAsync(p => p.Id == payment.Id, Ct))?.Amount);
     }
 
