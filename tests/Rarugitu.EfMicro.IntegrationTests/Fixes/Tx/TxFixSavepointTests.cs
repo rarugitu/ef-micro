@@ -167,10 +167,11 @@ public sealed class PostgreSqlTxFixSavepointTests(PostgreSqlTxFixFixture fixture
         await Assert.ThrowsAsync<MicroUpdateException>(() => db.TxFixItems.InsertRangeAsync([Item(p + "x"), Item(p + "dup")], Ct));
         await Assert.ThrowsAsync<MicroUpdateException>(() => db.TxFixItems.InsertAsync(Item(p + "dup"), Ct));
 
-        await tx.CreateSavepointAsync("check", Ct);
+        // Npgsql 10 quotes a savepoint name only when it has to (e.g. upper case), so a reserved word such as "check" fails.
+        await tx.CreateSavepointAsync("check_point", Ct);
         var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => RawAsync(tx, "RELEASE SAVEPOINT \"__EFMicroSavepoint\""));
         Assert.Equal("3B001", error.SqlState);
-        await tx.RollbackToSavepointAsync("check", Ct);
+        await tx.RollbackToSavepointAsync("check_point", Ct);
         await tx.CommitAsync(Ct);
         Assert.Equal(1, await Fixture.CountItemsAsync(p));
     }

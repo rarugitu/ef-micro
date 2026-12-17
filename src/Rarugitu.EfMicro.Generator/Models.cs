@@ -5,15 +5,38 @@ namespace Rarugitu.EfMicro.Generator
     // Incremental pipeline models: plain data with value equality, no symbols or syntax (cache-friendly).
 
     /// <summary>A context class deriving from <c>MicroContext</c> and the types reachable from it.</summary>
+    /// <param name="FullyQualifiedName">The context's name in generated code.</param>
+    /// <param name="ClassName">An identifier derived from the name, for the generated class and file.</param>
+    /// <param name="DisplayName">The name for messages.</param>
+    /// <param name="CanRegister">
+    /// Whether generated code can describe the context fully (<c>RegisterContext</c>). Otherwise only its configuration
+    /// classes are registered, under <paramref name="ContextTypeExpression"/>, and the runtime reflects over its sets.
+    /// </param>
+    /// <param name="ContextTypeExpression">
+    /// A C# expression for the context's <c>System.Type</c> (a generic type definition for generic contexts), or
+    /// <see langword="null"/> when generated code cannot name the context; it is then looked up by <paramref name="ReflectionName"/>.
+    /// </param>
+    /// <param name="ReflectionName">The runtime type name (<c>Outer+Inner</c>), for <c>Type.GetType</c>.</param>
+    /// <param name="Sets">The <c>MicroSet&lt;T&gt;</c> properties (empty unless <paramref name="CanRegister"/>).</param>
+    /// <param name="ReachableTypes">The full names of <paramref name="Entities"/>.</param>
+    /// <param name="ManuallyConfiguredEntities">
+    /// Entity types the context (or a base context, or a helper method they call) applies an <c>IEntityTypeConfiguration</c>
+    /// to by hand, in any form: the generator applies no configuration class to them in this context (S-2).
+    /// </param>
+    /// <param name="Entities">The entity and complex types the context reaches.</param>
+    /// <param name="SuppressedDiagnostics">Diagnostic IDs (experimental, obsolete with an ID) the context file must suppress.</param>
     internal sealed record ContextModel(
         string FullyQualifiedName,
         string ClassName,
         string DisplayName,
         bool CanRegister,
+        string? ContextTypeExpression,
+        string ReflectionName,
         EquatableArray<SetModel> Sets,
         EquatableArray<string> ReachableTypes,
-        EquatableArray<string> ManuallyAppliedConfigurations,
-        EquatableArray<EntityModel> Entities);
+        EquatableArray<string> ManuallyConfiguredEntities,
+        EquatableArray<EntityModel> Entities,
+        EquatableArray<string> SuppressedDiagnostics);
 
     internal enum SetInitKind
     {
@@ -52,7 +75,7 @@ namespace Rarugitu.EfMicro.Generator
     internal sealed record EntityModel(
         string FullyQualifiedName,
         string TypeOfName,
-        string ReflectionName,
+        string DynamicDependencyName,
         string AssemblyName,
         bool IsStruct,
         bool IsAccessible,
@@ -60,7 +83,8 @@ namespace Rarugitu.EfMicro.Generator
         EquatableArray<MemberModel> Members,
         EquatableArray<ConstructorModel> Constructors,
         bool HasConstructors,
-        EquatableArray<string> PreservedOperators) : IEquatable<EntityModel>;
+        EquatableArray<string> PreservedOperators,
+        EquatableArray<string> SuppressedDiagnostics) : IEquatable<EntityModel>;
 
     internal enum NullabilityKind
     {
@@ -91,7 +115,27 @@ namespace Rarugitu.EfMicro.Generator
         string SetterDeclaringType,
         NullabilityKind Nullability,
         CollectionKind Collection,
-        string? CollectionElementType) : IEquatable<MemberModel>;
+        string? CollectionElementType,
+        GenericAccessorModel? GetterGeneric = null,
+        GenericAccessorModel? SetterGeneric = null) : IEquatable<MemberModel>;
+
+    /// <summary>
+    /// An <c>[UnsafeAccessor]</c> for a member declared on a constructed generic type (a generic base class, M-4). The
+    /// runtime resolves such accessors only when they are declared in a generic class whose type parameters match the
+    /// declaring type's, with the member's signature written in those type parameters; the accessor class is then
+    /// instantiated with <see cref="TypeArguments"/>.
+    /// </summary>
+    /// <param name="TypeParameters">The type parameters of the declaring type and its containing types, outermost first.</param>
+    /// <param name="Constraints">The matching <c>where</c> clauses (may be empty).</param>
+    /// <param name="OpenDeclaringType">The declaring type written with <see cref="TypeParameters"/>.</param>
+    /// <param name="OpenMemberType">The property's or field's type written with <see cref="TypeParameters"/>.</param>
+    /// <param name="TypeArguments">The type arguments of the constructed declaring type.</param>
+    internal sealed record GenericAccessorModel(
+        string TypeParameters,
+        string Constraints,
+        string OpenDeclaringType,
+        string OpenMemberType,
+        string TypeArguments) : IEquatable<GenericAccessorModel>;
 
     /// <summary>A bindable constructor.</summary>
     internal sealed record ConstructorModel(
@@ -107,5 +151,9 @@ namespace Rarugitu.EfMicro.Generator
         string FullyQualifiedName,
         EquatableArray<string> EntityTypes,
         bool CanApply,
-        bool UseUnsafeConstructor) : IEquatable<ConfigurationModel>;
+        bool UseUnsafeConstructor,
+        EquatableArray<string> SuppressedDiagnostics) : IEquatable<ConfigurationModel>;
+
+    /// <summary>A configuration class the generator applies to a context, and the entity types it applies it for.</summary>
+    internal sealed record AppliedConfiguration(ConfigurationModel Configuration, EquatableArray<string> EntityTypes) : IEquatable<AppliedConfiguration>;
 }

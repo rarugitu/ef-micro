@@ -7,7 +7,7 @@
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class ContextInfo_Shop_Data_AuditDb_963e4a9b
     {
@@ -48,7 +48,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class ContextInfo_Shop_Data_ShopDb_b1e3ba34
     {
@@ -145,7 +145,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Address_b586fb2e
     {
@@ -197,7 +197,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Catalog_Product_36bcac68
     {
@@ -242,7 +242,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Customer_42a38e8e
     {
@@ -298,7 +298,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Dimensions_bf98d8ef
     {
@@ -339,7 +339,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Note_bd9d2ca2
     {
@@ -392,7 +392,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_OrderLine_f65b0894
     {
@@ -438,7 +438,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Order_89839ade
     {
@@ -490,7 +490,7 @@ namespace Rarugitu.EfMicro.Generated
 
 namespace Rarugitu.EfMicro.Generated
 {
-    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "1.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCode("Rarugitu.EfMicro.Generator", "{version}")]
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     internal static class EntityInfo_Shop_Domain_Tag_9b88b3f6
     {

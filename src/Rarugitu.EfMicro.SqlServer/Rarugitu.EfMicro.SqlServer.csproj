@@ -9,8 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" />
-    <!-- Security fix over the version SqlClient brings in (see Directory.Packages.props). -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" />
   </ItemGroup>
   <ItemGroup>
     <!-- PrivateAssets="none": the core package's source generator must flow to apps that reference only the provider. -->

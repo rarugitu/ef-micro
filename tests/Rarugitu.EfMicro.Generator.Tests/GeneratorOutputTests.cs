@@ -15,7 +15,11 @@ public sealed class GeneratorOutputTests
             builder.Append("//// ").Append(source.HintName).Append('\n').Append(source.SourceText.ToString()).Append('\n');
         }
 
-        return builder.ToString();
+        // The GeneratedCode stamp is the package version, which changes with every commit (G-8).
+        return builder.ToString().Replace(
+            $"GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"{SourceEmitter.GeneratorVersion}\")",
+            "GeneratedCode(\"Rarugitu.EfMicro.Generator\", \"{version}\")",
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -77,7 +81,9 @@ public sealed class GeneratorOutputTests
             public class Item { public int Id { get; set; } }
             """;
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
-        Assert.Empty(GeneratorHarness.Generated(result));
+
+        // The generic context's reachable types still get generated code (S-2); neither context is registered.
+        Assert.Equal(["EfMicro.Entity.Item"], GeneratorHarness.Generated(result).Select(s => s.HintName[..s.HintName.LastIndexOf('_')]));
     }
 
     [Fact]
@@ -101,7 +107,7 @@ public sealed class GeneratorOutputTests
         var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
         var hints = GeneratorHarness.Generated(result).Select(s => s.HintName).ToList();
         Assert.DoesNotContain(hints, h => h.StartsWith("EfMicro.Context.", StringComparison.Ordinal));
-        Assert.Contains(GeneratorHarness.Generated(result), s => s.SourceText.ToString().Contains("\"HiddenDb+Secret\"", StringComparison.Ordinal));
+        Assert.Contains(GeneratorHarness.Generated(result), s => s.SourceText.ToString().Contains("\"HiddenDb.Secret\"", StringComparison.Ordinal)); // '+' gives IL2036 (G-3)
     }
 
     [Fact]
