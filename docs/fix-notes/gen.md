@@ -153,3 +153,37 @@ the EF Core 11 ones.
 
 **Docs to change.** README and `docs/PRD.md` wherever the driver versions are named (Npgsql 11 / SqlClient 8 → Npgsql
 10.0.x / SqlClient 6.1.x for the 10.x packages); `docs/RELEASING.md` if it mentions the crypto pin.
+
+## G-6: analyzer false positives
+
+**Behavior now.**
+
+- **Generic Fluent configuration (EFM1001, EFM1002, EFM1006, EFM1008).** Configuration on `EntityTypeBuilder<T>` (or
+  other builders) with `T` a type parameter — generic base configuration classes, generic extensions on
+  `EntityTypeBuilder<T>`, generic helpers taking `ModelBuilder` — is followed to the type arguments the code passes for
+  `T`: base types of classes, `new X<Thing>()`, generic method calls and method groups (`Helpers.Key<Thing>`), `typeof`,
+  transitively through further type parameters. If a type parameter used in key/ignore configuration has no type
+  argument the analyzer can see (e.g. called through reflection), the model checks (EFM1001/1002/1006/1008) are skipped
+  for the compilation; if one used in foreign-key/relationship configuration is not followed, only the relationship
+  checks (EFM1002/1008) are skipped.
+- **EFM1003.** A token is accepted when the same property is made store-generated anywhere in the Fluent configuration
+  (`ValueGeneratedOnAddOrUpdate()`/`IsRowVersion()` in another statement or on another builder for the same property),
+  or carries `[Timestamp]`/`[DatabaseGenerated(Computed)]` while the token itself is configured fluently. A
+  `PropertyBuilder` held in a local variable is followed to its `Property(...)` initializer, and the message names the
+  property (`Item.Name`, no longer "the property"). A builder the analyzer cannot tie to one property (a parameter, a
+  field, a generic entity type) is not reported; a store-generated configuration on such a builder suppresses the
+  `[ConcurrencyCheck]` check for properties of that CLR type.
+- **EFM1004.** The included path ignores the lambda parameter name and the operators of a filtered Include
+  (`c => c.Orders` = `x => x.Orders.Where(...)`). The check runs only for a query built and run in one expression (an
+  executing operator such as `ToListAsync`/`Count`, `foreach`, or passed as a plain `IEnumerable`); a query stored in a
+  variable, returned, or passed on as an `IQueryable` is not reported, since `AsSplitQuery()`/`AsSingleQuery()` can still
+  be applied there.
+- **EFM1008 / EFM1002.** A navigation paired with `HasOne/HasMany(...).WithOne/WithMany(...)` uses that inverse (or
+  none: `WithOne()`), so two one-to-many relationships in opposite directions are no longer taken for a many-to-many.
+  A relationship whose `HasOne/HasMany` call cannot be followed (builder in a parameter/field, navigation not a simple
+  lambda or string) skips the relationship checks for both entity types.
+- EFM1007 (applied by hand) was fixed with S-2.
+
+**Docs to change.** `docs/diagnostics.md`: the intro already promises bail-out; add to EFM1004 "reported when the query
+is built and run in one expression; a query returned or stored as an `IQueryable` is not checked", and to EFM1003 that
+fluent tokens are checked together with store-generated configuration elsewhere.

@@ -119,4 +119,112 @@ public sealed class GenAnalyzerTests
         Assert.Equal("EFM1007", diagnostic.Id);
         Assert.Contains("file-local", diagnostic.GetMessage(), StringComparison.Ordinal);
     }
+
+    // ------------------------------------------------------------------ EFM1001 (G-6)
+
+    private const string Thing = "public class Thing { public string Code { get; set; } = \"\"; }\npublic class Other { public string Code { get; set; } = \"\"; }\n";
+
+    [Theory]
+    [InlineData("public abstract class CodedConfiguration<T> : IEntityTypeConfiguration<T> where T : class { public virtual void Configure(EntityTypeBuilder<T> b) => b.HasKey(\"Code\"); }\npublic sealed class ThingConfiguration : CodedConfiguration<Thing> { }", "")]
+    [InlineData("public static class Ext { public static EntityTypeBuilder<T> WithCodeKey<T>(this EntityTypeBuilder<T> b) where T : class { b.HasKey(\"Code\"); return b; } }", "modelBuilder.Entity<Thing>().WithCodeKey();")]
+    [InlineData("public static class Helpers { public static void Key<T>(ModelBuilder mb) where T : class => mb.Entity<T>().HasKey(\"Code\"); }", "Helpers.Key<Thing>(modelBuilder);")]
+    [InlineData("public static class Helpers { public static void Key<T>(ModelBuilder mb) where T : class => mb.Entity<T>().HasKey(\"Code\"); public static void Apply<TEntity>(ModelBuilder mb) where TEntity : class => Key<TEntity>(mb); }", "Helpers.Apply<Thing>(modelBuilder);")]
+    public async Task EFM1001_follows_keys_set_through_generic_configurations_and_helpers(string helper, string onModelCreating)
+    {
+        // Thing gets its key through the generic code; Other does not and is still reported.
+        var diagnostic = Assert.Single(await Analyze(Context("public MicroSet<Thing> Things => Set<Thing>(); public MicroSet<Other> Others => Set<Other>();", onModelCreating) + Thing + helper));
+        Assert.Equal("EFM1001", diagnostic.Id);
+        Assert.Contains("'Other'", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EFM1001_follows_a_generic_helper_passed_as_a_delegate()
+    {
+        var diagnostic = Assert.Single(await Analyze(Context("public MicroSet<Thing> Things => Set<Thing>(); public MicroSet<Other> Others => Set<Other>();", "Action<ModelBuilder> apply = Helpers.Key<Thing>; apply(modelBuilder);") + Thing
+            + "public static class Helpers { public static void Key<T>(ModelBuilder mb) where T : class => mb.Entity<T>().HasKey(\"Code\"); }"));
+        Assert.Contains("'Other'", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EFM1001_bails_out_when_a_generic_key_configuration_cannot_be_followed()
+        => await AssertIds(Context("public MicroSet<Thing> Things => Set<Thing>(); public MicroSet<Other> Others => Set<Other>();", "typeof(Helpers).GetMethod(\"Key\")!.MakeGenericMethod(typeof(Thing)).Invoke(null, new object[] { modelBuilder });") + Thing
+            + "public static class Helpers { public static void Key<T>(ModelBuilder mb) where T : class => mb.Entity<T>().HasKey(\"Code\"); }");
+
+    // ------------------------------------------------------------------ EFM1003 (G-6)
+
+    [Theory]
+    [InlineData("public class Item { public int Id { get; set; } [ConcurrencyCheck] public DateTime Stamp { get; set; } }", "modelBuilder.Entity<Item>().Property(i => i.Stamp).ValueGeneratedOnAddOrUpdate();")]
+    [InlineData("public class Item { public int Id { get; set; } [Timestamp] public uint Version { get; set; } }", "modelBuilder.Entity<Item>().Property(i => i.Version).IsConcurrencyToken();")]
+    [InlineData("public class Item { public int Id { get; set; } [DatabaseGenerated(DatabaseGeneratedOption.Computed)] public DateTime Stamp { get; set; } }", "modelBuilder.Entity<Item>().Property(i => i.Stamp).IsConcurrencyToken();")]
+    [InlineData("public class Item { public int Id { get; set; } public DateTime Stamp { get; set; } }", "modelBuilder.Entity<Item>().Property(i => i.Stamp).ValueGeneratedOnAddOrUpdate(); modelBuilder.Entity<Item>().Property(i => i.Stamp).IsConcurrencyToken();")]
+    [InlineData("public class Item { public int Id { get; set; } public DateTime Stamp { get; set; } }", "var p = modelBuilder.Entity<Item>().Property(i => i.Stamp); p.IsConcurrencyToken(); p.ValueGeneratedOnAddOrUpdate();")]
+    [InlineData("public class Item { public int Id { get; set; } [ConcurrencyCheck] public DateTime Stamp { get; set; } }", "var p = modelBuilder.Entity<Item>().Property(i => i.Stamp); p.ValueGeneratedOnAddOrUpdate();")]
+    [InlineData("public class Item { public int Id { get; set; } public string Name { get; set; } = \"\"; }", "Token(modelBuilder.Entity<Item>().Property(i => i.Name)); } static void Token(PropertyBuilder<string> p) { p.IsConcurrencyToken();")]
+    public async Task EFM1003_not_reported_for_generated_tokens_or_builders_it_cannot_follow(string entity, string onModelCreating)
+        => await AssertIds(Context("public MicroSet<Item> Items => Set<Item>();", onModelCreating) + entity);
+
+    [Fact]
+    public async Task EFM1003_names_the_property_of_a_builder_held_in_a_variable()
+    {
+        var diagnostic = Assert.Single(await Analyze(Context("public MicroSet<Item> Items => Set<Item>();", "var p = modelBuilder.Entity<Item>().Property(i => i.Name); p.IsConcurrencyToken();")
+            + "public class Item { public int Id { get; set; } public string Name { get; set; } = \"\"; }"));
+        Assert.Equal("EFM1003", diagnostic.Id);
+        Assert.Contains("'Item.Name'", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EFM1003_still_reported_for_a_business_column_another_property_is_generated_next_to()
+        => await AssertIds(
+            Context("public MicroSet<Item> Items => Set<Item>();", "modelBuilder.Entity<Item>().Property(i => i.Stamp).ValueGeneratedOnAddOrUpdate();")
+            + "public class Item { public int Id { get; set; } public DateTime Stamp { get; set; } [ConcurrencyCheck] public string Name { get; set; } = \"\"; }",
+            "EFM1003");
+
+    // ------------------------------------------------------------------ EFM1004 (G-6)
+
+    private const string IncludeModel = """
+        public class Customer { public int Id { get; set; } public List<Order> Orders { get; set; } = []; public List<Note> Notes { get; set; } = []; }
+        public class Order { public int Id { get; set; } public int CustomerId { get; set; } }
+        public class Note { public int Id { get; set; } public int CustomerId { get; set; } }
+        """;
+
+    private static string Queries(string members) => Context("public MicroSet<Customer> Customers => Set<Customer>();") + IncludeModel + "public static class Queries\n{\n" + members + "\n}";
+
+    [Theory]
+    [InlineData("public static Task<List<Customer>> Run(Db db) => db.Customers.Include(c => c.Orders).Include(x => x.Orders).ToListAsync();")]
+    [InlineData("public static Task<List<Customer>> Run(Db db) { var q = db.Customers.Include(c => c.Orders).Include(c => c.Notes); return q.AsSplitQuery().ToListAsync(); }")]
+    [InlineData("public static IQueryable<Customer> WithEverything(Db db) => db.Customers.Include(c => c.Orders).Include(c => c.Notes);")]
+    public async Task EFM1004_not_reported_for_one_path_or_a_query_composed_elsewhere(string members)
+        => await AssertIds(Queries(members));
+
+    [Theory]
+    [InlineData("public static List<Customer> Run(Db db) => db.Customers.Include(c => c.Orders).Include(c => c.Notes).ToList();")]
+    [InlineData("public static void Run(Db db) { foreach (var c in db.Customers.Include(c => c.Orders).Include(x => x.Notes)) { } }")]
+    public async Task EFM1004_still_reported_when_the_query_runs_where_it_is_built(string members)
+        => await AssertIds(Queries(members), "EFM1004");
+
+    // ------------------------------------------------------------------ EFM1008 (G-6)
+
+    [Fact]
+    public async Task EFM1008_still_reported_when_the_fluent_pair_is_the_many_to_many()
+    {
+        var diagnostic = Assert.Single(await Analyze(
+            Context(
+                "public MicroSet<Team> Teams => Set<Team>(); public MicroSet<Player> Players => Set<Player>();",
+                "modelBuilder.Entity<Team>().HasMany(t => t.Players).WithOne(); modelBuilder.Entity<Player>().HasOne<Team>().WithMany();") + """
+            public class Team { public int Id { get; set; } public int? PlayerId { get; set; } public List<Player> Players { get; set; } = []; public List<Player> Members { get; set; } = []; }
+            public class Player { public int Id { get; set; } public int? TeamId { get; set; } public List<Team> Teams { get; set; } = []; }
+            """));
+        Assert.Equal("EFM1008", diagnostic.Id);
+        Assert.Contains("'Player.Teams' and 'Team.Members'", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EFM1008_not_reported_for_two_one_to_many_relationships_configured_with_HasMany_WithOne()
+        => await AssertIds(
+            Context(
+                "public MicroSet<Team> Teams => Set<Team>(); public MicroSet<Player> Players => Set<Player>();",
+                "modelBuilder.Entity<Team>().HasMany(t => t.Players).WithOne(); modelBuilder.Entity<Player>().HasMany(p => p.Teams).WithOne();") + """
+            public class Team { public int Id { get; set; } public int? PlayerId { get; set; } public List<Player> Players { get; set; } = []; }
+            public class Player { public int Id { get; set; } public int? TeamId { get; set; } public List<Team> Teams { get; set; } = []; }
+            """);
 }
