@@ -1,0 +1,161 @@
+namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Qexpr;
+
+/// <summary>Q-14: members that were not translated, and poor error messages.</summary>
+public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestBase(fixture)
+{
+    [Fact]
+    public async Task String_compare_and_CompareTo()
+    {
+        await using var db = Db();
+
+        var actual = await db.Nums.OrderBy(n => n.Id)
+            .Select(n => new { A = string.Compare(n.Name, "Cy"), B = n.Name.CompareTo("Cy"), C = string.Compare(n.Note, "x"), D = string.Compare("x", n.Note) })
+            .ToListAsync(Ct);
+        var expected = ExpectedNums.OrderBy(n => n.Id)
+            .Select(n => new { A = Math.Sign(string.Compare(n.Name, "Cy", StringComparison.Ordinal)), B = Math.Sign(string.CompareOrdinal(n.Name, "Cy")), C = Math.Sign(string.CompareOrdinal(n.Note, "x")), D = Math.Sign(string.CompareOrdinal("x", n.Note)) })
+            .ToList();
+
+        Assert.Equal(expected, actual);
+        Assert.Equal(
+            Ids(ExpectedNums.Where(n => string.CompareOrdinal(n.Name, "Cy") > 0)),
+            await IdsAsync(db.Nums.Where(n => string.Compare(n.Name, "Cy") > 0)));
+    }
+
+    [Fact]
+    public async Task Char_overloads_and_the_indexer()
+    {
+        await using var db = Db();
+        var e = 'e';
+
+        var actual = await db.Nums.OrderBy(n => n.Id)
+            .Select(n => new
+            {
+                A = n.Name.Contains('e'),
+                B = n.Name.StartsWith('A'),
+                C = n.Name.EndsWith(e),
+                D = n.Name.IndexOf('e'),
+                E = n.Name.Replace('e', 'E'),
+                F = n.Name.Trim('A'),
+                G = n.Name[0],
+                H = n.Name.Contains(n.Grade),
+                I = n.Name.ToUpperInvariant(),
+                J = n.Name.ToLowerInvariant(),
+                K = n.Name.StartsWith(n.Grade),
+                L = n.Name.IndexOf(n.Grade),
+                M = n.Name.Replace('e', n.Grade),
+            })
+            .ToListAsync(Ct);
+
+        // Character comparisons follow the column's collation: SQL Server's default one ignores case, so there 'e' is
+        // found at the start of "Eve" (the other members give the same results for this data either way).
+        var indexOfComparison = Fixture.IsSqlServer ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var expected = ExpectedNums.OrderBy(n => n.Id)
+            .Select(n => new
+            {
+                A = n.Name.Contains('e'),
+                B = n.Name.StartsWith('A'),
+                C = n.Name.EndsWith(e),
+                D = n.Name.IndexOf('e', indexOfComparison),
+                E = n.Name.Replace('e', 'E'),
+                F = n.Name.Trim('A'),
+                G = n.Name[0],
+                H = n.Name.Contains(n.Grade),
+                I = n.Name.ToUpperInvariant(),
+                J = n.Name.ToLowerInvariant(),
+                K = n.Name.StartsWith(n.Grade),
+                L = n.Name.IndexOf(n.Grade),
+                M = n.Name.Replace('e', n.Grade),
+            })
+            .ToList();
+
+        Assert.Equal(expected, actual);
+        Assert.Equal(Ids(ExpectedNums.Where(n => n.Name[1] == 'l' || n.Name[0] == n.Grade)), await IdsAsync(db.Nums.Where(n => n.Name[1] == 'l' || n.Name[0] == n.Grade)));
+    }
+
+    [Fact]
+    public async Task StringComparison_overloads_are_clear_translation_errors()
+    {
+        await using var db = Db();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.Nums.Where(n => n.Name.Equals("alice", StringComparison.OrdinalIgnoreCase)).ToListAsync(Ct));
+
+        Assert.Contains("could not be translated", error.Message);
+        Assert.Contains("StringComparison", error.Message);
+    }
+
+    [Fact]
+    public async Task All_over_the_rows_of_a_group()
+    {
+        await using var db = Db();
+
+        var actual = await db.Nums.GroupBy(n => n.Active)
+            .Select(g => new { g.Key, All = g.All(x => x.I > -6), Some = g.Where(x => x.N != null).All(x => x.N > 0) })
+            .OrderBy(g => g.Key)
+            .ToListAsync(Ct);
+        var expected = ExpectedNums.GroupBy(n => n.Active)
+            .Select(g => new { g.Key, All = g.All(x => x.I > -6), Some = g.Where(x => x.N != null).All(x => x.N > 0) })
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task A_single_result_subquery_over_another_set_is_joined()
+    {
+        await using var db = Db();
+
+        var actual = await db.DocRefs.IgnoreQueryFilters().OrderBy(r => r.Id)
+            .Select(r => new { r.Id, Title = db.Docs.IgnoreQueryFilters().First(d => d.Id == r.DocId).Title })
+            .ToListAsync(Ct);
+
+        Assert.Equal(QexprSeed.DocRefs.Select(r => new { r.Id, QexprSeed.Docs.First(d => d.Id == r.DocId).Title }).ToList(), actual);
+    }
+
+    [Fact]
+    public async Task FindAsync_with_null_keys_throws_argument_exceptions()
+    {
+        await using var db = Db();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(async () => await db.Nums.FindAsync(null, Ct));
+        var element = await Assert.ThrowsAsync<ArgumentException>(async () => await db.Nums.FindAsync(new object?[] { null }, Ct));
+
+        Assert.Contains("null", element.Message);
+        Assert.Equal(1, (await db.Nums.FindAsync([1], Ct))!.Id);
+    }
+
+    [Fact]
+    public async Task IgnoreQueryFilters_with_an_unknown_name_throws()
+    {
+        await using var db = Db();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.Docs.IgnoreQueryFilters(["Nope"]).ToListAsync(Ct));
+        var known = await db.Docs.IgnoreQueryFilters(["SoftDelete"]).CountAsync(Ct);
+
+        Assert.Contains("'Nope'", error.Message);
+        Assert.Contains("'SoftDelete'", error.Message);
+        Assert.Equal(QexprSeed.Docs.Length, known);
+    }
+
+    [Fact]
+    public async Task ToArray_in_a_collection_projection_is_a_clear_translation_error()
+    {
+        await using var db = Db();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.Docs.Select(d => new { d.Id, Refs = db.DocRefs.Where(r => r.DocId == d.Id).ToArray() }).ToListAsync(Ct));
+
+        Assert.Contains("ToList()", error.Message);
+    }
+
+    private static List<int> Ids(IQueryable<QxNum> query) => query.Select(n => n.Id).OrderBy(i => i).ToList();
+
+    private static Task<List<int>> IdsAsync(IQueryable<QxNum> query) => query.Select(n => n.Id).OrderBy(i => i).ToListAsync(Ct);
+}
+
+[Collection(QexprPostgreSqlCollection.Name)]
+public sealed class MissingTranslationTests_PostgreSql(QexprPostgreSqlFixture fixture) : MissingTranslationTests(fixture);
+
+[Collection(QexprSqlServerCollection.Name)]
+public sealed class MissingTranslationTests_SqlServer(QexprSqlServerFixture fixture) : MissingTranslationTests(fixture);

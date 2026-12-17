@@ -374,7 +374,9 @@ public static class MicroQueryableExtensions
 
     /// <summary>
     /// Disables the named global query filters for this query (FLT-4): for every entity type the query reads, wherever in
-    /// the query it is called (see <see cref="IgnoreQueryFilters{TEntity}(IQueryable{TEntity})"/>).
+    /// the query it is called (see <see cref="IgnoreQueryFilters{TEntity}(IQueryable{TEntity})"/>). Each name must be the
+    /// name of a filter of an entity type the query uses; otherwise running the query throws
+    /// <see cref="InvalidOperationException"/> listing the filter names that are known.
     /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source, IReadOnlyCollection<string> filterKeys)
         where TEntity : class

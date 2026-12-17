@@ -664,13 +664,38 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         return node;
     }
 
+    /// <summary>
+    /// Renders an operand of a binary operator, parenthesized unless the dialect's precedence (<see cref="GetPrecedence"/>)
+    /// gives the same tree without them (Q-4): a tighter-binding operand, a left operand at the same level (operators are
+    /// left-associative), or a right operand that is the same associative operator (<c>a + (b + c)</c>). Comparisons never
+    /// chain, and arithmetic and bitwise operators sharing a level (T-SQL) are parenthesized for clarity.
+    /// </summary>
     private void GenerateOperand(SqlExpression operand, int parentPrecedence, bool isRight, SqlBinaryExpression parent)
     {
         var precedence = GetPrecedence(operand);
-        // Comparisons do not chain (PostgreSQL rejects "a > 1 = b"), so a predicate compared with something is parenthesized.
-        var needsParentheses = precedence < parentPrecedence
-                               || (precedence == parentPrecedence && (isRight || IsComparison(parent.OperatorType)) && !IsAssociative(parent.OperatorType))
-                               || (operand is SqlBinaryExpression child && IsLogical(child.OperatorType) && IsLogical(parent.OperatorType) && child.OperatorType != parent.OperatorType);
+        bool needsParentheses;
+        if (precedence != parentPrecedence)
+        {
+            needsParentheses = precedence < parentPrecedence;
+        }
+        else if (IsComparison(parent.OperatorType))
+        {
+            // Comparisons do not chain (PostgreSQL rejects "a > 1 = b"), so a predicate compared with something is parenthesized.
+            needsParentheses = true;
+        }
+        else if (operand is SqlBinaryExpression child)
+        {
+            needsParentheses = isRight
+                ? !CanFlattenRight(parent, child, parentPrecedence)
+                : IsBitwise(child.OperatorType) != IsBitwise(parent.OperatorType);
+        }
+        else
+        {
+            needsParentheses = isRight;
+        }
+
+        needsParentheses |= operand is SqlBinaryExpression logical && IsLogical(logical.OperatorType) && IsLogical(parent.OperatorType)
+                            && logical.OperatorType != parent.OperatorType;
         if (needsParentheses)
         {
             Append("(");
@@ -683,17 +708,62 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         }
     }
 
+    /// <summary>
+    /// Whether <c>a op (b op c)</c> can be written <c>a op b op c</c>: the operator is associative, and the child's leftmost
+    /// operand at the same level is the same operator (<c>a * (x % y * c)</c> must keep its parentheses).
+    /// </summary>
+    private bool CanFlattenRight(SqlBinaryExpression parent, SqlBinaryExpression child, int precedence)
+    {
+        while (true)
+        {
+            if (child.OperatorType != parent.OperatorType || !IsAssociative(parent))
+            {
+                return false;
+            }
+
+            if (child.Left is not SqlBinaryExpression left || GetPrecedence(left) != precedence)
+            {
+                return true;
+            }
+
+            child = left;
+        }
+    }
+
     private static bool IsLogical(SqlBinaryOperator op) => op is SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse;
+
+    private static bool IsBitwise(SqlBinaryOperator op) => op is SqlBinaryOperator.BitwiseAnd or SqlBinaryOperator.BitwiseOr or SqlBinaryOperator.ExclusiveOr;
 
     private static bool IsComparison(SqlBinaryOperator op)
         => op is SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
             or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual;
 
-    private static bool IsAssociative(SqlBinaryOperator op)
-        => op is SqlBinaryOperator.Add or SqlBinaryOperator.Multiply or SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse
-            or SqlBinaryOperator.BitwiseAnd or SqlBinaryOperator.BitwiseOr;
+    /// <summary>
+    /// Whether <c>a op (b op c)</c> equals <c>a op b op c</c>: logical and bitwise operators, string concatenation, and
+    /// integer addition and multiplication (floating-point and decimal arithmetic is not associative).
+    /// </summary>
+    private static bool IsAssociative(SqlBinaryExpression node)
+        => node.OperatorType switch
+        {
+            SqlBinaryOperator.AndAlso or SqlBinaryOperator.OrElse or SqlBinaryOperator.BitwiseAnd or SqlBinaryOperator.BitwiseOr
+                or SqlBinaryOperator.ExclusiveOr => true,
+            SqlBinaryOperator.Add => node.Type == typeof(string) || IsInteger(node.Type),
+            SqlBinaryOperator.Multiply => IsInteger(node.Type),
+            _ => false,
+        };
 
-    /// <summary>Operator precedence; higher binds tighter. Leaves and functions are 100.</summary>
+    private static bool IsInteger(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        return type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte) || type == typeof(sbyte)
+               || type == typeof(ushort) || type == typeof(uint) || type == typeof(ulong);
+    }
+
+    /// <summary>
+    /// Operator precedence; higher binds tighter. Leaves and functions are 100. The default is PostgreSQL's: unary minus,
+    /// then <c>* / %</c>, then <c>+ -</c>, then every other operator (<c>&amp;</c>, <c>|</c>, <c>#</c>, <c>||</c> and prefix
+    /// <c>~</c>) at one level, then comparisons.
+    /// </summary>
     protected virtual int GetPrecedence(SqlExpression expression)
         => expression switch
         {
@@ -704,12 +774,14 @@ public class QuerySqlGenerator : SqlExpressionVisitor
                 SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
                     or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual => 40,
                 SqlBinaryOperator.BitwiseOr or SqlBinaryOperator.ExclusiveOr or SqlBinaryOperator.BitwiseAnd => 50,
+                SqlBinaryOperator.Add when b.Type == typeof(string) => 50,
                 SqlBinaryOperator.Add or SqlBinaryOperator.Subtract => 60,
                 _ => 70,
             },
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not } => 30,
             SqlUnaryExpression { OperatorType: SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull } => 40,
-            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Negate or SqlUnaryOperator.BitwiseNot } => 80,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.BitwiseNot } => 50,
+            SqlUnaryExpression { OperatorType: SqlUnaryOperator.Negate } => 80,
             LikeExpression => 40,
             InExpression { ValuesParameter: not null } => 5,
             InExpression => 40,
@@ -844,10 +916,14 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     private void GenerateUnaryOperand(SqlUnaryExpression node)
     {
-        // IS [NOT] NULL of a predicate needs parentheses too ("a > 1 IS NULL" is "a > (1 IS NULL)" on PostgreSQL).
+        // IS [NOT] NULL of a predicate needs parentheses too ("a > 1 IS NULL" is "a > (1 IS NULL)" on PostgreSQL). The
+        // operand of a prefix operator is parenthesized unless it is atomic: prefix operators bind differently per dialect
+        // (PostgreSQL reads "~a + b" as "~(a + b)"), and "-" before a negative literal would start a "--" comment.
         var precedence = GetPrecedence(node.Operand);
+        var prefix = node.OperatorType is SqlUnaryOperator.Negate or SqlUnaryOperator.BitwiseNot or SqlUnaryOperator.Not;
         if (precedence < GetPrecedence(node)
             || (precedence == GetPrecedence(node) && node.OperatorType is SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull)
+            || (prefix && (precedence < 100 || IsNegativeLiteral(node.Operand)))
             || node.Operand is SqlUnaryExpression { OperatorType: not SqlUnaryOperator.Convert })
         {
             Append("(");
@@ -859,6 +935,20 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             Visit(node.Operand);
         }
     }
+
+    /// <summary>Whether <paramref name="expression"/> is a numeric literal rendered with a leading minus sign.</summary>
+    protected static bool IsNegativeLiteral(SqlExpression expression)
+        => expression is SqlConstantExpression constant && constant.Value switch
+        {
+            sbyte v => v < 0,
+            short v => v < 0,
+            int v => v < 0,
+            long v => v < 0,
+            decimal v => v < 0,
+            float v => float.IsNegative(v),
+            double v => double.IsNegative(v),
+            _ => false,
+        };
 
     protected virtual void GenerateConvert(SqlUnaryExpression node)
     {

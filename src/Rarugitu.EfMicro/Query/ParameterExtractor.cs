@@ -65,8 +65,8 @@ internal sealed class ParameterExtractor : ExpressionVisitor
                 return node;
             }
 
-            // Keep enum conversions and nullable lifting outside the parameter, so the parameter has the enum type and
-            // picks up the column's mapping (and value converter) during translation.
+            // Keep enum conversions, nullable lifting and char-to-number widening outside the parameter, so the parameter
+            // has the enum (char) type and picks up the column's mapping (and value converter) during translation.
             if (node is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
                 && IsTransparentConversion(convert))
             {
@@ -175,7 +175,8 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     {
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
-        return convert.Method is null && (from.IsEnum || (from == to && convert.Operand.Type != convert.Type));
+        return convert.Method is null
+               && (from.IsEnum || (from == to && convert.Operand.Type != convert.Type) || (from == typeof(char) && to != typeof(char) && to.IsPrimitive));
     }
 
     /// <summary>

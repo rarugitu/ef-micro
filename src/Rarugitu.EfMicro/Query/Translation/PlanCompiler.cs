@@ -220,9 +220,25 @@ internal sealed class PlanCompiler
                         Expression.Call(ShaperRuntime.EntityMethod, ContextParameter, ReaderParameter, Expression.Constant(compiler.BuildEntity(entity, entity.Includes, level))),
                         entity.Type);
                 case ComplexBinding complex:
-                    return Read(
-                        Expression.Call(ShaperRuntime.ComplexMethod, ReaderParameter, Expression.Constant(compiler.BuildComplex(complex, level))),
-                        complex.Type);
+                {
+                    var value = Expression.Call(ShaperRuntime.ComplexMethod, ReaderParameter, Expression.Constant(compiler.BuildComplex(complex, level)));
+                    if (!complex.IsNullable || !complex.Type.IsValueType || Nullable.GetUnderlyingType(complex.Type) is not null)
+                    {
+                        return Read(value, complex.Type);
+                    }
+
+                    // Opt.Value of an optional struct without a value: a clear error instead of unboxing null.
+                    var boxed = Expression.Variable(typeof(object), "complex");
+                    var description = $"'{_nameHint ?? complex.ComplexProperty.Name}'";
+                    return Expression.Block(
+                        [boxed],
+                        Expression.Assign(boxed, Read(value, typeof(object))),
+                        Expression.Condition(
+                            Expression.ReferenceEqual(boxed, Expression.Constant(null)),
+                            Expression.Throw(Expression.Call(ShaperRuntime.NullResultMethod, Expression.Constant(description), Expression.Constant(complex.Type, typeof(Type))), complex.Type),
+                            Expression.Convert(boxed, complex.Type)));
+                }
+
                 case CollectionBinding collection:
                     return Read(
                         Expression.Call(ShaperRuntime.StartCollectionMethod, ContextParameter, ReaderParameter, Expression.Constant(compiler.BuildCollection(collection, level))),

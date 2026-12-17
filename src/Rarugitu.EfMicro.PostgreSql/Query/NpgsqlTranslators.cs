@@ -40,7 +40,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
 
         if (type == typeof(Convert) && arguments.Count == 1 && ConvertTarget(name) is { } target)
         {
-            return f.Convert(arguments[0], target);
+            // Convert.ToInt32(decimal/double) rounds half to even; a CAST truncates or rounds half away from zero.
+            var value = arguments[0];
+            var valueType = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
+            if ((target == typeof(int) || target == typeof(long) || target == typeof(short) || target == typeof(byte))
+                && (valueType == typeof(decimal) || valueType == typeof(double) || valueType == typeof(float)))
+            {
+                value = f.RoundHalfToEven(value);
+            }
+
+            return f.Convert(value, target);
         }
 
         if (name == nameof(ToString) && arguments.Count == 0 && instance is not null && instance.Type != typeof(string) && !instance.Type.IsEnum)
@@ -164,10 +173,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
         var mapping = instance.TypeMapping;
         switch (name)
         {
-            case nameof(string.ToUpper) when arguments.Count == 0:
+            case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
                 return f.Function("upper", [instance], typeof(string), mapping);
-            case nameof(string.ToLower) when arguments.Count == 0:
+            case nameof(string.ToLower) or nameof(string.ToLowerInvariant) when arguments.Count == 0:
                 return f.Function("lower", [instance], typeof(string), mapping);
+            case nameof(string.Trim) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("btrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
+            case nameof(string.TrimStart) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("ltrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
+            case nameof(string.TrimEnd) when arguments.Count == 1 && arguments[0].Type == typeof(string):
+                return f.Function("rtrim", [instance, f.ApplyTypeMapping(arguments[0], mapping)!], typeof(string), mapping);
             case nameof(string.Trim) when arguments.Count == 0:
                 return f.Function("btrim", [instance], typeof(string), mapping);
             case nameof(string.TrimStart) when arguments.Count == 0:

@@ -266,6 +266,14 @@ internal sealed partial class QueryTranslator
         var orderings = new List<OrderingExpression>();
         foreach (var key in FlattenKey(TranslateProjection(Bind(keySelector, source.Projection)), keySelector))
         {
+            if (IsEnumStoredAsText(key))
+            {
+                throw TranslationErrors.Untranslatable(
+                    keySelector,
+                    "the enum is stored as text, so the database would order by the names alphabetically, not by the enum values.",
+                    "Store the enum as a number, or order by an expression that maps each value to its rank.");
+            }
+
             orderings.Add(new OrderingExpression(key, ascending));
         }
 
@@ -459,6 +467,13 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(call, $"'{call.Method.Name}' needs a scalar value to aggregate.", "Select the value to aggregate, e.g. Sum(o => o.Total).");
         }
 
+        // SQL Server cannot aggregate a subquery (Msg 130): compute it in a derived table first.
+        if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(scalar.Sql))
+        {
+            source = Pushdown(source);
+            scalar = (ScalarBinding)source.Projection;
+        }
+
         var (sql, throwOnEmpty) = CreateAggregate(call.Method.Name, scalar.Sql, call.Type, call);
         var result = ScalarResult(sql, call.Type, source.Select.WithOrderings([]).WithProjections([]));
         result.ThrowOnEmptyScalar = throwOnEmpty;
@@ -472,6 +487,30 @@ internal sealed partial class QueryTranslator
         if (operand.TypeMapping?.Converter is not null && name != nameof(Queryable.Min) && name != nameof(Queryable.Max))
         {
             throw TranslationErrors.Untranslatable(origin, $"'{name}' cannot aggregate a value-converted property.");
+        }
+
+        var operandType = Nullable.GetUnderlyingType(operand.Type) ?? operand.Type;
+        if (name is nameof(Queryable.Min) or nameof(Queryable.Max) && (operandType == typeof(Guid) || operandType == typeof(byte[])))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"'{name}' of '{operandType.Name}' values cannot be translated: the databases do not order them as .NET does (or at all).");
+        }
+
+        if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(operand))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the database cannot apply '{name}' to a value computed by a subquery here.",
+                "Aggregate the rows of the query instead of the groups (Select the value, then aggregate), or aggregate on the client (AsEnumerable()).");
+        }
+
+        if (IsEnumStoredAsText(operand))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the enum is stored as text, so '{name}' would compare the names alphabetically, not the enum values.",
+                "Store the enum as a number.");
         }
 
         var nullableResult = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) is not null;
@@ -686,6 +725,14 @@ internal sealed partial class QueryTranslator
                 continue;
             }
 
+            if (!_context.Provider.SupportsSubqueriesInAggregates && SubqueryFinder.Contains(sql))
+            {
+                throw TranslationErrors.Untranslatable(
+                    keySelector,
+                    "the database cannot group by a value computed by a subquery.",
+                    "Group by columns, or group on the client (AsEnumerable()).");
+            }
+
             groupBy.Add(sql);
         }
 
@@ -866,5 +913,24 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
+    }
+}
+
+/// <summary>Finds subqueries (scalar subqueries, EXISTS, IN (SELECT …)) in a SQL value.</summary>
+internal sealed class SubqueryFinder : SqlExpressionVisitor
+{
+    private bool _found;
+
+    public static bool Contains(SqlExpression expression)
+    {
+        var finder = new SubqueryFinder();
+        finder.Visit(expression);
+        return finder._found;
+    }
+
+    protected internal override SqlExpression VisitSelect(SelectExpression node)
+    {
+        _found = true;
+        return node;
     }
 }

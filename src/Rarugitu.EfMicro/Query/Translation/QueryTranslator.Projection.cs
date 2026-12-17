@@ -88,6 +88,13 @@ internal sealed partial class QueryTranslator
                 return TranslateProjection(Resolve(call));
         }
 
+        // An aggregate over a group runs only in SQL (groups are never loaded, so there is no client fallback): when it
+        // cannot be translated, report why.
+        if (expression is MethodCallExpression { Arguments.Count: > 0 } aggregate && IsSequenceOperator(aggregate.Method) && IsGroupingChain(aggregate.Arguments[0]))
+        {
+            return new ScalarBinding(AsValue(TranslateSql(expression)), expression.Type);
+        }
+
         if (TryTranslateSql(expression, out var sql))
         {
             return new ScalarBinding(AsValue(sql!), expression.Type);

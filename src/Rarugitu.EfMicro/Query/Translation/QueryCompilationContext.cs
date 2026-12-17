@@ -25,6 +25,7 @@ internal sealed class QueryCompilationContext(ContextServices services)
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<string> _filterNamesInQuery = new(StringComparer.Ordinal);
     private int _filterParameterCount;
     private int _constantParameterCount;
 
@@ -73,9 +74,39 @@ internal sealed class QueryCompilationContext(ContextServices services)
 
     /// <summary>The query filters that apply to <paramref name="entityType"/> after IgnoreQueryFilters.</summary>
     public IEnumerable<IQueryFilter> ActiveFilters(IEntityType entityType)
-        => IgnoreAllQueryFilters
+    {
+        foreach (var filter in entityType.QueryFilters)
+        {
+            if (filter.Name is not null)
+            {
+                _filterNamesInQuery.Add(filter.Name);
+            }
+        }
+
+        return IgnoreAllQueryFilters
             ? []
             : entityType.QueryFilters.Where(f => f.Name is null || !IgnoredQueryFilters.Contains(f.Name));
+    }
+
+    /// <summary>
+    /// After translation: every name passed to <c>IgnoreQueryFilters(names)</c> must be the name of a filter of an
+    /// entity type in the query (a typo would otherwise silently keep the filter).
+    /// </summary>
+    public void ValidateIgnoredQueryFilters()
+    {
+        var unknown = IgnoredQueryFilters.Where(n => !_filterNamesInQuery.Contains(n)).Order(StringComparer.Ordinal).ToList();
+        if (unknown.Count == 0)
+        {
+            return;
+        }
+
+        var known = _filterNamesInQuery.Count == 0
+            ? "The entity types in this query have no named query filters."
+            : $"The named filters of the entity types in this query are: {string.Join(", ", _filterNamesInQuery.Order(StringComparer.Ordinal).Select(n => $"'{n}'"))}.";
+        throw new InvalidOperationException(
+            $"EF Micro: IgnoreQueryFilters names the query filter{(unknown.Count == 1 ? "" : "s")} {string.Join(", ", unknown.Select(n => $"'{n}'"))}, "
+            + $"but no entity type in this query has a filter with {(unknown.Count == 1 ? "that name" : "those names")}. {known}");
+    }
 
     /// <summary>
     /// Registers a parameter holding the value of a constant, or the values of a list of constants (S-5): <c>__0</c>,

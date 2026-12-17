@@ -27,6 +27,13 @@ public abstract class DatabaseProvider
     /// <summary>Whether predicates can be projected as values directly (false on SQL Server, which needs CASE).</summary>
     public abstract bool SupportsBooleanPredicatesInProjection { get; }
 
+    /// <summary>
+    /// Whether an aggregate argument or a GROUP BY key may contain a subquery (false on SQL Server: Msg 130 and 144).
+    /// When false, aggregates over a query compute the value in a derived table first, and the other cases are
+    /// translation errors.
+    /// </summary>
+    public virtual bool SupportsSubqueriesInAggregates => true;
+
     /// <summary>Creates a new, closed connection when neither a data source nor a user connection is configured.</summary>
     public abstract DbConnection CreateConnection();
 
@@ -120,7 +127,15 @@ public abstract class DatabaseProvider
     /// provider whose database can end a transaction without committing it, and without an error, must detect that here
     /// and throw: PostgreSQL answers <c>COMMIT</c> with <c>ROLLBACK</c> after a statement in the transaction failed.
     /// </summary>
-    public virtual Task CommitTransactionAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    /// <param name="transaction">The transaction to commit.</param>
+    /// <param name="mayBeAborted">
+    /// <see langword="false"/> when every command EF Micro ran in the transaction succeeded (or a savepoint undid its
+    /// failure) and no other code could use the transaction: no user-supplied connection, no <c>UseTransaction</c>, no
+    /// command interceptors, and <c>MicroTransaction.DbTransaction</c> was never read. The transaction cannot have been
+    /// aborted then, and a provider that checks before committing can skip the check.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the commit.</param>
+    public virtual Task CommitTransactionAsync(DbTransaction transaction, bool mayBeAborted, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         return transaction.CommitAsync(cancellationToken);
