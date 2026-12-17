@@ -242,6 +242,12 @@ internal sealed partial class QueryTranslator
             // DISTINCT applies to the projected values: a new projection must not change which rows are distinct.
             source = Pushdown(source);
         }
+        else if (!source.CanAddJoins && !source.IsGrouping && UsesFilteredRequiredReference(selector.Body))
+        {
+            // A required navigation to a filtered entity is an INNER JOIN that drops rows (Q-8): after Skip/Take or a
+            // set operation it applies to the result rows, so the page is taken first (as Join does, Q-1).
+            source = Pushdown(source);
+        }
 
         source.Projection = TranslateProjection(Bind(selector, source.Projection));
         if (source.Projection is GroupingBinding && !source.IsGrouping)

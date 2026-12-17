@@ -113,8 +113,11 @@ internal sealed partial class QueryTranslator
     /// or the source may be absent. A target with query filters is joined as a filtered derived table; a required
     /// navigation still uses an INNER JOIN, as in EF Core, so a dependent whose principal is filtered out is filtered
     /// out too (it never shows a null required navigation). Apart from that case, reference joins never change the
-    /// number of rows, so they can be added to any query (the filtered INNER JOIN then applies before the query's own
-    /// Skip/Take).
+    /// number of rows, so they can be added to any query. The filtered INNER JOIN removes rows, so it must apply to the
+    /// query's result rows: a query that cannot take joins (paged, DISTINCT, set operation) is pushed down before the
+    /// navigation is bound (<see cref="UsesFilteredRequiredReference"/> in Select, <see cref="IncludesFilteredRequiredReference(Expression)"/>
+    /// for Include), as Join and SelectMany are (Q-1): the page is taken first, then rows with a hidden principal are
+    /// dropped, as in EF Core.
     /// </summary>
     internal EntityBinding BindReferenceNavigation(EntityBinding source, INavigation navigation)
     {
@@ -152,6 +155,66 @@ internal sealed partial class QueryTranslator
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
         source.JoinedReferences[navigation] = target;
         return target;
+    }
+
+    /// <summary>Whether binding <paramref name="navigation"/> joins a filtered target with an INNER JOIN (which removes rows).</summary>
+    private bool IsFilteredRequiredReference(INavigation navigation)
+        => !navigation.IsCollection && navigation.IsOnDependent && navigation.ForeignKey.IsRequired
+           && _context.ActiveFilters(navigation.TargetEntityType).Any();
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> (a lambda body before binding) reads a required reference navigation to an
+    /// entity type with query filters (<c>r.Doc.Title</c>). Errs on the side of true: the result only decides a push-down.
+    /// </summary>
+    internal bool UsesFilteredRequiredReference(Expression expression)
+    {
+        var finder = new FilteredReferenceFinder(this);
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    /// <summary>Whether an entity in <paramref name="projection"/> includes a reference joined with a filtered INNER JOIN.</summary>
+    internal bool IncludesFilteredRequiredReference(Expression projection)
+    {
+        var finder = new FilteredReferenceFinder(this);
+        finder.Visit(projection);
+        return finder.Found;
+    }
+
+    private bool IncludesFilteredRequiredReference(IncludeNode node)
+        => node.Children.Any(child => !child.Navigation!.IsCollection
+                                      && (IsFilteredRequiredReference(child.Navigation) || IncludesFilteredRequiredReference(child)));
+
+    private sealed class FilteredReferenceFinder(QueryTranslator translator) : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        public override Expression? Visit(Expression? node) => Found ? node : base.Visit(node);
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression is not null
+                && translator._context.Model.FindEntityType(node.Expression.Type) is { } entityType
+                && entityType.FindNavigation(node.Member.Name) is { } navigation
+                && translator.IsFilteredRequiredReference(navigation))
+            {
+                Found = true;
+                return node;
+            }
+
+            return base.VisitMember(node);
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            // Included references of an entity in a translated projection are joined to the same query.
+            if (node is EntityBinding entity && translator.IncludesFilteredRequiredReference(entity.Includes))
+            {
+                Found = true;
+            }
+
+            return node;
+        }
     }
 
     // ------------------------------------------------------------------ Include
@@ -293,7 +356,32 @@ internal sealed partial class QueryTranslator
             };
         }
 
+        // Q-8: an element whose included required principal is filtered out is dropped by an INNER JOIN inside the
+        // collection's query (after its page), so single and split queries agree; in a single query the element is
+        // joined with a LEFT JOIN, where the reference join would only null the navigation. The plan compiler joins
+        // the references again for their values.
+        if (query.Projection is EntityBinding && IncludesFilteredRequiredReference(node))
+        {
+            if (!query.CanAddJoins)
+            {
+                query = Pushdown(query);
+            }
+
+            BindFilteredRequiredReferences((EntityBinding)query.Projection, node);
+        }
+
         return query;
+    }
+
+    private void BindFilteredRequiredReferences(EntityBinding entity, IncludeNode node)
+    {
+        foreach (var child in node.Children)
+        {
+            if (!child.Navigation!.IsCollection && (IsFilteredRequiredReference(child.Navigation) || IncludesFilteredRequiredReference(child)))
+            {
+                BindFilteredRequiredReferences(BindReferenceNavigation(entity, child.Navigation), child);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ pushdown
