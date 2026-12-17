@@ -19,13 +19,13 @@ internal static class RuntimeConverters
             v => Convert.ChangeType(v, providerType, CultureInfo.InvariantCulture),
             v => Convert.ChangeType(v, modelType, CultureInfo.InvariantCulture));
 
-    /// <summary>Enum ↔ name.</summary>
+    /// <summary>Enum ↔ name. Names are read exactly first, then ignoring case (<see cref="EnumNames"/>).</summary>
     public static ValueConverter EnumToString(Type enumType)
         => new DelegateConverter(
             enumType,
             typeof(string),
             v => v!.ToString(),
-            v => Enum.Parse(enumType, (string)v!, ignoreCase: false));
+            v => EnumNames.Parse(enumType, (string)v!));
 
     /// <summary>
     /// The default enum conversion. Its own type, so typed shapers can recognize it and read the underlying number without

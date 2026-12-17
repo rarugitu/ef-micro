@@ -171,3 +171,70 @@ belong in PRD §11.
   conversion is not readable with it: use `HasConversion(new BoolToStringConverter("0", "1"))` for such columns.
 - **Docs:** VAL-4 (converter list): `BoolToStringConverter` accepts only its two strings (case-insensitive) when
   reading; `diagnostics.md` or the errors section: materialization conversion errors name the column and property.
+
+## M-12 Smaller model issues
+
+Each sub-item, its fix (or why not) and the EF Core 10 behavior (checked with throwaway apps against
+Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4 and a postgres:15 container, unless noted).
+
+- **NULL into a non-nullable `string`: now an error.** `EntityMaterializer.CheckNotNull` (checked path, constructor
+  arguments, boxed setters) throws for NULL whenever the property is not nullable (`!IProperty.IsNullable`), not only
+  for non-nullable value types: "the column 'Note' returned NULL for the non-nullable property 'Row.Note' of type
+  'String'". This also covers a `Nullable<T>` property configured `IsRequired()`. EF Core 10 throws too
+  (`InvalidCastException: Column 'Name' is null`, or with `EnableDetailedErrors()` an `InvalidOperationException` naming
+  the property). Scalar projections (`Select(r => r.Name)`) still read NULL as null. Changed existing test:
+  `Query/MaterializerTests.cs` (`A_null_in_a_column_the_model_declares_non_nullable_reads_as_before` became
+  `..._is_an_error`; the seed of row 2 stores `''` instead of NULL in the non-nullable `Name`). Behavior change for
+  users whose non-nullable string properties map nullable columns that hold NULLs: declare them `string?`.
+- **Materializer catch-all (EntityMaterializer.cs:47-67): narrowed.** The fast path now retries the row with the checked
+  path only for `InvalidCastException`, `OverflowException` and `System.Data.SqlTypes.SqlNullValueException` (what the
+  providers' typed getters throw for NULL or a column of another type). An exception from a constructor, setter or
+  converter propagates at once, so user code no longer runs twice for a row. The "check all NULLs after a failed row"
+  plan switch is removed: a NULL in a non-nullable column is now always an error, so it had no purpose.
+- **Conversion errors carry no column/property name:** fixed in M-8 (`EntityMaterializer.ReadProperty` wraps
+  `FormatException`/`OverflowException`/`InvalidCastException`/`ArgumentException` with the column and property).
+  Left: scalar projections (`ShaperRuntime.Read`) have no property to name.
+- **Enum names stored as text: read exactly first, then ignoring case** (`EnumNames.Parse`, used by
+  `EnumToStringConverter<T>` and the runtime `HasConversion<string>()` converter). A number in the text is read as that
+  value (as `Enum.Parse` and EF Core do); any other text is an error naming the column and property. EF Core 10 reads
+  `'closed'` and `'1'` and throws "Cannot convert string value 'Bogus' from the database to any value in the mapped
+  'Status' enum" for unknown text. Filters (`s.Status == Status.Closed`) still compare the stored text as the database
+  does (case-sensitive on PostgreSQL), as in EF Core.
+- **`(Flags & X) != 0` on flags stored as text: a translation error** ("a bitwise operator cannot be applied to a value
+  stored through a value converter in a non-integer column"), raised for `&`, `|` and `^` when an operand is stored
+  through a converter whose provider type is not an integer type (also `ulong` stored as decimal). Left: `~x` on such
+  a column (the unary branch of `TranslateUnary` is being changed by the qexpr agent; not touched to avoid a conflict).
+- **`SetProperty(c => c.Active, c => !c.Active)` with a bool→int converter: works.** A condition set into a boolean
+  stored through a converter to a non-bool type is written as `CASE WHEN <condition> THEN <converted true> ELSE
+  <converted false> END` (`QueryTranslator.Write.cs`).
+- **Facets and names are validated (model errors):** max length < 1; precision < 1; scale < 0 or > precision; decimal
+  precision > 38 (SQL Server) or > 1000 (PostgreSQL), checked in the providers' `ValidateModel`; an empty or
+  whitespace name given to `ToTable`/`ToView`, a schema or `HasColumnName`; `IsRequired(false)` on a non-nullable value
+  type (property, or struct complex property). EF Core 10 differs: `HasMaxLength(-5)` throws `ArgumentOutOfRange` at
+  configuration, but `HasMaxLength(-1)`/`(0)` and `HasPrecision(50,60)` are accepted (the database fails later),
+  `ToTable("")`/`HasColumnName("")` fall back to the default names, and `IsRequired(false)` on `int` is ignored
+  (`IsNullable` stays false). EF Micro is stricter (PRD §11). Left: precision on non-decimal types is not used by EF
+  Micro and is not validated; PostgreSQL 15's negative scale / scale > precision forms are rejected; maximum text
+  lengths are not checked against provider limits.
+- **Optional complex type with only nullable members: now a model error**, as in EF Core 10 ("this mapping requires at
+  least one required property ... Configure the property with a shadow discriminator ... or map this complex property
+  to a JSON column"). EF Micro has neither discriminators nor JSON columns, so the message asks for a required member or
+  a required complex property. Behavior change for models that relied on the old (lossy) reading.
+- **Duplicate-column check uses the provider's identifier rules:** new public virtual
+  `DatabaseProvider.IdentifierComparer` (default `StringComparer.OrdinalIgnoreCase`, as SQL Server's default
+  collations; PostgreSQL overrides with `Ordinal`, since quoted identifiers are case-sensitive). `id`/`ID` is valid on
+  PostgreSQL and still an error on SQL Server (a false positive only with a case-sensitive catalog collation).
+- **Abstract set type: now a model error** for abstract entity types and abstract complex types ("is abstract, so EF
+  Micro cannot create its instances when it reads rows. EF Micro does not map inheritance hierarchies ..."). EF Core 10
+  also refuses it ("cannot be instantiated because its corresponding CLR type is abstract and there is no derived
+  entity type in the model").
+- **BCL `[ComplexType]` on structs:** not a code issue. `System.ComponentModel.DataAnnotations.Schema.ComplexTypeAttribute`
+  is declared `[AttributeUsage(AttributeTargets.Class)]`, so the compiler refuses it on a struct; structs (and
+  `record struct`s) are complex types through `ComplexProperty(...)`. Doc change needed (VAL-1, MAP-2): "`[ComplexType]`
+  (classes and records) or `ComplexProperty` (classes, records and structs)".
+- **Docs:** PRD §11: the stricter validation above (facets, names, `IsRequired(false)` on value types, optional complex
+  types, abstract types), NULL in non-nullable reference properties is an error, enum names are read ignoring case,
+  bitwise operators on converted non-integer columns are refused. `diagnostics.md`: the new model errors and the
+  materialization errors (NULL in a non-nullable property, conversion errors naming column and property).
+  `ARCHITECTURE.md` (materializer section): the fast path retries only provider read errors and no longer switches to
+  "check all NULLs"; the provider section: `DatabaseProvider.IdentifierComparer`.

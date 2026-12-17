@@ -60,6 +60,9 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
 
     public override IReadOnlyList<IMemberTranslator> MemberTranslators { get; } = [NpgsqlTranslators.Instance];
 
+    /// <summary>Quoted identifiers are case-sensitive in PostgreSQL: <c>"id"</c> and <c>"ID"</c> are two columns.</summary>
+    public override StringComparer IdentifierComparer => StringComparer.Ordinal;
+
     public override string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     public override void ValidateModel(IModel model, ICollection<string> errors)
@@ -72,6 +75,11 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
                 {
                     errors.Add(
                         $"'{entityType.DisplayName}.{property.Name}' is a row version of type '{property.ClrType.Name}', but PostgreSQL row versions use the xmin system column and must be 'uint' (CON-1).");
+                }
+
+                if (property.Precision > 1000 && property.TypeMapping.ProviderClrType == typeof(decimal))
+                {
+                    errors.Add($"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; PostgreSQL numeric columns allow at most 1000.");
                 }
             }
         }

@@ -838,6 +838,13 @@ internal sealed class ModelFinalizer
 
         foreach (var complex in type.ComplexPropertyList)
         {
+            if (complex.ConfiguredIsRequired == false && complex.ClrType.IsValueType && Nullable.GetUnderlyingType(complex.ClrType) is null)
+            {
+                _errors.Add(
+                    $"The complex property '{type.DisplayName}.{complex.Name}' is configured as optional (IsRequired(false)), but its type '{TypeName(complex.ClrType)}' cannot hold null (M-12). "
+                    + $"Declare it as '{TypeName(complex.ClrType)}?', or remove IsRequired(false).");
+            }
+
             complex.IsNullable = complex.ConfiguredIsRequired == true
                 ? false
                 : complex.ConfiguredIsRequired == false || (complex.ClrType.IsValueType ? Nullable.GetUnderlyingType(complex.ClrType) is not null : IsReferenceNullable(type, complex.Member));
@@ -853,6 +860,13 @@ internal sealed class ModelFinalizer
 
         var inferredNullable = property.ClrType.IsValueType ? Nullable.GetUnderlyingType(property.ClrType) is not null : IsReferenceNullable(type, property.Member);
         property.IsNullable = property.ConfiguredIsNullable ?? inferredNullable;
+        if (property.ConfiguredIsNullable == true && !property.IsPrimaryKey && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) is null)
+        {
+            _errors.Add(
+                $"The property '{property.DisplayName}' is configured as optional (IsRequired(false)), but its type '{TypeName(property.ClrType)}' cannot hold null (M-12). "
+                + $"Declare it as '{TypeName(property.ClrType)}?', or remove IsRequired(false).");
+        }
+
         if (property.IsPrimaryKey)
         {
             if (property.ConfiguredIsNullable == true || Nullable.GetUnderlyingType(property.ClrType) is not null)
@@ -1039,6 +1053,15 @@ internal sealed class ModelFinalizer
         foreach (var complex in type.ComplexPropertyList)
         {
             BindConstructors(complex.ComplexTypeInternal);
+        }
+
+        if (type.ClrType.IsAbstract)
+        {
+            // M-12: an abstract class (or an interface) cannot be instantiated, so no row could be read.
+            _errors.Add(type is EntityType
+                ? $"The entity type '{type.DisplayName}' is abstract, so EF Micro cannot create its instances when it reads rows. EF Micro does not map inheritance hierarchies (TPH/TPT/TPC are out of scope): map a concrete class."
+                : $"The complex type '{type.DisplayName}' is abstract, so EF Micro cannot create its instances when it reads rows. Declare the complex property with a concrete type.");
+            return;
         }
 
         var unsettable = type.PropertyList.Where(p => !p.AccessorSource.CanSet).Select(p => p.Name)

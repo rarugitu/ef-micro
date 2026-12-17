@@ -114,6 +114,13 @@ internal sealed partial class QueryTranslator
 
     private static bool IsBooleanType(Type type) => type == typeof(bool) || type == typeof(bool?);
 
+    /// <summary>Whether <paramref name="sql"/> is a value-converted column or value stored as something other than an integer.</summary>
+    private static bool IsStoredAsNonInteger(SqlExpression sql)
+        => sql.TypeMapping?.Converter is { } converter
+           && (Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType) is var provider
+           && provider != typeof(int) && provider != typeof(long) && provider != typeof(short) && provider != typeof(byte)
+           && provider != typeof(sbyte) && provider != typeof(ushort) && provider != typeof(uint) && provider != typeof(ulong);
+
     private static bool IsConvertedBoolean(Storage.TypeMapping mapping) => mapping.Converter is not null && mapping.ProviderClrType != typeof(bool);
 
     /// <summary>Translates <paramref name="expression"/> to SQL or throws a QRY-8 error.</summary>
@@ -440,6 +447,16 @@ internal sealed partial class QueryTranslator
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
         {
             return Concat(leftSql, rightSql);
+        }
+
+        if (binary.NodeType is ExpressionType.And or ExpressionType.Or or ExpressionType.ExclusiveOr
+            && (IsStoredAsNonInteger(leftSql) || IsStoredAsNonInteger(rightSql)))
+        {
+            // M-12: e.g. (o.Flags & Flags.Gift) != 0 on flags stored as text would reach the database as text & text.
+            throw TranslationErrors.Untranslatable(
+                binary,
+                "a bitwise operator cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                "Store the flags as a number (the default for enums), or compare whole values with == or Contains.");
         }
 
         if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual

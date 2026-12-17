@@ -210,7 +210,7 @@ public abstract class MaterializerTests(ILibraryFixture fixture)
             INSERT INTO {Q("ShaperRows")} VALUES
                 (1, 'one', 'note', 5, 5000000000, 12.50, {Bool(true)}, {Bool(false)}, 0.25, {Time("2026-01-02 03:04:05")}, {Time("2026-02-03 04:05:06")},
                  '{Ref1}', '{Ref1}', {(pg ? "'\\x0102'::bytea" : "0x0102")}, 7, 2, 3, 5000000000, 'Blue', 21.50, -3.25, 4, 9, 'label', 1, 'opt', 3),
-                (2, NULL, NULL, 0, NULL, 0.00, {Bool(false)}, NULL, NULL, {Time("2026-01-02 03:04:05")}, NULL,
+                (2, '', NULL, 0, NULL, 0.00, {Bool(false)}, NULL, NULL, {Time("2026-01-02 03:04:05")}, NULL,
                  '{Ref1}', NULL, NULL, 0, 1, NULL, 10, 'Red', 0.00, NULL, 0, NULL, '', NULL, NULL, NULL);
             INSERT INTO {Q("ShaperCtorRows")} VALUES (1, 'first', 10, 3), (2, 'second', NULL, 1);
             """;
@@ -246,9 +246,9 @@ public abstract class MaterializerTests(ILibraryFixture fixture)
         Assert.Equal(("label", (ShaperColor?)ShaperColor.Red), (full.Label.Text, full.Label.Color));
         Assert.Equal(("opt", (ShaperColor?)ShaperColor.Blue), (full.OptionalLabel!.Text, full.OptionalLabel.Color));
 
-        // NULLs: nullable members get null, and a non-nullable string column holding NULL still materializes as null.
+        // NULLs: nullable members get null (a NULL in a non-nullable string column is an error, see below).
         var empty = rows[1];
-        Assert.Null(empty.Name);
+        Assert.Equal("", empty.Name);
         Assert.Equal(((string?)null, 0, (long?)null, (bool?)null, (double?)null), (empty.Note, empty.Count, empty.Big, empty.MaybeFlag, empty.Ratio));
         Assert.Null(empty.UpdatedAt);
         Assert.Null(empty.MaybeRef);
@@ -299,13 +299,18 @@ public abstract class MaterializerTests(ILibraryFixture fixture)
 
     [Fact]
     [Trait("Requirement", "MAP-9")]
-    public async Task A_null_in_a_column_the_model_declares_non_nullable_reads_as_before()
+    public async Task A_null_in_a_column_the_model_declares_non_nullable_is_an_error()
     {
         await using var db = await DbAsync();
 
-        // Reference type: the row is re-read through the checked path, which sets null; later rows keep working.
-        var strict = await db.ShaperStrictRows.Where(r => r.Id == 2 || r.Id == 1).OrderByDescending(r => r.Id).ToListAsync(Ct);
-        Assert.Equal([(2, (string?)null), (1, "note")], strict.Select(r => (r.Id, (string?)r.Note)));
+        // Reference type (M-12): as for value types, and as in EF Core, the error names the column and the property;
+        // the same plan keeps working for rows without NULLs.
+        var id = 2;
+        var strictError = await Assert.ThrowsAsync<InvalidOperationException>(() => db.ShaperStrictRows.Where(r => r.Id == id).ToListAsync(Ct));
+        Assert.Contains("'Note' returned NULL for the non-nullable property 'ShaperStrictRow.Note'", strictError.Message, StringComparison.Ordinal);
+        id = 1;
+        var strict = await db.ShaperStrictRows.Where(r => r.Id == id).ToListAsync(Ct);
+        Assert.Equal("note", Assert.Single(strict).Note);
 
         // Value type: the reference error, naming the column and the property.
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.ShaperStrictCountRows.Where(r => r.Id == 2).ToListAsync(Ct));

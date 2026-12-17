@@ -77,6 +77,12 @@ public class MfFlagRow
     public bool Flag { get; set; }
 
     public MfFlagStatus Status { get; set; }
+
+    public bool Active { get; set; }
+
+    public MfPerms Perms { get; set; }
+
+    public string? Note { get; set; }
 }
 
 public sealed class MfFlagsDb(MicroContextOptions<MfFlagsDb> options) : MicroContext(options)
@@ -89,5 +95,7 @@ public sealed class MfFlagsDb(MicroContextOptions<MfFlagsDb> options) : MicroCon
             row.ToTable("mf_flags");
             row.Property(r => r.Flag).HasConversion<string>();
             row.Property(r => r.Status).HasConversion<string>();
+            row.Property(r => r.Active).HasConversion<int>();
+            row.Property(r => r.Perms).HasConversion<string>();
         });
 }

@@ -3,10 +3,26 @@ using System.Globalization;
 namespace Rarugitu.EfMicro.Metadata;
 
 /// <summary>Stores an enum as its name (VAL-4).</summary>
+/// <remarks>
+/// Reading matches the name exactly first, then ignoring case (as EF Core); a number in the text is read as that value.
+/// Any other text is an error (an <see cref="ArgumentException"/>, reported with the column and property when an entity
+/// is materialized).
+/// </remarks>
 public sealed class EnumToStringConverter<TEnum>() : ValueConverter<TEnum, string>(
     v => v.ToString(),
-    v => Enum.Parse<TEnum>(v, false))
+    v => EnumNames.Parse<TEnum>(v))
     where TEnum : struct, Enum;
+
+/// <summary>Reads enum names stored as text (M-12): an exact match first, then a match that ignores case.</summary>
+internal static class EnumNames
+{
+    public static TEnum Parse<TEnum>(string value)
+        where TEnum : struct, Enum
+        => Enum.TryParse<TEnum>(value, ignoreCase: false, out var exact) ? exact : Enum.Parse<TEnum>(value, ignoreCase: true);
+
+    public static object Parse(Type enumType, string value)
+        => Enum.TryParse(enumType, value, ignoreCase: false, out var exact) ? exact : Enum.Parse(enumType, value, ignoreCase: true);
+}
 
 /// <summary>Stores an enum as a number (VAL-4). Enums are stored as their underlying number by default.</summary>
 public sealed class EnumToNumberConverter<TEnum, TNumber>() : ValueConverter<TEnum, TNumber>(
