@@ -778,6 +778,16 @@ internal sealed partial class QueryTranslator
             {
                 // ~x has the store type of x.
                 var operand = Sql.ApplyDefaultTypeMapping(TranslateSql(unary.Operand));
+                if (IsStoredAsNonInteger(operand))
+                {
+                    // M-12: as for & | ^, ~ on flags stored as text (or a value converted to decimal) would reach the
+                    // database as ~text.
+                    throw TranslationErrors.Untranslatable(
+                        unary,
+                        "the bitwise complement operator (~) cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                        "Store the value as a number (the default for enums), or compare whole values with == or Contains.");
+                }
+
                 return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, operand, unary.Type, operand.TypeMapping);
             }
             case ExpressionType.Negate or ExpressionType.NegateChecked:

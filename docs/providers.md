@@ -133,10 +133,10 @@ The default store type for each .NET type (MAP-9). Enums use their underlying in
 | `float` | `real` | `real` |
 | `double` | `double precision` | `float` |
 | `decimal` | `numeric`; `numeric(p,s)` with a precision | `decimal(18,2)`; `decimal(p,s)` with a precision (`HasPrecision(p)` alone gives scale 0) |
-| `string` | `text`; `character varying(n)` with a max length | `nvarchar(max)`; `nvarchar(n)` with a max length (keys: `nvarchar(450)`); `varchar` with `IsUnicode(false)` |
+| `string` | `text`; `character varying(n)` with a max length (at most 10485760) | `nvarchar(max)`; `nvarchar(n)` with a max length up to 4000, `nvarchar(max)` above (keys: `nvarchar(450)`); `varchar` with `IsUnicode(false)` (up to 8000) |
 | `char` | `character varying(1)` (converted) | `nvarchar(1)` (converted) |
 | `Guid` | `uuid` | `uniqueidentifier` |
-| `byte[]` | `bytea` | `varbinary(max)`; `varbinary(n)` with a max length (keys: `varbinary(900)`); `rowversion` for a row version |
+| `byte[]` | `bytea` | `varbinary(max)`; `varbinary(n)` with a max length up to 8000, `varbinary(max)` above (keys: `varbinary(900)`); `rowversion` for a row version |
 | `DateTime` | `timestamp with time zone` (see below) | `datetime2` |
 | `DateTimeOffset` | `timestamp with time zone` | `datetimeoffset` |
 | `DateOnly` | `date` | `date` |
@@ -146,6 +146,10 @@ The default store type for each .NET type (MAP-9). Enums use their underlying in
 A `char` stored as text compares in the store type, so it follows the column's collation like a string: on SQL Server's default collation `n.Grade == 'b'` matches `'B'`.
 
 `TimeSpan` on SQL Server: a span of 24 hours or more, or a negative one, throws `InvalidOperationException` before it is sent (as a parameter or a literal). Store longer spans through a converter, for example to ticks in a `bigint`. PostgreSQL `interval` holds any span; EF Micro never produces months.
+
+Precision and scale: `HasPrecision`/`[Precision]` is accepted only where the store type takes a precision: `decimal` (precision and scale; at most 38 on SQL Server, 1000 on PostgreSQL), the date and time types with fractional seconds (`DateTime`, `DateTimeOffset`, `TimeOnly`, `TimeSpan`: 0 to 7 on SQL Server for `datetime2(n)`, `datetimeoffset(n)`, `time(n)`; 0 to 6 on PostgreSQL for `timestamp(n)`, `timestamptz(n)`, `time(n)`, `interval(n)`), and `float` (1 to 24) or `double` (25 to 53), since `float(n)` is `real` up to 24 and `double precision` above on both databases. Only `decimal` takes a scale. Anything else (a `string`, an integer, an enum, `Guid`, `DateOnly`) is a model error; for a property with a value converter the converter's provider type counts. EF Micro creates no tables, so only the `decimal` precision changes how values are sent; the others are accepted for models shared with EF Core migrations.
+
+Lengths: a max length above SQL Server's limit (4000 for `nvarchar`, 8000 for `varchar` and `varbinary`) maps to `(max)`, as in EF Core. On PostgreSQL a max length above 10485760 (the largest `character varying(n)`) is a model error: leave it unset for `text`. A configured store type whose length the database rejects is a model error (`nvarchar(5000)`, `varbinary(9000)`, `char(max)` on SQL Server; `varchar(10485761)`, `character(0)` on PostgreSQL).
 
 `decimal` on SQL Server: without a configured precision the column is assumed to be `decimal(18,2)`, as in EF Core. Parameters never lose digits: a value with more decimals than the mapping is sent with its own scale (`0.12345` as `decimal(18,5)`), so comparisons and arithmetic use the exact value, and a write is rounded by the database to the column's scale. Configure the precision with `[Precision]`, `HasPrecision` or `HasColumnType` so generated values read back through `HasTrigger` table variables keep their digits.
 
@@ -214,7 +218,7 @@ PostgreSQL literals that are still rendered (enum names, `LIKE` escape character
 Both providers:
 
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
-- Bitwise operators on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected.
+- Bitwise operators (`&`, `|`, `^`, `~`) on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected. In the final projection `~` runs on the client.
 - `.ToArray()` inside a projection is rejected; use `ToList()` or `ToHashSet()`.
 - A subquery that uses no lambda parameter of the query (`db.Customers.Count()` or `db.Docs.First().Title` inside a `Select`) is evaluated on the client like a captured value: it runs as a separate query each time the query runs (and for `ToQueryString`). EF Core translates it as a scalar subquery. Run it once before the query and capture its result.
 

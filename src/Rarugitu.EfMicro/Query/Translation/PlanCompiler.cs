@@ -304,13 +304,14 @@ internal sealed class PlanCompiler
                       ?? throw TranslationErrors.Untranslatable(scalar, $"there is no store type for values of type '{scalar.Type.Name}'.");
         var type = scalar.Type;
         var target = Nullable.GetUnderlyingType(type) ?? type;
+        var description = Describe(sql, nameHint);
         if (allowNull)
         {
-            return Expression.Call(ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)));
+            return Expression.Call(
+                ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)), Expression.Constant(description));
         }
 
         var nonNullable = type.IsValueType && Nullable.GetUnderlyingType(type) is null;
-        var description = Describe(sql, nameHint);
         if (ShaperRuntime.TypedGetter(mapping, target) is { } getter)
         {
             // reader.IsDBNull(n) ? default/throw : reader.GetX(n): no boxing, same values and errors as ShaperRuntime.Read.
@@ -337,7 +338,8 @@ internal sealed class PlanCompiler
         }
 
         return Expression.Convert(
-            Expression.Call(ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type))),
+            Expression.Call(
+                ShaperRuntime.ReadMethod, ReaderParameter, Expression.Constant(ordinal), Expression.Constant(mapping, typeof(Storage.TypeMapping)), Expression.Constant(target, typeof(Type)), Expression.Constant(description)),
             type);
     }
 
@@ -362,8 +364,14 @@ internal sealed class PlanCompiler
             Expression.Convert(slot, type));
     }
 
+    /// <summary>
+    /// What a scalar of the result is, for errors reading it: the column (and the member it is projected into, when that
+    /// has another name), the projected member, or a computed value.
+    /// </summary>
     private static string Describe(SqlExpression sql, string? nameHint)
-        => sql is ColumnExpression column ? $"the column '{column.Name}'" : nameHint is null ? "a computed value" : $"'{nameHint}'";
+        => sql is ColumnExpression column
+            ? nameHint is null || nameHint == column.Name ? $"the column '{column.Name}'" : $"the column '{column.Name}' (projected as '{nameHint}')"
+            : nameHint is null ? "a computed value" : $"'{nameHint}'";
 
     private static bool IsCondition(SqlExpression sql)
         => sql is SqlBinaryExpression { IsCondition: true } or SqlUnaryExpression { IsCondition: true } or SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not }

@@ -156,7 +156,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | A complex type contains itself, directly or through another complex type. | Map the type as an entity type with a navigation, or exclude the property. |
 | No usable constructor: a non-nullable constructor parameter is bound to a nullable property (`int score` for `int? Score`). | Make the parameter nullable. |
 | A collection navigation's type can't be added to (array, `IEnumerable<T>`, `IReadOnly*<T>`) and it has no setter, init accessor or backing field. | Add a setter (it can be private), a backing field named like the property (`_kids`), or declare it as `ICollection<T>` or `List<T>`. |
-| Invalid facets or names: max length below 1; precision below 1; scale below 0 or above the precision; decimal precision above 38 (SQL Server) or 1000 (PostgreSQL); an empty table, view, schema or column name; `IsRequired(false)` on a non-nullable value type. | Fix the configuration. |
+| Invalid facets or names: max length below 1; a precision on a type whose store type takes none (`string`, integers, enums, `bool`, `Guid`, `DateOnly`, `byte[]`; the type after the value converter counts); a scale on anything but `decimal`; decimal precision below 1 or above 38 (SQL Server) or 1000 (PostgreSQL); a fractional-seconds precision (`DateTime`, `DateTimeOffset`, `TimeOnly`, `TimeSpan`) below 0 or above 7 (SQL Server) or 6 (PostgreSQL); a `float` precision outside 1 to 24 or a `double` precision outside 25 to 53 (`float(n)` selects `real` or `double precision`); scale below 0 or above the precision; on PostgreSQL a max length above 10485760 (the `character varying` limit; SQL Server maps lengths above 4000/8000 to `(max)` instead); a configured character or binary store type with a length the database rejects (`nvarchar(5000)`, `varbinary(9000)`, `char(max)` on SQL Server; `varchar(10485761)` on PostgreSQL); an empty table, view, schema or column name; `IsRequired(false)` on a non-nullable value type. | Fix the configuration. |
 | An optional complex type has only nullable members. | Give it a required member, or make the complex property required. |
 | An entity or complex type is abstract. | Map a concrete type; EF Micro doesn't map inheritance hierarchies. |
 | Two properties map to the same column (compared with the provider's identifier rules: case-sensitive on PostgreSQL, case-insensitive on SQL Server). | Rename one column. |
@@ -168,7 +168,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | Ordering, `Min`/`Max` or `<`/`>` on an enum stored as text. | Store the enum as a number, or compare for equality. |
 | A string method with a `StringComparison` argument. | The database compares with the column's collation. |
 | `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
-| A bitwise operator on a value stored through a converter in a non-integer column. | |
+| A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | In the final projection, `~` runs on the client. |
 | `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in a `GroupBy` key or in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
 | Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |
@@ -183,7 +183,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | PostgreSQL: a `DateTime` with `Kind=Unspecified` sent to `timestamp with time zone`, or `Kind=Utc` sent to `timestamp without time zone`. | Rules in [providers.md](providers.md#postgresql-datetime-rules). The message doesn't contain the value. |
 | SQL Server: a `TimeSpan` of 24 hours or more, or a negative one, sent to `time`. | Store it through a converter (ticks in a `bigint`). |
 | A column returns NULL for a non-nullable property (reference types included). | Declare the property nullable (`string?`). Scalar projections still read NULL as null. |
-| A value converter fails while an entity is read (unknown enum name, unknown `bool` text, overflow). | The message names the column and the property; the stored value is only in the inner exception. |
+| A value converter fails while a row is read (unknown enum name, unknown `bool` text, overflow). | For an entity the message names the column and the property; for a scalar or anonymous-type projection it names the column (and the member it is projected into when that has another name) or the projected member, the result type and the store type. The stored value is only in the inner exception. |
 
 ### Writes
 

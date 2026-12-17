@@ -163,11 +163,41 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
                         $"'{entityType.DisplayName}.{property.Name}' is a row version of type '{property.ClrType.Name}', but PostgreSQL row versions use the xmin system column and must be 'uint' (CON-1).");
                 }
 
-                if (property.Precision > 1000 && property.TypeMapping.ProviderClrType == typeof(decimal))
+                var stored = StoredType(property);
+                if (property.Precision > 1000 && stored == typeof(decimal))
                 {
                     errors.Add($"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; PostgreSQL numeric columns allow at most 1000.");
                 }
+
+                if (property.Precision > 6
+                    && (stored == typeof(DateTime) || stored == typeof(DateTimeOffset) || stored == typeof(TimeOnly) || stored == typeof(TimeSpan)))
+                {
+                    errors.Add(
+                        $"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; PostgreSQL timestamp, time and interval columns "
+                        + "allow a fractional-seconds precision of at most 6.");
+                }
+
+                // M-12: character varying(n) and character(n) take a length from 1 to 10485760 (text has no limit). A
+                // maximum length below 1 is reported by the core checks.
+                if (property.TypeMapping.ProviderClrType == typeof(string) && property.TypeMapping.Size is { } length
+                    && (length > MaxCharacterLength || (length < 1 && property.ColumnType is not null)))
+                {
+                    errors.Add(property.ColumnType is { } columnType
+                        ? $"The store type '{columnType}' of '{entityType.DisplayName}.{property.Name}' is not a valid PostgreSQL type: character types take a length from 1 to {MaxCharacterLength}. Use text for longer values."
+                        : $"The maximum length of '{entityType.DisplayName}.{property.Name}' is {length}; PostgreSQL character varying columns allow at most {MaxCharacterLength}. "
+                          + "Leave the length unset to map the property to text.");
+                }
             }
         }
+    }
+
+    /// <summary>The longest length PostgreSQL accepts for <c>character varying(n)</c> and <c>character(n)</c>.</summary>
+    private const int MaxCharacterLength = 10485760;
+
+    /// <summary>The type of the values sent to the database: the converter's provider type, or the property's type.</summary>
+    private static Type StoredType(IProperty property)
+    {
+        var type = property.ValueConverter?.ProviderClrType ?? property.ClrType;
+        return Nullable.GetUnderlyingType(type) ?? type;
     }
 }
