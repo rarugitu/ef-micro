@@ -76,7 +76,7 @@ internal sealed class ContextServices
         GeneratedCodeRegistry.ApplyConfigurations(contextType, modelBuilder);
         context.OnModelCreatingInternal(modelBuilder);
 
-        ModelFinalizer.FinalizeModel(model, provider);
+        ModelFinalizer.FinalizeModel(model, provider, context);
         return new ContextServices(model, provider);
     }
 
@@ -99,18 +99,31 @@ internal sealed class ContextServices
         }
     }
 
+    /// <summary>
+    /// The <c>MicroSet&lt;T&gt;</c> properties of a context type and its base context types, private ones included
+    /// (M-4: a private set on a base context is mapped, as with the generator). A redeclared name counts once (the most
+    /// derived declaration).
+    /// </summary>
     internal static IEnumerable<PropertyInfo> SetProperties([DynamicallyAccessedMembers(DynamicTypes.Context)] Type contextType)
     {
-        foreach (var property in contextType.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var type = contextType; type != typeof(MicroContext) && type != typeof(object); type = AssumeContext(type.BaseType!))
         {
-            if (property.PropertyType.IsGenericType
-                && property.PropertyType.GetGenericTypeDefinition() == typeof(MicroSet<>)
-                && property.GetIndexParameters().Length == 0)
+            foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {
-                yield return property;
+                if (property.GetIndexParameters().Length == 0 && names.Add(property.Name)
+                    && property.PropertyType.IsGenericType
+                    && property.PropertyType.GetGenericTypeDefinition() == typeof(MicroSet<>))
+                {
+                    yield return property;
+                }
             }
         }
     }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2068", Justification = "Every type deriving from MicroContext inherits its class-level DynamicallyAccessedMembers annotation.")]
+    [return: DynamicallyAccessedMembers(DynamicTypes.Context)]
+    private static Type AssumeContext(Type type) => type;
 
     private readonly record struct CacheKey(Type ContextType, object ProviderKey, NamingConvention NamingConvention);
 }

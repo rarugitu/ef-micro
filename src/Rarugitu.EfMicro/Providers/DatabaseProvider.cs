@@ -61,6 +61,13 @@ public abstract class DatabaseProvider
     /// <summary>Quotes an identifier.</summary>
     public abstract string DelimitIdentifier(string identifier);
 
+    /// <summary>
+    /// How the database compares delimited identifiers, e.g. to find two properties mapped to the same column. The default
+    /// ignores case (SQL Server with its default collations); a database whose quoted identifiers are case-sensitive
+    /// (PostgreSQL) returns <see cref="StringComparer.Ordinal"/>.
+    /// </summary>
+    public virtual StringComparer IdentifierComparer => StringComparer.OrdinalIgnoreCase;
+
     /// <summary>The default schema of the database, if the provider has one.</summary>
     public virtual string? DefaultSchema => null;
 

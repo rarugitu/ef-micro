@@ -9,13 +9,20 @@ internal static class ModelValidator
     {
         foreach (var entityType in model.EntityTypeList)
         {
-            var columns = new Dictionary<string, Property>(StringComparer.OrdinalIgnoreCase);
+            ValidateNames(entityType, errors);
+            ValidateOptionalComplexProperties(entityType, errors);
+
+            // Column names are compared as the database compares identifiers (M-12): "id" and "ID" are two columns on
+            // PostgreSQL (quoted identifiers are case-sensitive) and one on SQL Server.
+            var columns = new Dictionary<string, Property>(provider.IdentifierComparer);
             foreach (var property in entityType.ColumnPropertyList)
             {
                 if (property.ColumnName.Length > 0 && !columns.TryAdd(property.ColumnName, property))
                 {
                     errors.Add($"The properties '{columns[property.ColumnName].DisplayName}' and '{property.DisplayName}' are both mapped to column '{property.ColumnName}' of '{entityType.TableName}'.");
                 }
+
+                ValidateFacets(property, errors);
 
                 if (property.ComplexPath.Count > 0 && property.ValueGenerated != ValueGenerated.Never && !property.IsClientGenerated)
                 {
@@ -83,5 +90,74 @@ internal static class ModelValidator
         return definition == typeof(List<>) || definition == typeof(IList<>) || definition == typeof(ICollection<>)
                || definition == typeof(HashSet<>) || definition == typeof(ISet<>)
                || definition == typeof(System.Collections.ObjectModel.Collection<>) || definition == typeof(System.Collections.ObjectModel.ObservableCollection<>);
+    }
+
+    /// <summary>
+    /// An optional complex value is read back as <see langword="null"/> when all its columns are NULL, so its type needs a
+    /// member that is never NULL (as in EF Core, M-12); otherwise an instance whose members are all null would be stored
+    /// and read back as no instance.
+    /// </summary>
+    private static void ValidateOptionalComplexProperties(TypeBase type, List<string> errors)
+    {
+        foreach (var complex in type.ComplexPropertyList)
+        {
+            if (complex.IsNullable && !HasRequiredMember(complex.ComplexTypeInternal))
+            {
+                errors.Add(
+                    $"The optional complex property '{type.DisplayName}.{complex.Name}' has only nullable members, so an instance whose members are all null "
+                    + "would be read back as null (an optional complex value with all columns NULL is no value). Make one of its members required "
+                    + "(a non-nullable type, [Required] or IsRequired()), or make the complex property required.");
+            }
+
+            ValidateOptionalComplexProperties(complex.ComplexTypeInternal, errors);
+        }
+
+        static bool HasRequiredMember(TypeBase complexType)
+            => complexType.PropertyList.Any(p => !p.IsNullable)
+               || complexType.ComplexPropertyList.Any(c => !c.IsNullable && HasRequiredMember(c.ComplexTypeInternal));
+    }
+
+    /// <summary>Configured table, schema and column names must not be empty (M-12): they would produce invalid SQL.</summary>
+    private static void ValidateNames(EntityType entityType, List<string> errors)
+    {
+        if (entityType.ConfiguredTableName is { } table && string.IsNullOrWhiteSpace(table))
+        {
+            errors.Add($"The table or view name configured for '{entityType.DisplayName}' is empty. Pass a name to ToTable/ToView, or leave it out to use the default name.");
+        }
+
+        if (entityType.ConfiguredSchema is { } schema && string.IsNullOrWhiteSpace(schema))
+        {
+            errors.Add($"The schema configured for '{entityType.DisplayName}' is empty. Pass null to use the default schema.");
+        }
+
+        foreach (var property in entityType.ColumnPropertyList)
+        {
+            if (property.ConfiguredColumnName is { } column && string.IsNullOrWhiteSpace(column))
+            {
+                errors.Add($"The column name configured for '{property.DisplayName}' is empty. Pass a name to HasColumnName, or leave it out to use the default name.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Length and precision facets the database would reject (M-12). Provider-specific limits (the largest decimal
+    /// precision) are checked by the provider.
+    /// </summary>
+    private static void ValidateFacets(Property property, List<string> errors)
+    {
+        if (property.MaxLength is { } maxLength && maxLength < 1)
+        {
+            errors.Add($"The maximum length of '{property.DisplayName}' is {maxLength}; it must be at least 1. Leave it unset for text or binary data of any length.");
+        }
+
+        if (property.Precision is { } precision && precision < 1)
+        {
+            errors.Add($"The precision of '{property.DisplayName}' is {precision}; it must be at least 1.");
+        }
+
+        if (property.Scale is { } scale && (scale < 0 || (property.Precision is { } p && p >= 1 && scale > p)))
+        {
+            errors.Add($"The scale of '{property.DisplayName}' is {scale}; it must be between 0 and the precision ({(property.Precision is { } q ? q.ToString(System.Globalization.CultureInfo.InvariantCulture) : "not set")}).");
+        }
     }
 }

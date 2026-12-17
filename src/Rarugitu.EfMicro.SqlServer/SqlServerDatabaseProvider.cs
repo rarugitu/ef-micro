@@ -103,6 +103,11 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
                     errors.Add(
                         $"'{entityType.DisplayName}.{property.Name}' is a row version of type '{property.ClrType.Name}', but SQL Server row versions (rowversion) must be 'byte[]' (CON-1).");
                 }
+
+                if (property.Precision > 38 && property.TypeMapping.ProviderClrType == typeof(decimal))
+                {
+                    errors.Add($"The precision of '{entityType.DisplayName}.{property.Name}' is {property.Precision}; SQL Server decimal columns allow at most 38.");
+                }
             }
         }
     }

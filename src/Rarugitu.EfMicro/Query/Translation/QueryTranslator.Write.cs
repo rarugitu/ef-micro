@@ -58,6 +58,15 @@ internal sealed partial class QueryTranslator
 
             var valueExpression = setter.Value is LambdaExpression lambda ? Bind(lambda, entity) : setter.Value;
             var value = TranslateSql(valueExpression);
+            if (IsPredicate(value) && column.TypeMapping is { } columnMapping && IsConvertedBoolean(columnMapping))
+            {
+                // M-12: a condition (!c.Active, c.Count > 5) stored into a boolean kept as e.g. 0/1 is written as the
+                // converted true/false, not as a SQL boolean the column's type does not accept.
+                value = Sql.Case(
+                    [new CaseWhenClause(value, new SqlConstantExpression(true, typeof(bool), columnMapping))],
+                    new SqlConstantExpression(false, typeof(bool), columnMapping));
+            }
+
             value = Sql.ApplyTypeMapping(value, column.TypeMapping)!;
             if (value.TypeMapping?.Converter is not null && column.TypeMapping?.Converter is null)
             {
