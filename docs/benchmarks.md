@@ -3,6 +3,8 @@
 This page holds the measured results for the performance and footprint targets in [PRD §9](PRD.md#9-non-functional-requirements). The commands to reproduce them are in [benchmarks/README.md](../benchmarks/README.md).
 
 > **Status: preliminary.** The query and cold-start numbers come from a performance pass: the same benchmarks ran back to back on the same machine and the same day, first at commit `40429f9` (**before**) and then on branch `perf-pass` (**after**). They are local quick runs (BenchmarkDotNet `ShortRun`) in an arm64 development sandbox, plus a default-job re-run of the warm-query scenarios after the pass. The insert and context-creation numbers are older (commit `0f8fa1c`) and were not re-run. Don't publish any of them as the 1.0 numbers: PRD §13 asks for reproducible runs on CI hardware.
+>
+> **Stale since the review fixes.** Every number on this page was measured before the fixes for the review of `b863a0d` (see [REVIEW-FIX-STATUS.md](REVIEW-FIX-STATUS.md)). Those fixes changed query translation (constants sent as parameters, pushdown into derived tables, lateral joins), materialization, the write path (a savepoint per write inside transactions, `SELECT @@ROWCOUNT` on SQL Server, row-count checks) and the driver (Npgsql 11.0.0 → 10.0.4). The numbers below are the last measured values, kept as such; none of them describes the current code. **Re-run all benchmarks, the cold-start harness and `aot-size.sh` before releasing 10.0.0.**
 
 ## Environment
 
@@ -12,7 +14,7 @@ This page holds the measured results for the performance and footprint targets i
 | Database | PostgreSQL 15 (`postgres:15`) in Docker, started once per run by Testcontainers and reached through a published port on 127.0.0.1 |
 | Runtime | .NET 10.0.16 (Arm64 RyuJIT), SDK 11.0.101, `Release`, JIT (not ReadyToRun), runtime default GC settings |
 | Tools | BenchmarkDotNet 0.15.8 |
-| Libraries | EF Micro `40429f9` (before) and `perf-pass` (after), with its source generator; Dapper 2.1.100, EF Core 10.0.16 + Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0, Npgsql 11.0.0 (all libraries) |
+| Libraries | EF Micro `40429f9` (before) and `perf-pass` (after), with its source generator; Dapper 2.1.100, EF Core 10.0.16 + Npgsql.EntityFrameworkCore.PostgreSQL 10.0.4, linq2db 6.6.0, Npgsql 11.0.0 (all libraries; the repository now pins Npgsql 10.0.4) |
 
 ## Method
 
@@ -48,7 +50,7 @@ Results are for the **after** state. Time verdicts use the default-job re-run; a
 | `InsertAsync` (1 row) | ≤ Dapper + 10% | 1.01× (117.2 µs vs 116.2 µs), 1.14× alloc (commit `0f8fa1c`, not re-run) | **PASS** |
 | `InsertRangeAsync` (1,000 rows) | ≤ EF Core 10 `AddRange` + `SaveChanges` | 15.0 ms / 2.4 MB vs EF Core 20.8 ms / 9.5 MB, 0.72× (commit `0f8fa1c`, not re-run) | **PASS** |
 | Context instance creation | No model work; allocation-light | 24.0 ns, 192 B (EF Core: 570.5 ns, 1,056 B) (commit `0f8fa1c`, not re-run) | **PASS** |
-| Package size (core + one provider) | < 1 MB of IL | 546.5 KiB (`Rarugitu.EfMicro.dll` 507.0 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 39.5 KiB); before the pass 514.5 KiB | **PASS** |
+| Package size (core + one provider) | < 1 MB of IL | Last measured at `b863a0d` (the review): 553.5 KiB (`Rarugitu.EfMicro.dll` 513.0 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 40.5 KiB). After the pass: 546.5 KiB (507.0 + 39.5); before the pass 514.5 KiB. Not measured after the review fixes. | **PASS** (last measurement) |
 | NativeAOT (§9 AOT, §13) | Reference app publishes with zero warnings | AOT sample: 0 warnings, 14.0 MiB native binary (linux-arm64), every section passes against PostgreSQL | **PASS** |
 
 ## Performance pass: before and after
@@ -129,13 +131,13 @@ Where the remaining time goes, measured with `System.Runtime.JitInfo` and the JI
 
 ## NativeAOT and footprint
 
-Measured with `benchmarks/aot-size.sh` after the pass, which publishes `samples/Rarugitu.EfMicro.AotSample` for linux-arm64 without modifying it.
+Measured with `benchmarks/aot-size.sh` after the pass, which publishes `samples/Rarugitu.EfMicro.AotSample` for linux-arm64 without modifying it. The review of `b863a0d` measured the IL sizes again (513.0 KiB + 40.5 KiB); the other rows were not re-measured then. None of these was measured after the review fixes.
 
 | | |
 |---|---|
-| IL: `Rarugitu.EfMicro.dll` | 507.0 KiB (before the pass: 475.0 KiB) |
-| IL: `Rarugitu.EfMicro.PostgreSql.dll` | 39.5 KiB |
-| IL: core + PostgreSQL provider | **546.5 KiB** (target < 1 MB: PASS) |
+| IL: `Rarugitu.EfMicro.dll` | 507.0 KiB (before the pass: 475.0 KiB; at `b863a0d`: 513.0 KiB) |
+| IL: `Rarugitu.EfMicro.PostgreSql.dll` | 39.5 KiB (at `b863a0d`: 40.5 KiB) |
+| IL: core + PostgreSQL provider | **546.5 KiB** (at `b863a0d`: 553.5 KiB; target < 1 MB: PASS) |
 | IL: `Rarugitu.EfMicro.SqlServer.dll` | 43.0 KiB |
 | `Rarugitu.EfMicro.Generator.dll` (build time only) | 101.5 KiB |
 | NativeAOT binary (sample + EF Micro + Npgsql + runtime) | 14.0 MiB (14,369 KiB), 0 publish warnings |
@@ -203,7 +205,7 @@ These come from allocation sampling (`GCAllocationTick` events), JIT method list
 - **ShortRun noise.** With 3 iterations, one outlier moves the mean: Dapper's Count moved by 4% and EF Core's list by 7% between the before and after runs with unchanged code. Verdicts that depend on time use the default-job re-run. The others should be confirmed with the default job on dedicated hardware before they are published.
 - **Shared sandbox.** Other workloads (including other PostgreSQL containers) ran on the same VM during the measurements. Before and after ran back to back to limit the effect, and the unchanged libraries' rows show how much it moved the numbers.
 - **Single provider.** Only PostgreSQL ran. SQL Server can't run on arm64, but the benchmark is structured for it (`BenchmarkProvider`).
-- **EF Core provider version.** `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 was built against Npgsql 10.x but ran here on Npgsql 11.0.0, because the repository pins Npgsql 11.0.0 centrally. It passed the verification step. No `VersionOverride` was needed.
+- **EF Core provider version.** `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 was built against Npgsql 10.x but ran here on Npgsql 11.0.0, because the repository pinned Npgsql 11.0.0 centrally then. It passed the verification step. No `VersionOverride` was needed. The repository now pins Npgsql 10.0.4 for every library, so a re-run measures all of them on the driver EF Core 10 was built for.
 - **Fairness choices that favour the competitors:**
   - EF Core writes reuse one context and clear its change tracker, instead of creating a context per write.
   - linq2db's BulkCopy doesn't read ids back.

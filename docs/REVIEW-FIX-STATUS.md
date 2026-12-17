@@ -1,0 +1,215 @@
+# Review fix status
+
+Status of every task in [REVIEW-FIX-TASKS.md](REVIEW-FIX-TASKS.md) (the review of `b863a0d`, findings in [REVIEW-FINDINGS.md](REVIEW-FINDINGS.md)) after the fix round. Commits are listed as `git log --format='%h %s' c476234..HEAD` shows them. "Documented" means the behavior was kept and the docs now describe it; "not changed" means neither code nor docs were changed for that item.
+
+Status as of 2026-12-17, after the fix run and an independent review of its fixes (see [below](#independent-review-of-the-fixes)).
+
+## Tasks
+
+### Q: queries
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| Q-1 | fixed | 0f22429 Q-1: Wrap paged, distinct, grouped and set-operation queries before joins | Also covers `Select` after `Distinct` and `SelectMany` forms. |
+| Q-2 | fixed | 886060f Q-2: Run client projection code after the result's collections are read | Client code runs when the result's collections are complete (decided during the fix run). |
+| Q-3 | fixed | acb2a01 Q-3: Treat NULL as a value in row identifiers; 65d8646 Q-3: Test DefaultIfEmpty elements of a plain-table collection | |
+| Q-4 | fixed | aca6d08 Q-4: Parenthesize binary operands from each dialect's precedence | |
+| Q-5 | fixed | b0ac38b Q-5: Emit # for integer XOR on PostgreSQL | |
+| Q-6 | fixed | 6943d5a Q-6: Use a typed default literal for GetValueOrDefault(); 47af301 Q-11, Q-12, Q-6: Keep synthesized constants inline after S-5; df72123 Q-6, Q-14: Cast SQL Server results to the CLR type's store type | Types without a writable default give a translation error with a hint. |
+| Q-7 | fixed | 6102b0a Q-7: Reject ordering and Min/Max on enums stored as text | Rejected, not allowed (see decisions). |
+| Q-8 | fixed | dec1c92 Q-8: Join required navigations to filtered entities with INNER JOIN; b385b4d Q-8: Page before joining a filtered required navigation | INNER JOIN applied to the result rows (after paging, as in EF Core; pages can be short); included elements dropped in single and split queries. No model warning. |
+| Q-9 | fixed | 297a74f Q-9: Group by a derived-table column when the GroupBy key is constant; 08dede2 Q-9: Test constant GroupBy in correlated subqueries | |
+| Q-10 | fixed | 33f0dda Q-10: Join collections as a derived table when their filter reads a join | Derived/lateral table. |
+| Q-11 | fixed | 763abac Q-11: Translate or reject expressions that failed in the database; 47af301 | SQL Server: interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates are translation errors. |
+| Q-12 | partially fixed, rest documented | 449c429 Q-12: Give C#'s results for enum and bool text, char codes, casts and counts; 47af301 | Documented in PRD §11: `Trim()` removes spaces only, SQL Server `LEN` ignores trailing spaces, null members of composite join keys never match, `Math.Round` midpoint rounding. |
+| Q-13 | fixed | 9dc3490 Q-13: Keep the values of SQL Server OPENJSON lists | |
+| Q-14 | partially fixed | 52b8822 Q-14: Translate missing string members, group All and correlated First; df72123; 85ee15b Q-14: Expect the SQL Server collation's IndexOf result in the char test | Not translated: `.ToArray()` in projections (clear error), `TrimStart/TrimEnd(char)` on SQL Server, `Trim(params char[])` with several chars, `Compare` overloads with culture or `ignoreCase`. |
+
+### S: security and silent data errors
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| S-1 | fixed | df1bab5 S-1: Rebind query filters that reach the context through closures or configurations; 3c97fe6 S-1: Inline captured queries in filters; find the context anywhere in captured objects | Captured queries and context sets in filters are subqueries with the executing context's values. Known limit: the search for a context behind a getter stops after 100,000 objects; arrays and collections are not searched. |
+| S-2 | fixed | 82d216d S-2, G-4: Apply configuration classes per context and entity, once; beca651 S-2, G-4: Auto-apply only parameterless configurations, dedupe only those | Only classes without a constructor taking parameters are applied automatically; only a repeat of a generator-applied class is skipped. Left: a hand application the generator can't follow still lets the other automatic classes apply; a hidden direct `Configure` call runs a class twice; a hand application in one branch of a shared helper counts for every context. |
+| S-3 | fixed | 8a03205 S-3: Keep every digit of SQL Server decimal parameters and casts; 5326c46 S-3: Select the type mapping from the configured store type | |
+| S-4 | fixed | 1b254a0 S-4: Do not share a convention-matched FK property between navigations | |
+| S-5 | fixed | 66e2ce3 S-5: Send constant values as parameters; 47af301; 118c6d4 S-5, A-2: Cache keys distinguish DateTime kind, offset and decimal scale | Constants are still part of the query shape, so each value gets its own plan (see A-2). |
+| S-6 | fixed | 034b153 S-6: Render PostgreSQL interval literals with days; refuse out-of-range SQL Server time | |
+
+### W: writes and transactions
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| W-1 | fixed | 19503f6 W-1: Keep InsertRangeAsync atomic in a TransactionScope when the connection is not enlisted | |
+| W-2 | fixed | 36153bb W-2: Keep transactions usable after a failed write; detect PostgreSQL's silent rollback on commit; 3e2a2ec W-2: Probe a PostgreSQL transaction before commit only when it may be aborted; 155165a W-2: Never change the shared AtomicWrite.None; f481b41 W-2: Protect writes in a TransactionScope with a savepoint on PostgreSQL; a9292e1 W-2: Complete InsertAsync's savepoint before the executed hooks run; 6427b60 W-2: Roll back a TransactionScope whose PostgreSQL transaction a failed command aborted | Set-based writes and queries get no savepoints. In a PostgreSQL scope, writes get savepoints and an aborted transaction rolls the scope back. Left: on SQL Server a failed multi-batch `InsertRangeAsync` in a scope keeps its earlier batches. |
+| W-3 | fixed | c7d55df W-3: Take SQL Server write row counts from the statement, not ADO.NET; 44b76d5 W-6, W-3: Make two SQL Server integration fixtures run | |
+| W-4 | fixed | edcfb55 W-4: Never use a busy transaction connection when disposing; end it when the operation ends | Dispose throws instead of waiting. |
+| W-5 | fixed | e289e7a W-5: Parenthesise derived tables joined into ExecuteUpdate/ExecuteDelete | |
+| W-6 | fixed | 09b32d4 W-6: Reject overlapping operations in one TransactionScope with the TX-3 error; 44b76d5; cee10ce W-6: Take the per-scope guard only for connections that enlist in the scope | `Enlist=false` connections are not guarded. |
+| W-7 | fixed | d8508ae W-7: Increment version counters in ExecuteUpdateAsync | |
+| W-8 | fixed | 269a1aa W-8: Wrap provider errors of ExecuteUpdate/ExecuteDelete in MicroUpdateException | |
+| W-9 | fixed | 4acf796 W-9: Emit TagWith comments on ExecuteUpdate/ExecuteDelete | |
+| W-10 | fixed | ff65706 W-10: Reject ExecuteUpdate/ExecuteDelete on keyless entity types | Blocked. |
+| W-11 | documented | 50c846d W-11: Explain NOT NULL failures on keys treated as store-generated | Behavior kept (values of store-generated properties are never sent); the NOT NULL error now explains it; PRD §11. |
+| W-12 | fixed | 784fa48 W-12: Keep key values out of concurrency messages without sensitive logging | |
+| W-13 | partially fixed | f972d6a W-13: Check inserted row counts, name failing range rows, validate write filters; 5378aea W-13: UseTransaction sets CurrentTransaction; clear error for an unregistered caller transaction | Not changed: version 7 GUID keys on SQL Server (conflicts with PRD MAP-10; `NEWSEQUENTIALID()` advice in providers.md); SQL Server single-row writes and queries on a connection with an unregistered caller transaction still get SqlClient's own error. Documented only: version counters after a rollback, split queries without a transaction. The `DateTime` literal item is moot after S-5 and S-3 (values are parameters typed by the configured store type). |
+
+### M: model and mapping
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| M-1 | fixed | a6c99e1 M-1: Query small types stored through widening converters | |
+| M-2 | fixed | c450673 M-2: Fill or replace every collection navigation shape on Include | Replace when a setter or backing field exists, model error otherwise (decided during the fix run). |
+| M-3 | fixed | fff58ee M-3: Ignore computed get-only properties by convention | |
+| M-4 | fixed | c3c529f M-4: Find private setters and backing fields declared on base classes by reflection; 185c4e4 M-4: Generate accessors for members of generic and external base classes | |
+| M-5 | fixed | f1d44ee M-5: Exclude classes marked [NotMapped] from the model | |
+| M-6 | fixed | 6334106 M-6: Treat only System and System.* namespaces as BCL | |
+| M-7 | fixed | 48c21e1 M-7: Report recursive complex types instead of expanding them forever | |
+| M-8 | fixed | 2f7ab6c M-8: Reject unknown text in the bool/string converter and name the column | Keeps `"true"`/`"false"` (decided during the fix run). |
+| M-9 | fixed | 56dd847 M-9: Pair self-referencing and one-sided [InverseProperty] relationships | |
+| M-10 | fixed | 5bbed7d M-10: Query members of optional struct complex types | |
+| M-11 | fixed | 60d341e M-11: Reject non-nullable constructor parameters for nullable properties | |
+| M-12 | partially fixed | ea37d6d M-12: Fix smaller model issues: NULL strings, enum names, facets, abstract types | Left: conversion errors in scalar projections don't name a column; `~x` on a value stored through a converter in a non-integer column is not rejected; precision on non-decimal types is not validated; maximum text lengths are not checked against provider limits. |
+
+### G: generator, analyzers and packaging
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| G-1 | fixed | 5bec54c G-1: Keep the generator from breaking valid code; af82106 G-1: Suppress base types' diagnostics, don't name obsolete-error sets | New EFM1009. |
+| G-2 | fixed | f7a8a78 G-2: Register value-type collection elements for NativeAOT from the generator; 96e2477 G-2: Keep common value types compiled in for NativeAOT; a4517f8 G-2: Register only nameable collection elements, with their suppressions | Query expressions built at run time need `RegisterCollectionElement<T>()` for enums and user structs (README). Element types nested in generic types or obsolete-as-error are not registered and fail under NativeAOT. |
+| G-3 | fixed | f27714d G-3: Name nested types the way ILC resolves them in DynamicDependency | |
+| G-4 | fixed | 82d216d S-2, G-4: Apply configuration classes per context and entity, once; beca651 | |
+| G-5 | fixed | d6c674e G-5: Silence the REL-5 warning with AsSingleQuery and log it once per plan | |
+| G-6 | fixed | 2426bed G-6: Stop analyzer false positives on Fluent configuration it can't see | |
+| G-7 | fixed | 888b186 G-7: Report entity types from other assemblies that use reflection | New EFM1010. Not changed: under the JIT a domain assembly's module initializer may run after the model is built (partial registration plus reflection is used; it works). |
+| G-8 | partially fixed | af662c4 G-8: Version the generator as its package and fix the packed README link | Not changed: `InternalsVisibleTo` for the test assemblies; `PackageValidationBaselineVersion` to be set after 10.0.0 (RELEASING.md). |
+
+### A: API and diagnostics
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| A-1 | fixed | 16f9040 A-1: Reject options built for another context type in the MicroContext constructor | DI registration unchanged. |
+| A-2 | fixed | 1ddb13d A-2: Evict least recently used query plans instead of stopping at 10,000; 118c6d4; 37a0165 A-2, A-5: Document cache eviction, query timing and the API decisions | Plan, shape and write-plan caches evict (clock) at 10,000 entries; warning 20520 and cache metrics; `TagWith` text is no longer part of the key. Constants still are (S-5), compared with their `DateTime` Kind, offset and decimal scale. |
+| A-3 | fixed | c81148f A-3: Run command interceptors for queries and set-based writes | |
+| A-4 | fixed | ca6e1ab A-4: Depend on the driver majors EF Core 10 uses | Npgsql 10.0.4, Microsoft.Data.SqlClient 6.1.8, crypto pin removed. |
+| A-5 | fixed; rest documented | 6e4f5d8 A-5: Query diagnostics: execution time, nested provider spans, SQL Server error numbers; 3b0c579 A-5: Reject queries mixing context instances; AsNoTracking no-op; factory registers the context; 37a0165 | Fixed: query log and duration use execution time (total time logged too), driver spans nest under EF Micro's, `SELECT <table>` names, SQL Server error numbers, mixed context instances rejected, `AsNoTracking()` no-op, `AddMicroContextFactory` registers the context. Kept and documented: non-generic `IQueryProvider` methods throw (better message), `IgnoreQueryFilters` scope, no `Entity(Type)`, no schema-only APIs, no SQL Server `DbDataSource` overload (PRD CTX-5 reworded). |
+
+### R: release pipeline
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| R-1 | needs repository admin | 6de2234 D-20, R-1: Make the nuget environment restriction a required setup step | The `nuget` environment still has no protection rules and no deployment branch policy (checked 2026-12-17). RELEASING.md lists the setup as required. |
+| R-2 | partially fixed | 9472095 R-2: Pin CI actions by commit SHA and keep publish out of forks | Recommendations not done: Dependabot for action pins, per-commit concurrency for `main`, an SDK 10 build check, a `V*` tag ruleset, a SQL Server NativeAOT run. |
+
+### D: documentation
+
+| ID | Status | Commits | Note |
+|---|---|---|---|
+| D-1 | documented | de9d182 D-22, D-1, D-3–D-9, D-17, D-18: Bring the PRD in line with the review fixes | Sample uses `IgnoreQueryFilters(["SoftDelete"])`; no `params` overload added. |
+| D-2 | fixed | 54d260c D-2: Add BeginTransactionAsync(CancellationToken), as in EF Core; 4772e8c D-11–D-15: Bring ARCHITECTURE.md in line with the review fixes | |
+| D-3 | documented | de9d182 | |
+| D-4 | documented | de9d182 | Resolved by S-1. |
+| D-5 | documented | de9d182; 4772e8c | Resolved by S-5. |
+| D-6 | documented | de9d182 | Resolved by Q-7. |
+| D-7 | documented | de9d182 | |
+| D-8 | documented | de9d182; 4772e8c | |
+| D-9 | documented | de9d182; 8f68f4f D-9: List the model validation checks in ARCHITECTURE §5 | |
+| D-10 | documented | de9d182 | Interceptor XML docs were updated with A-3. |
+| D-11 | documented | 4772e8c | |
+| D-12 | documented | 4772e8c | Also the XML doc of `PartialUpdateSelector`. |
+| D-13 | documented | 4772e8c | |
+| D-14 | documented | 4772e8c | |
+| D-15 | documented | 4772e8c | |
+| D-16 | documented | 51ab6b3 D-16: Update diagnostics.md | |
+| D-17 | documented | de9d182; 037a271 D-17, D-18, D-19: Bring the README in line with the review fixes | |
+| D-18 | documented | de9d182; 037a271; 6de2234 | SQL Server under NativeAOT is stated as not run in CI. |
+| D-19 | documented | 4ef79d3 D-19: Add providers.md; 6efe233 D-19: Add migrating-from-ef-core.md; 037a271; 32118cf D-19, D-22: Apply the qexpr follow-up notes | `SqlServerTranslators.cs` already pointed to providers.md. |
+| D-20 | documented | 6de2234 | True only once R-1 is done; RELEASING.md says so. |
+| D-21 | documented | d798b88 D-21: Mark the benchmark numbers as stale | Not re-measured. |
+| D-22 | documented | de9d182; 32118cf | |
+| D-23 | fixed | cf0e196 D-23: Apply PostgreSQL DateTime Kind rules on every path with one clear error; 4ef79d3 | Rules in providers.md. |
+
+## Independent review of the fixes
+
+Three reviewers checked the merged fixes: one for the generator and build, one for writes, transactions and the model, one for the query pipeline. They found 13 confirmed issues, all fixed:
+
+| # | Area | Issue | Fix |
+|---|---|---|---|
+| 1 | Generator | Configuration classes that also have a constructor taking parameters were applied automatically through their parameterless constructor, although the application creates them with arguments. | beca651 S-2, G-4: Auto-apply only parameterless configurations, dedupe only those |
+| 2 | Generator | The run-time de-duplication dropped legitimate user applications (a second instance with other arguments, a generic class applied twice). | beca651 |
+| 3 | Generator | A base context's `OnModelCreating` counted as a hand application even when an override didn't call it, so the derived context lost the class entirely. | beca651 |
+| 4 | Generator | Collection-element registration broke the build for element types nested in a generic type (CS0246), and for `[Experimental]` or obsolete element types (APP900, CS0619). | a4517f8 G-2: Register only nameable collection elements, with their suppressions |
+| 5 | Generator | Generated code failed to compile for an `[Experimental]` base class (inherited accessors name it) and for a `MicroSet<T>` property marked `[Obsolete(error: true)]`. | af82106 G-1: Suppress base types' diagnostics, don't name obsolete-error sets |
+| 6 | Transactions | The TX-3 guard in a `TransactionScope` also applied to `Enlist=false` connections, so streaming and updating rows threw. | cee10ce W-6: Take the per-scope guard only for connections that enlist in the scope |
+| 7 | Transactions | The shared `AtomicWrite.None` stored the first failure (and its key values) for the process lifetime, written from many threads. | 155165a W-2: Never change the shared AtomicWrite.None |
+| 8 | Transactions | On PostgreSQL a failed write in a `TransactionScope` aborted the scope's transaction, and completing the scope silently stored nothing. | f481b41 W-2: Protect writes in a TransactionScope with a savepoint on PostgreSQL |
+| 9 | Transactions | An executed hook that threw after `InsertAsync` in a transaction undid the row on SQL Server but not on PostgreSQL. | a9292e1 W-2: Complete InsertAsync's savepoint before the executed hooks run |
+| 10 | Model | A query captured in a filter was evaluated by the context that built the model: every context saw that context's tenants, and queries failed once it was disposed. | 3c97fe6 S-1: Inline captured queries in filters; find the context anywhere in captured objects |
+| 11 | Model | A context held more than one object deep behind a getter in a filter was frozen silently. | 3c97fe6 |
+| 12 | Queries | Plan and shape caches ignored `DateTime` Kind, `DateTimeOffset` offset and `decimal` scale, so a dynamically built predicate reused another constant's plan and value (wrong rows, wrong Kind checks). | 118c6d4 S-5, A-2: Cache keys distinguish DateTime kind, offset and decimal scale |
+| 13 | Queries | The filtered required navigation's INNER JOIN was placed inside a paged query, so `Take(n)` returned rows from beyond the page; included elements with a filtered principal were kept with a null navigation in single queries. | b385b4d Q-8: Page before joining a filtered required navigation |
+
+Found while fixing #8, not by a reviewer: a failed query, `ExecuteUpdate` or `ExecuteDelete` in a PostgreSQL `TransactionScope` also aborted the transaction silently (6427b60 W-2: Roll back a TransactionScope whose PostgreSQL transaction a failed command aborted). The limits the review left are under [Open items](#open-items).
+
+## Decisions taken without the owners
+
+No decision was taken by the owners. Every decision below was taken during the fix run, while the owners were away, by the orchestrating agent or the fix agents (the rows marked "Docs" by the docs agent). Owners to review each one; the alternative is what they can choose instead.
+
+| Item | Chosen | Alternative |
+|---|---|---|
+| Q-2 client code over collections | Run the client code once the result's collections are complete (buffering per result, PRD QRY-8). | A translation error for client code over collections. |
+| M-2 collection shapes | Replace arrays and read-only collections through the setter or backing field; model error when there is neither; `List<T>` for interface types. | Fill only collections that can be added to, and reject the others at model validation. |
+| M-8 `bool` stored as text | Keep `"true"`/`"false"`, reject unknown text. | Switch to EF Core's `"1"`/`"0"` for compatibility. |
+| Q-7 string enums | Reject `OrderBy`, `Min`/`Max` and `<`/`>` on enums stored as text. | Allow ordering by name and document it. |
+| Q-8 filtered required navigation | INNER JOIN, applied to the result rows after paging, as in EF Core (a first version joined before paging, see the independent review); no model warning, because model building has no logger. | Keep LEFT JOIN, document in §11, add a model warning; or join before paging so pages stay full. |
+| Q-10 filtered Include with a navigation | Join the collection as a derived/lateral table. | Reorder joins, or reject. |
+| Q-11 SQL Server limits | Reject interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates. | Emulate with `DATEADD`/`DATEDIFF` chains or derived tables (EF Core pushes GROUP BY subqueries down). |
+| Q-12 per item | Fix enum/bool text, char codes, casts, distinct counts, `Convert` rounding, SQL Server `IndexOf`; document `Trim`, `LEN`, composite-key nulls, `Math.Round`. | Fix the documented ones too (costly; EF Core behaves the same). |
+| Q-14 `.ToArray()` in projections | Keep the clear error. | Defer the parent's construction until the element count is known. |
+| Q-14 unknown `IgnoreQueryFilters` names | Throw. | Ignore silently, as EF Core does. |
+| S-1 filter binding | Rebind by value (the building instance) through closures, configuration classes and `object`-typed chains; unreachable chains are model errors. Captured EF Micro queries are inlined as subqueries; `IEnumerable<T>`-typed ones are model errors; the object-graph search gives up after 100,000 objects. | Rebind by static type, as EF Core does; reject captured queries in filters; a fixed search depth. |
+| S-2 configuration classes | Option (a): apply automatically per context and entity type, only classes without a constructor taking parameters; skip entity types configured by hand (up to 3 helper calls deep; base contexts only when overrides call base); skip only repeats of generator-applied classes at run time; EFM1011 for type-parameter sets. | Option (b): opt-in through `ApplyConfigurationsFromAssembly()` handled by the generator; or auto-apply every class with a run-time de-duplication (the first version, which dropped legitimate user applications). |
+| S-3 decimals | Widen parameters to the value's digits; no model-build warning for unconfigured `decimal(18,2)`; `datetime2(n)` parameters sent with 7 digits; `money` as `decimal`; unknown PostgreSQL store types sent untyped. | Use the column facets for parameters (SqlClient drops digits), warn on unconfigured decimals. |
+| S-5 inline constants | Parameters for `string`, `char`, `byte[]`, date/time types, `Guid`, `decimal`; literals for `null`, `bool`, numbers, enums, the empty string and synthesized constants. Constants stay in the shape key. | Parameterize every constant, or remove constants from the shape key. |
+| W-2 savepoints | One savepoint per entity write in a transaction, and in a `TransactionScope` on PostgreSQL; none for set-based writes or queries; PostgreSQL commit check only when the transaction may be aborted. | One savepoint per range only, or savepoints for every command. |
+| W-2 aborted PostgreSQL scope (tx agent, kept by the orchestrator) | After an operation on an enlisted connection fails, probe the transaction (`IsTransactionAborted(Async)`) and roll the ambient transaction back when it was aborted, so completing the scope throws `TransactionAbortedException`. | Document only (completing the scope silently commits nothing). |
+| W-4 dispose during an operation | Throw, detach the transaction, roll it back when the operation ends. | Wait for the operation (can hang on an undisposed enumerator). |
+| W-7 version counters | `ExecuteUpdateAsync` increments them unless set explicitly. | Document only. |
+| W-10 keyless set-based writes | Block. | Allow and change the PRD. |
+| W-11 explicit generated values | Keep: never send them; add a hint to NOT NULL errors. | Send non-default values as EF Core does (SQL Server `IDENTITY_INSERT`). |
+| W-13 GUID keys on SQL Server | Keep version 7 GUIDs (PRD MAP-10); document `NEWSEQUENTIALID()` for clustered keys. | Generate SQL Server-ordered GUIDs in the SQL Server provider (needs a MAP-10 change). |
+| A-1 options of another context | Throw in the constructor (EF Core's behavior); DI registration unchanged. | Register non-generic options per context. |
+| A-4 driver versions | Depend on Npgsql 10.0.4 and SqlClient 6.1.8 as minimum versions; remove the `Microsoft.Bcl.Cryptography` pin; driver majors follow the .NET major. | Keep Npgsql 11 / SqlClient 8 and document the conflict with EF Core 10. |
+| G-2 NativeAOT collection elements | Common value types compiled into the runtime, the generator registers the others; runtime-built expressions need `RegisterCollectionElement<T>()` (orchestrator's revision). Element types generated code can't name (nested in a generic type, obsolete-as-error) are not registered. | Generator registration only (regresses runtime-built expressions), or a fixed list only (the original bug). |
+| G-7 EFM1010 message | Ask for a context in the domain project; a bare package reference generates nothing. | Make a package reference enough (new feature). |
+| G-7 module initializer order | Not changed. | Call `RuntimeHelpers.RunModuleConstructor` per module before falling back to reflection. |
+| G-8 `InternalsVisibleTo` | Keep (option a); sign and add public keys if the packages are ever signed. | Sign now, or drop IVT in packed builds. |
+| G-8 analyzer release header | `## Release 10.0.0` covers the alpha prereleases; at 10.0.0, add the unshipped rules (EFM1009–EFM1011) to that section (RELEASING.md). | A separate header per prerelease (the format rejects prerelease suffixes). |
+| A-2 cache bounds | 10,000 entries per cache (not configurable), clock (second-chance LRU) eviction with lock-free hits, warning 20520 once per cache and logger factory, `TagWith` text out of the key. | A configurable size or `MemoryCache`; exact LRU; no warning; keep tags in the key. |
+| A-5 query timing | Log and `db.client.operation.duration` use the execution time; the log line adds rows and total time, written when the reader closes. The interceptor's executed hook keeps the total time (A-3 contract). | Report total time only, or log two lines. |
+| A-5 non-generic `IQueryProvider` | Keep `NotSupportedException`, with a message naming the generic methods. | Support it through runtime generic instantiation (not NativeAOT-safe). |
+| A-5 mixed context instances | Throw before any SQL is sent (EF Core's behavior). | Document that the executing instance runs everything. |
+| A-5 `AsNoTracking()` / `AsTracking()` | Add `AsNoTracking()` as a no-op; no `AsTracking()`. | Add neither, or both. |
+| A-5 `AddMicroContextFactory` | Also register the context through the factory (EF Core 10's behavior). | Register the factory only. |
+| A-5 `Entity(Type)`, schema-only APIs, SQL Server `DbDataSource` | Not added (not NativeAOT-safe; no schema creation; SqlClient has no `DbDataSource`); PRD CTX-5 reworded. | Add them (reflection-based `Entity(Type)`, schema APIs as ignored no-ops, a `DbDataSource` overload over SqlClient's generic wrapper). |
+| Docs: D-1 | Fix the sample. | Add an `IgnoreQueryFilters(params string[])` overload. |
+| Docs: D-21 | Mark numbers as last measured; no re-run in this round. | Re-measure now. |
+| Docs: PRD §11 scope | List only real differences; behaviors that match EF Core (NULL into non-nullable strings, optional complex types, abstract types, enum names read ignoring case) are not §11 rows; split queries, rollback and insert filtering are under "Also worth knowing". | List every behavior change of the fix round in §11. |
+| Docs: `Convert.ToByte` | providers.md lists it as translated on SQL Server only; the qexpr note said both providers, but `NpgsqlTranslators` has no `ToByte` (the code wins). | Add `ToByte` to the PostgreSQL translator. |
+
+## Open items
+
+- **R-1 (repository admin):** restrict the `nuget` environment to `main` and `v*` tags and add required reviewers. Until then a branch that edits the workflow can publish. Also add `V*` to the tag ruleset (R-2).
+- **Query caches:** constants are still part of the query shape (S-5), so queries that build changing `Expression.Constant` values fill the caches; warning 20520 now says so.
+- **Benchmarks:** re-run every benchmark, the cold-start harness and `aot-size.sh` before 10.0.0 (D-21). The cold-start target (5×) was not met at the last measurement.
+- **SQL Server, confirmed only in CI:** the SQL Server integration tests don't run in the development sandbox (arm64). Their results in CI are the only confirmation for `SqlServerRowCountIntegrationTests` (W-3), `SqlServerGeneratedKeyIntegrationTests` (W-11), `SqlServerInsertResultIntegrationTests` (W-13), `SqlServerInterceptorCoverageTests` (A-3), `SqlServerStoreTypeTests` (S-3), the OPENJSON path of the long-list tests (Q-13), the SQL Server random expression trees (Q-4), the qexpr SQL Server result-type follow-up (df72123, 85ee15b), `SqlServerInfraDiagnosticsTests` (A-5: error number `208`, SqlClient command events under EF Micro's span), the SQL Server cases of `CapturedQueryFilterTests` (S-1) and `InfraConstantKeyTests` (S-5/A-2), and SqlClient 6.1.8 at run time (A-4).
+- **NativeAOT:** the local AOT publish was not re-run after the G-2 revision (96e2477); CI's AOT sample run covers it. SQL Server is never run under NativeAOT.
+- **From the independent review (known limits, not fixed):**
+  - SQL Server, `TransactionScope`: a failed multi-batch `InsertRangeAsync` keeps its earlier batches in the scope's transaction. The SQL Server side of the scope changes (no savepoints, statement atomicity) is reasoned, not tested locally.
+  - S-2: a hidden direct `x.Configure(builder)` call of an automatically applied class runs it twice; an `ApplyConfiguration` in one branch of a shared helper counts as a hand application for every context that calls the helper; hand applications the generator can't follow still let the other automatic classes apply.
+  - S-1: the search for a context behind a getter gives up after 100,000 objects (then the value is treated as not holding the context, i.e. frozen); arrays and collections are not searched. Values a captured filter query holds as plain locals are fixed at model build, as in EF Core.
+  - G-2: collection element types nested in a generic type or marked `[Obsolete(error: true)]` are not registered and fail under NativeAOT at run time.
+  - Q-8: an included collection's filtered required reference is joined twice (once to filter inside the collection, once to read its values).
+- **Not fixed, noted:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is evaluated on the client as a separate query on every execution (documented in providers.md and PRD §11); `~x` on a converted non-integer column (M-12); conversion errors in scalar projections (M-12); version 7 GUIDs on SQL Server (W-13).
+- **After 10.0.0:** set `PackageValidationBaselineVersion` (G-8); move EFM1009–EFM1011 to `AnalyzerReleases.Shipped.md` at the release.
+- **R-2 recommendations:** Dependabot for action SHAs, per-commit concurrency for `main` if every commit must publish, an SDK 10 build check, a SQL Server NativeAOT run.

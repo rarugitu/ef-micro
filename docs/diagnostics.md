@@ -1,6 +1,6 @@
 # EF Micro diagnostics
 
-The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model checks (EFM1001–EFM1003, EFM1006, EFM1008) run when the compilation completes (full builds and solution-wide analysis), and they use the same conventions as the runtime model builder. They skip anything configured with the Fluent API in a way they can't follow. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
+The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model and generator checks (EFM1001–EFM1003, EFM1006–EFM1011) run when the compilation completes (full builds and solution-wide analysis), and the model checks use the same conventions as the runtime model builder. Fluent configuration on a generic `EntityTypeBuilder<T>` (a generic base configuration class, a generic extension method, a generic helper) is followed to the type arguments the code passes for `T`. The checks skip anything configured with the Fluent API in a way they can't follow: if a type parameter used in key or ignore configuration has no type argument the analyzer can see, the model checks are skipped for the compilation; if one used in relationship configuration has none, the relationship checks (EFM1002, EFM1008) are skipped; and if a relationship's `HasOne`/`HasMany` call can't be followed (a builder held in a parameter or field, a navigation that isn't a simple lambda or string), the relationship checks are skipped for both entity types. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
 
 Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.EFM1004.severity = error`.
 
@@ -12,8 +12,13 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1004](#efm1004) | Warning | Several collection navigations are included in one query |
 | [EFM1005](#efm1005) | Info | Database function called outside a query |
 | [EFM1006](#efm1006) | Warning | Composite key declared with several `[Key]` attributes |
-| [EFM1007](#efm1007) | Info | Entity type configuration cannot be applied automatically |
+| [EFM1007](#efm1007) | Info | Entity type configuration is not applied automatically |
 | [EFM1008](#efm1008) | Warning | Many-to-many relationship without a join entity |
+| [EFM1009](#efm1009) | Info | Type is mapped by reflection |
+| [EFM1010](#efm1010) | Info | Type from another assembly is mapped partly by reflection |
+| [EFM1011](#efm1011) | Warning | Configuration classes are not applied to entity types bound to a context's type parameter |
+
+Errors and warnings that appear only at run time are listed in [Runtime errors and warnings](#runtime-errors-and-warnings).
 
 ## EFM1001
 
@@ -27,7 +32,7 @@ public class AuditEntry { public DateTime At { get; set; } }   // EFM1001
 [Keyless] public class AuditEntry { public DateTime At { get; set; } }   // fixed: a read-only view or table
 ```
 
-The analyzer checks the types of `MicroSet<T>` properties, of `modelBuilder.Entity<T>()` calls and of `IEntityTypeConfiguration<T>` classes.
+The analyzer checks the types of `MicroSet<T>` properties, of `modelBuilder.Entity<T>()` calls and of `IEntityTypeConfiguration<T>` classes. A key configured in a generic base configuration class or a generic helper counts for the entity types the code passes to it.
 
 ## EFM1002
 
@@ -43,6 +48,8 @@ public class Order
 }
 ```
 
+At run time, an FK property found by convention serves one relationship only: with `Customer` and `Payer` both pointing at `Customer`, the second needs its own `PayerId` (or `HasForeignKey`).
+
 ## EFM1003
 
 **Concurrency token on an ordinary business column** (CON-4).
@@ -52,7 +59,7 @@ Without a tracker there is no original value to compare, so EF Micro supports on
 - database-generated tokens: `[Timestamp]`/`IsRowVersion()` (SQL Server `rowversion`, PostgreSQL `xmin`), or `[DatabaseGenerated(Computed)]`/`ValueGeneratedOnAddOrUpdate()`
 - `int`/`long` version counters: `[ConcurrencyCheck]` or `IsConcurrencyToken()` on an `int` or `long` property. EF Micro checks the counter and increments it in the same statement.
 
-`[ConcurrencyCheck]` or `IsConcurrencyToken()` on any other column (a name, a price, a date) is reported.
+`[ConcurrencyCheck]` or `IsConcurrencyToken()` on any other column (a name, a price, a date) is reported. The token and the store-generated configuration are checked together, wherever they are: a fluent `IsConcurrencyToken()` on a `[Timestamp]` or `[DatabaseGenerated(Computed)]` property, or a `[ConcurrencyCheck]` property made `ValueGeneratedOnAddOrUpdate()` in another statement, is not reported. The message names the property (`Item.Name`). A `PropertyBuilder` held in a local variable is followed to its `Property(...)` call; one the analyzer can't tie to a single property (a parameter, a field) is not reported.
 
 ## EFM1004
 
@@ -63,7 +70,9 @@ Like EF Core, EF Micro loads a query with Includes in a single SQL statement by 
 - Add `AsSplitQuery()` to load each collection in its own statement (REL-5a).
 - Add `AsSingleQuery()` to keep the single statement deliberately. This also silences the runtime warning.
 
-The analyzer follows one fluent chain. A query that is composed across several statements (`q = q.Include(...)`) is checked only at run time, through the logged warning.
+The analyzer reports a query only when it is built and run in one expression (ending in an executing operator such as `ToListAsync` or `Count`, a `foreach`, or passed on as a plain `IEnumerable`). A query stored in a variable, returned, or passed on as an `IQueryable` is not reported, because `AsSplitQuery()` or `AsSingleQuery()` can still be applied to it; such queries are checked only at run time. The same collection included twice (with different lambda parameter names, or once with a filter) counts once.
+
+The runtime warning (event ID 20504, `Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning`) is logged when the query is run without `AsSplitQuery()` or `AsSingleQuery()`, once per query shape and logger factory, not on every execution.
 
 ## EFM1005
 
@@ -79,15 +88,22 @@ The analyzer follows one fluent chain. A query that is composed across several s
 
 ## EFM1007
 
-**Entity type configuration cannot be applied automatically** (MAP-3).
+**Entity type configuration is not applied automatically** (MAP-3).
 
-The source generator replaces `ApplyConfigurationsFromAssembly`. Before `OnModelCreating` runs, it applies every `IEntityTypeConfiguration<T>` class in the context's assembly whose entity type the context reaches. Fluent API calls in `OnModelCreating` therefore win. The generator can only do this when the class:
+The source generator replaces `ApplyConfigurationsFromAssembly`. For each context and each entity type the context reaches, it applies the `IEntityTypeConfiguration<T>` classes for that type declared in the context's assembly, before `OnModelCreating` runs:
+
+- **Order.** When several classes configure one entity type, they are applied in ordinal order of their fully qualified names (`Ns.AConfig` before `Ns.BConfig`); where they conflict, the last one wins. Fluent API calls in `OnModelCreating` run after all of them and win.
+- **Classes applied by hand.** When the context configures an entity type with a configuration class itself, no class is applied automatically for that entity type in that context (other contexts are not affected). The generator recognizes `modelBuilder.ApplyConfiguration(x)` with any argument (`new X()`, a variable, a field, a factory method) and a direct `x.Configure(modelBuilder.Entity<T>())`, in the context, its base contexts, and helper or extension methods in the same project that receive the `ModelBuilder` or an `EntityTypeBuilder<T>` (up to 3 calls deep). A base context's `OnModelCreating` counts only when every override below it calls `base.OnModelCreating(...)`. The check reads each method as a whole, not per execution path: an `ApplyConfiguration` in one branch of a helper that every context calls (`if (archive) b.ApplyConfiguration(new ArchiveConfig())`) counts as a hand application for every context that calls the helper, so none of them gets the automatic classes for that entity type.
+- **Repeats of automatic applications.** `ModelBuilder.ApplyConfiguration` skips a call only when the generated code already applied that class to that entity type for the context. So when the context applies an automatically applied class in a form the generator can't follow (a delegate, a method in another assembly, more than 3 calls deep), `Configure` doesn't run twice; but the other automatic classes for that entity type still apply. A hidden direct `x.Configure(builder)` call of an automatically applied class does run it a second time. Every other application runs, as in EF Core, including the same class twice or two instances with different constructor arguments. Apply configurations in `OnModelCreating`, or in helpers in the same project, to keep the rule exact.
+
+The generator can only apply a class when it:
 
 - is not abstract or generic,
-- is accessible to other types in the assembly (not a `private` or `protected` nested class), and
-- has a parameterless constructor (any accessibility).
+- is accessible to other types in the assembly (not a `private` or `protected` nested class) and not `file`-local,
+- has a parameterless constructor (any accessibility), and
+- has no constructor with parameters (a primary constructor counts; a record's copy constructor doesn't). Such a class is meant to be created by the application, which passes the arguments.
 
-Apply other configuration classes yourself with `modelBuilder.ApplyConfiguration(new MyConfiguration(...))`. When a context applies a configuration itself with `ApplyConfiguration(new X())`, the generator doesn't apply that class a second time.
+EFM1007 reports such a class only when the assembly doesn't create or apply it anywhere (no `new X(...)`, no `ApplyConfiguration` with an `X`, no `Configure` call on an `X`); once it does, the diagnostic disappears. Apply these classes yourself with `modelBuilder.ApplyConfiguration(new MyConfiguration(...))`.
 
 Configuration classes are discovered only in the assembly that declares the context. Apply configurations from other assemblies explicitly.
 
@@ -96,3 +112,129 @@ Configuration classes are discovered only in the assembly that declares the cont
 **Many-to-many relationship without a join entity** (REL-7).
 
 EF Micro has no skip navigations. Two collection navigations that point at each other (`Course.Students` and `Student.Courses`) can't be mapped. Map an explicit join entity, such as `Enrollment` with `CourseId` and `StudentId`, with two one-to-many relationships.
+
+Navigations paired with `HasOne/HasMany(...).WithOne/WithMany(...)` use the inverse given there (or none, for `WithOne()`), so two one-to-many relationships in opposite directions are not reported.
+
+## EFM1009
+
+**Type is mapped by reflection** (Info).
+
+Generated code lives in its own files, so it can only name types those files can see. The generator reports each context and each reachable entity or complex type it can't name, with the reason:
+
+- a `file`-local type, or a type nested in one,
+- a `private` or `protected` nested type,
+- a type marked `[Obsolete(..., error: true)]`.
+
+EF Micro maps such types by reflection, without generated accessors or constructors. They work, but start more slowly, and with trimming they rely on the `[DynamicDependency]` preservation stub the generator emits. A `file`-local context still gets its configuration classes applied; a `file`-local configuration class is not applied automatically (EFM1007). To get generated code, make the type `internal` or `public`.
+
+## EFM1010
+
+**Type from another assembly is mapped partly by reflection** (Info).
+
+The generator describes a type completely only in the assembly that declares it: another project sees only its public and protected members. When a context reaches a class from another assembly that has no EF Micro generated code of its own, the context's project gets generated accessors for the visible members, and EF Micro uses reflection for constructors and for members whose setter or backing field is private. That works under the JIT; with trimming it relies on the members kept for the entity types.
+
+To get complete generated code, reference `Rarugitu.EfMicro` in the project that declares the type and declare a context there that reaches it (a package reference alone generates nothing). The complete registration then replaces the partial one, and EFM1010 is no longer reported. To silence it instead: `dotnet_diagnostic.EFM1010.severity = none`.
+
+## EFM1011
+
+**Configuration classes are not applied to entity types bound to a context's type parameter** (Warning).
+
+A generic context such as `class TenantDb<TEntity> : MicroContext { public MicroSet<TEntity> Items { get; set; } }` maps entity types through its type parameter. The generator can't know which types the type argument binds at run time, so it can't apply configuration classes to them automatically. The warning names the context, the type parameters and the configuration classes that are therefore not applied (classes in the context's assembly whose entity type satisfies the parameter's constraints and is not otherwise reached or applied by hand). Apply the ones the context needs in `OnModelCreating` with `modelBuilder.ApplyConfiguration(...)`. Entity types the generic context names itself still get their classes.
+
+## Runtime errors and warnings
+
+These come from the model builder, the translator and the write pipeline at run time. They are `InvalidOperationException` unless noted; messages start with `EF Micro:` and name what to change.
+
+### Model validation (first use of the context type)
+
+| Cause | What to do |
+|---|---|
+| A query filter reaches the context instance through a method, property getter, delegate or constructor of another object (`config.CurrentTenant()`), however deep in the captured objects, or through a method call that returns a context. Every instance would use the first instance's values (FLT-3). The search covers up to 100,000 reachable objects; beyond that a value is treated as not holding the context. | Reference the context itself in the filter lambda (`o => o.TenantId == db.TenantId`), or pass the context to the configuration class or helper. |
+| A query filter uses a captured query typed `IEnumerable<T>` (`IEnumerable<int> allowed = Memberships.Where(...).Select(...)`). | Declare it `IQueryable<T>`: it is then inlined as a subquery that runs with the executing context's values. |
+| A query filter with `applyToWrites: true` uses a navigation (FLT-5). | Filter on the entity's own columns. |
+| A navigation has no FK property because the one its name matches is already the FK of another relationship. | Add a separate FK property (`PayerId`) or configure `HasForeignKey`. |
+| A complex type contains itself, directly or through another complex type. | Map the type as an entity type with a navigation, or exclude the property. |
+| No usable constructor: a non-nullable constructor parameter is bound to a nullable property (`int score` for `int? Score`). | Make the parameter nullable. |
+| A collection navigation's type can't be added to (array, `IEnumerable<T>`, `IReadOnly*<T>`) and it has no setter, init accessor or backing field. | Add a setter (it can be private), a backing field named like the property (`_kids`), or declare it as `ICollection<T>` or `List<T>`. |
+| Invalid facets or names: max length below 1; precision below 1; scale below 0 or above the precision; decimal precision above 38 (SQL Server) or 1000 (PostgreSQL); an empty table, view, schema or column name; `IsRequired(false)` on a non-nullable value type. | Fix the configuration. |
+| An optional complex type has only nullable members. | Give it a required member, or make the complex property required. |
+| An entity or complex type is abstract. | Map a concrete type; EF Micro doesn't map inheritance hierarchies. |
+| Two properties map to the same column (compared with the provider's identifier rules: case-sensitive on PostgreSQL, case-insensitive on SQL Server). | Rename one column. |
+
+### Queries
+
+| Cause | Notes |
+|---|---|
+| Ordering, `Min`/`Max` or `<`/`>` on an enum stored as text. | Store the enum as a number, or compare for equality. |
+| A string method with a `StringComparison` argument. | The database compares with the column's collation. |
+| `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
+| A bitwise operator on a value stored through a converter in a non-integer column. | |
+| `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in a `GroupBy` key or in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
+| `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
+| Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |
+| `FindAsync(null)` throws `ArgumentNullException`; `FindAsync(new object?[] { null })` throws `ArgumentException` naming the key part. | |
+| A query combines queryables of different context instances (a captured `otherDb.Items`, a `Concat` with another instance's set). | Thrown before any SQL is sent, as in EF Core. Use one context instance per query. |
+| The non-generic `IQueryProvider.CreateQuery`/`Execute` (dynamic LINQ libraries). | `NotSupportedException`: use `CreateQuery<TElement>`/`Execute<TResult>` or the generic `Queryable` operators. |
+
+### Values and materialization
+
+| Cause | Notes |
+|---|---|
+| PostgreSQL: a `DateTime` with `Kind=Unspecified` sent to `timestamp with time zone`, or `Kind=Utc` sent to `timestamp without time zone`. | Rules in [providers.md](providers.md#postgresql-datetime-rules). The message doesn't contain the value. |
+| SQL Server: a `TimeSpan` of 24 hours or more, or a negative one, sent to `time`. | Store it through a converter (ticks in a `bigint`). |
+| A column returns NULL for a non-nullable property (reference types included). | Declare the property nullable (`string?`). Scalar projections still read NULL as null. |
+| A value converter fails while an entity is read (unknown enum name, unknown `bool` text, overflow). | The message names the column and the property; the stored value is only in the inner exception. |
+
+### Writes
+
+| Cause | Notes |
+|---|---|
+| `ExecuteUpdateAsync`/`ExecuteDeleteAsync` fail in the database. | `MicroUpdateException`, provider exception as `InnerException`, provider text in the message only with sensitive data logging. |
+| An insert fails with a NOT NULL violation on a key EF Micro treats as store-generated. | The `MicroUpdateException` message says the value is not sent and suggests `[DatabaseGenerated(DatabaseGeneratedOption.None)]` or `ValueGeneratedNever()`. |
+| An insert affects no row (a trigger or rule skipped it), or the driver reports a negative row count. | `MicroUpdateException`; a failed range is rolled back. `EntityIndex` names the entity when the provider tells which statement failed. |
+| A write, `ExecuteUpdateAsync` or `ExecuteDeleteAsync` on a keyless entity type. | Thrown before any SQL is sent (MAP-8). |
+| `UpdateAsync`/`DeleteAsync` affect no row. | `MicroConcurrencyException`; key values are on `KeyValues` and in the message only with sensitive data logging. |
+
+### Contexts and transactions
+
+| Cause | Notes |
+|---|---|
+| The `MicroContext` constructor gets options built for another context type. | Give each context a constructor that takes `MicroContextOptions<TContext>`. |
+| A second operation starts on a context while a transaction is active, including an ambient `TransactionScope` on connections that enlist in it (TX-3). | Commit, rollback and savepoint calls count as operations. `Enlist=false` connections are not guarded. |
+| A context or transaction is disposed while an operation still runs in the transaction. | The transaction is rolled back, and its connection released, when that operation ends or its enumerator is disposed. |
+| PostgreSQL: `CommitAsync` after a command in the transaction failed. | The transaction was already rolled back by PostgreSQL; nothing in it was saved. Inner exception: `PostgresException` 25P02. |
+| PostgreSQL: a query, `ExecuteUpdate` or `ExecuteDelete` failed in a `TransactionScope` and the database aborted the transaction. | EF Micro rolls the ambient transaction back: later operations in the scope fail, and disposing the completed scope throws `TransactionAbortedException` (inner: `InvalidOperationException` "EF Micro: a command in this TransactionScope failed, and the database then aborted the whole transaction ..."). Failed writes don't cause this: they have savepoints. |
+| `InsertRangeAsync` can't start its transaction on a user `DbConnection` that has a transaction EF Micro doesn't know about. | Pass the transaction to `UseTransaction` (TX-4). |
+
+### Log events
+
+| Event ID | Name | Level |
+|---|---|---|
+| 20101 | `Rarugitu.EfMicro.Database.Command.CommandExecuted` | Information |
+| 20102 | `Rarugitu.EfMicro.Database.Command.CommandError` | Error |
+| 20200, 20202, 20204 | `Rarugitu.EfMicro.Database.Transaction.TransactionStarted`, `TransactionCommitted`, `TransactionRolledBack` | Debug |
+| 20504 | `Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning` | Warning |
+| 20520 | `Rarugitu.EfMicro.Query.QueryCacheFullWarning` | Warning |
+
+Event 20101 for a query is written when its reader is closed: `Executed DbCommand (12ms, 30 rows read in 1215ms) [Parameters=[...], ...]`. `Elapsed` is the execution time (until the reader opened, as in EF Core), `TotalElapsed` the time until the reader was closed, which includes the time the caller spent between rows; `Rows` is the number of rows read. Writes log `Executed DbCommand (12ms, 1 rows)`. An error thrown while reading rows, rather than while executing the command, is not logged as a failed command.
+
+### Query caches
+
+Each context type keeps three caches: query plans, query shapes (which skip parameter extraction for warm queries) and `ExecuteUpdate`/`ExecuteDelete` plans. Each holds at most 10,000 entries and then evicts the least recently used ones; an evicted query is compiled again the next time it runs. The first time a cache has to evict, warning 20520 is logged once per cache and logger factory:
+
+> The query plan cache of 'App.ShopDb' reached its limit of 10000 entries: from now on the least recently used entries are evicted and compiled again when they are used. This usually means that queries put changing values into the expression tree, for example with Expression.Constant(value) in dynamically built queries, instead of capturing them in variables, which become parameters.
+
+Constants are part of a query's shape, so each distinct constant value gets its own plan. Capture changing values in variables (they become parameters) instead of building `Expression.Constant` nodes. `TagWith` text is not part of the shape.
+
+Metrics, on the `Rarugitu.EfMicro` meter:
+
+| Instrument | Type | Meaning |
+|---|---|---|
+| `rarugitu.efmicro.query.cache.entries` | observable up-down counter, `{entry}` | Current entries of each cache. |
+| `rarugitu.efmicro.query.cache.misses` | counter, `{miss}` | Misses. A `query_plan` or `write_plan` miss compiles a plan; a `query_shape` miss runs parameter extraction. |
+
+Both carry `rarugitu.efmicro.query.cache.kind` (`query_plan`, `query_shape`, `write_plan`), `rarugitu.efmicro.context` (the context type's full name) and `db.system.name`.
+
+### Spans and command metrics
+
+A command's span (`ActivitySource` `Rarugitu.EfMicro`) is current while the command executes, so the driver's span is its child. A query's span starts before its command executes, gets a `received-first-response` event when the reader opens, and ends when the reader is closed. Single-table queries are named `SELECT <table>` and carry `db.collection.name`; other queries are named `SELECT`. `db.client.operation.duration` is the execution time. On errors, `error.type` and `db.response.status_code` hold the database's error code (the SQLSTATE on PostgreSQL, the error number on SQL Server, e.g. `2627`); other exceptions give the exception type's full name in `error.type`.
