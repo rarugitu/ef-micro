@@ -86,8 +86,12 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
     /// <c>SAVE TRANSACTION</c> first: SQL Server keeps running the statements of a batch after one fails, and keeps the
     /// earlier batches, so without a savepoint a failed range would leave some of its rows in the scope's transaction. A
     /// single-row write needs none (a failed statement is undone on its own and does not abort the transaction).
+    /// SQL Server cannot promote a transaction with a savepoint to a distributed one (error 3933), and T-SQL cannot
+    /// release a savepoint, so when the application allows distributed transactions
+    /// (<see cref="System.Transactions.TransactionManager.ImplicitDistributedTransactions"/>, Windows only, off by
+    /// default) no savepoint is made: a failed range then rolls the scope's transaction back instead.
     /// </summary>
-    public override bool SupportsSavepointsInAmbientTransaction => true;
+    public override bool SupportsSavepointsInAmbientTransaction => !System.Transactions.TransactionManager.ImplicitDistributedTransactions;
 
     public override string CreateSavepointSql(string name) => "SAVE TRANSACTION " + DelimitIdentifier(name) + ";";
 

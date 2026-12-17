@@ -129,9 +129,10 @@ public abstract class DatabaseProvider
     /// <see cref="System.Transactions.TransactionScope"/> is protected by a savepoint sent as statements
     /// (<see cref="CreateSavepointSql"/>, <see cref="RollbackToSavepointSql"/>, <see cref="ReleaseSavepointSql"/>), so a
     /// failed range leaves none of its rows in the scope's transaction and the transaction stays usable. Defaults to
-    /// <see cref="SupportsSavepointStatements"/>; SQL Server overrides it (<c>SAVE TRANSACTION</c>). When
-    /// <see langword="false"/>, or when the savepoint statement fails (SQL Server allows no savepoint in a distributed
-    /// transaction), a failed range rolls the scope's transaction back instead, so completing the scope throws.
+    /// <see cref="SupportsSavepointStatements"/>; SQL Server overrides it (<c>SAVE TRANSACTION</c>, unless distributed
+    /// transactions are enabled: a transaction with a savepoint cannot be promoted). When <see langword="false"/>, or when
+    /// the savepoint statement fails (SQL Server allows no savepoint in a distributed transaction), a failed range rolls
+    /// the scope's transaction back instead, so completing the scope throws.
     /// </summary>
     public virtual bool SupportsSavepointsInAmbientTransaction => SupportsSavepointStatements;
 
