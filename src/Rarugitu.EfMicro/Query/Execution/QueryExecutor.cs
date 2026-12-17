@@ -50,7 +50,7 @@ internal static class QueryExecutor
                 while (reader.Read())
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
                 }
             }
             else
@@ -118,7 +118,7 @@ internal static class QueryExecutor
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    yield return (T)plan.Shaper(shaper, reader)!;
+                    yield return (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
                 }
             }
             else
@@ -342,7 +342,7 @@ internal static class QueryExecutor
                 if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
-                    first = plan.Shaper(shaper, reader);
+                    first = plan.Complete(shaper, plan.Shaper(shaper, reader));
                     found = true;
                     if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
                         && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))

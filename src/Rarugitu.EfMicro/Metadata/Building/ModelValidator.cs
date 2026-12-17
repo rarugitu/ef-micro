@@ -42,8 +42,46 @@ internal static class ModelValidator
             {
                 errors.Add($"The entity type '{entityType.DisplayName}' has no mapped properties.");
             }
+
+            ValidateCollectionNavigations(entityType, errors);
         }
 
         provider.ValidateModel(model, errors);
+    }
+
+    /// <summary>
+    /// Include fills a collection navigation in place, or replaces it (M-2). A navigation whose declared type cannot be
+    /// added to (an array or a read-only interface) must therefore be replaceable: a setter, an init accessor or a backing
+    /// field. Otherwise loading it would fail at run time.
+    /// </summary>
+    private static void ValidateCollectionNavigations(EntityType entityType, List<string> errors)
+    {
+        foreach (var navigation in entityType.NavigationList)
+        {
+            if (!navigation.IsCollection || CanBeAddedTo(navigation.ClrType) || navigation.FieldInfo is not null || navigation.Accessor.CanSet)
+            {
+                continue;
+            }
+
+            var element = ModelFinalizer.TypeName(navigation.TargetEntityType.ClrType);
+            errors.Add(
+                $"The collection navigation '{navigation}' of type '{ModelFinalizer.TypeName(navigation.ClrType)}' cannot be loaded: that type cannot be added to, "
+                + $"and the property has no setter or backing field to replace it. Add a setter (it can be private), back it with a field named "
+                + $"'_{char.ToLowerInvariant(navigation.Name[0])}{navigation.Name[1..]}', or declare it as ICollection<{element}> or List<{element}>.");
+        }
+    }
+
+    /// <summary>Whether a collection of the declared type can be added to: list, set and object-model collection types.</summary>
+    private static bool CanBeAddedTo(Type type)
+    {
+        if (!type.IsGenericType)
+        {
+            return false;
+        }
+
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(List<>) || definition == typeof(IList<>) || definition == typeof(ICollection<>)
+               || definition == typeof(HashSet<>) || definition == typeof(ISet<>)
+               || definition == typeof(System.Collections.ObjectModel.Collection<>) || definition == typeof(System.Collections.ObjectModel.ObservableCollection<>);
     }
 }

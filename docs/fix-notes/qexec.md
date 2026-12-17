@@ -42,3 +42,39 @@ it compiles a query and caches compiled queries per logger configuration.
 - `docs/diagnostics.md` EFM1004: keep "AsSingleQuery() also silences the runtime warning"; add "The runtime warning is
   logged once per query shape and logger factory, not on every execution."
 - `docs/PRD.md` REL-5 (if it describes the warning): same sentence.
+
+## M-2 Include fills every collection navigation shape the model accepts
+
+**Behavior now.** Include fix-up (and inverse fix-up of reference Includes) goes through one per-navigation accessor
+(`Internal/NavigationCollections.cs`, `NavigationCollectionAccessor`), which uses the generated
+`GeneratedCollectionFactory` when there is one and the same shapes through shared generic code otherwise (the reflection
+fallback behaves the same; tested without the generator in `tests/Rarugitu.EfMicro.Tests/Fixes/Qexec`).
+- An existing collection that can be added to (`ICollection<T>` that is not read-only and not an array) is filled in place.
+- A null collection is created with the declared shape: `List<T>` for `List<T>`, `IList<T>`, `ICollection<T>`,
+  `IEnumerable<T>`, `IReadOnlyCollection<T>`, `IReadOnlyList<T>`; `HashSet<T>` for `HashSet<T>`, `ISet<T>`,
+  `IReadOnlySet<T>`; `Collection<T>` and `ObservableCollection<T>` as themselves; `T[]` as an array. Included
+  collections are never left null (empty collection when there are no related rows).
+- An existing collection that cannot be added to (an array, `[]` for an interface type, a read-only wrapper) is replaced
+  by a new collection of the declared shape holding the existing items and the new ones, through the setter, init
+  accessor or backing field.
+- A property without a setter whose collection lives in a backing field of another type (`IReadOnlyCollection<Kid>
+  Kids => _kids.AsReadOnly()` with `List<Kid> _kids`) is read and written through the field (`_kids`, `_Kids`, `m_kids`
+  or the compiler backing field), like EF Core's default field access.
+- Arrays are written when the result is complete (once per result in single and split queries; once per row for inverse
+  fix-up in queries without collection Includes), so loading N children does not copy the array N times.
+- Model validation: a collection navigation whose declared type cannot be added to (array, `IEnumerable<T>`,
+  `IReadOnly*<T>`) and that has no setter, init accessor or backing field is a model error ("The collection navigation
+  'X.Kids' of type 'IReadOnlyList<Kid>' cannot be loaded: ... Add a setter (it can be private), back it with a field named
+  '_kids', or declare it as ICollection<Kid> or List<Kid>."). A mutable declared type without setter that is null at run
+  time fails with "the collection navigation 'X.Kids' is null and has no setter or backing field".
+
+**Decision:** replace non-mutable instances when a setter or backing field exists, fail at model validation otherwise
+(user decision).
+
+**Docs to update:**
+- `docs/PRD.md` REL-2/REL-3 (collection navigation shapes): list the shapes above and the replace/validation rules.
+- `docs/PRD.md` §11 (differences from EF Core): EF Core adds to an existing collection and throws when it is read-only
+  or an array; EF Micro replaces such a collection through the setter or backing field. EF Core creates `HashSet<T>` for
+  `ICollection<T>`/`IEnumerable<T>`/`IReadOnlyCollection<T>` navigations; EF Micro creates `List<T>` (unchanged).
+- `docs/ARCHITECTURE.md` §8 (generated code): the generated collection factory is used by Include fix-up.
+- Internal `NavigationCollections.Populate` (unused) was replaced by `NavigationCollectionAccessor`; no public API change.

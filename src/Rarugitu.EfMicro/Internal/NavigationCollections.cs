@@ -1,92 +1,85 @@
-using System.Collections;
-using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Metadata.Building;
+using Rarugitu.EfMicro.Query.Execution;
 
 namespace Rarugitu.EfMicro.Internal;
 
 /// <summary>
-/// Fills collection navigations when results are fixed up (Include, REL-2/REL-3). Uses the generated
-/// <see cref="GeneratedCollectionFactory"/> when available (AOT-safe for every supported shape, see its remarks).
-/// Without generated code it adds to an existing <see cref="IList"/> instance, or creates the collection by reflection,
-/// which needs dynamic code for generic shapes (JIT only).
+/// Reads, fills and replaces one collection navigation when results are fixed up (Include, REL-2/REL-3), for every shape
+/// the model accepts (see <see cref="GeneratedCollectionFactory"/>): <c>List&lt;T&gt;</c> and the interfaces it implements,
+/// sets, <c>Collection&lt;T&gt;</c>, <c>ObservableCollection&lt;T&gt;</c> and arrays.
 /// </summary>
-internal static class NavigationCollections
+/// <remarks>
+/// Uses the generated <see cref="GeneratedCollectionFactory"/> when there is one; otherwise the same shapes are created by
+/// shared generic code (<see cref="CollectionFactory"/>; entity types are reference types). A property without a setter
+/// whose collection lives in a backing field of another type (<c>IReadOnlyCollection&lt;T&gt; Kids =&gt; _kids.AsReadOnly()</c>)
+/// is read and written through the field, like EF Core's default field access.
+/// </remarks>
+internal sealed class NavigationCollectionAccessor
 {
-    /// <summary>
-    /// Makes the collection navigation on <paramref name="instance"/> hold <paramref name="items"/>: adds them to the existing
-    /// collection when it can be added to, otherwise creates a new collection and assigns it.
-    /// </summary>
-    public static void Populate(INavigation navigation, object instance, IReadOnlyList<object> items)
+    private static readonly ConditionalWeakTable<INavigation, NavigationCollectionAccessor> Cache = new();
+
+    private readonly INavigation _navigation;
+    private readonly PropertyAccessor _accessor;
+    private readonly FieldInfo? _field;
+    private readonly Type _type;
+    private readonly GeneratedCollectionFactory? _generated;
+    private readonly CollectionFactory.Elements _elements;
+
+    private NavigationCollectionAccessor(INavigation navigation)
     {
-        ArgumentNullException.ThrowIfNull(navigation);
-        ArgumentNullException.ThrowIfNull(instance);
-        ArgumentNullException.ThrowIfNull(items);
-        if (!navigation.IsCollection)
+        _navigation = navigation;
+        _accessor = navigation.Accessor;
+        if (navigation.FieldInfo is { } field && (field.FieldType != navigation.ClrType || !_accessor.CanSet))
         {
-            throw new ArgumentException($"EF Micro: '{navigation}' is not a collection navigation.", nameof(navigation));
+            _field = field;
         }
 
-        var accessor = navigation.Accessor;
-        var existing = accessor.GetValue(instance);
-        var factory = (accessor as GeneratedPropertyAccessor)?.Collection
-                      ?? GeneratedCodeRegistry.FindEntity(navigation.DeclaringEntityType.ClrType)?.FindAccessor(navigation.Name)?.Collection;
-
-        if (existing is not null && TryAddAll(factory, existing, items))
-        {
-            return;
-        }
-
-        if (!accessor.CanSet)
-        {
-            throw new InvalidOperationException(
-                $"EF Micro: the collection navigation '{navigation}' is null or cannot be added to, and it has no setter. "
-                + "Initialize it with a mutable collection (for example '= [];') or add a setter.");
-        }
-
-        accessor.SetValue(instance, factory?.Create(items) ?? CreateByReflection(navigation, items));
+        _type = _field?.FieldType ?? navigation.ClrType;
+        var generated = (_accessor as GeneratedPropertyAccessor)?.Collection
+                        ?? GeneratedCodeRegistry.FindEntity(navigation.DeclaringEntityType.ClrType)?.FindAccessor(navigation.Name)?.Collection;
+        _generated = generated is not null && _type == navigation.ClrType ? generated : null;
+        _elements = CollectionFactory.ForElement(navigation.TargetEntityType.ClrType);
     }
 
-    private static bool TryAddAll(GeneratedCollectionFactory? factory, object existing, IReadOnlyList<object> items)
+    public static NavigationCollectionAccessor For(INavigation navigation) => Cache.GetValue(navigation, static n => new NavigationCollectionAccessor(n));
+
+    /// <summary>Whether a new collection is an array (written once the result is complete, see <see cref="NavigationCollectionState"/>).</summary>
+    public bool CreatesArray => _type.IsArray;
+
+    /// <summary>Whether the collection can be replaced (a setter, an init accessor or a backing field).</summary>
+    public bool CanSet => _field is not null || _accessor.CanSet;
+
+    public object? Get(object owner) => _field is not null ? _field.GetValue(owner) : _accessor.GetValue(owner);
+
+    public void Set(object owner, object collection)
     {
-        if (items.Count == 0)
+        if (_field is not null)
         {
-            return true;
+            _field.SetValue(owner, collection);
         }
-
-        if (factory is not null)
+        else
         {
-            foreach (var item in items)
-            {
-                if (!factory.TryAdd(existing, item))
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            _accessor.SetValue(owner, collection);
         }
-
-        if (existing is IList { IsFixedSize: false, IsReadOnly: false } list)
-        {
-            foreach (var item in items)
-            {
-                list.Add(item);
-            }
-
-            return true;
-        }
-
-        return false;
     }
 
-    private static object CreateByReflection(INavigation navigation, IReadOnlyList<object> items)
+    /// <summary>Adds to an existing collection; <see langword="false"/> for an array or a read-only collection.</summary>
+    public bool TryAdd(object collection, object item) => _generated?.TryAdd(collection, item) ?? _elements.TryAdd(collection, item);
+
+    /// <summary>Creates a collection of the navigation's (or backing field's) shape holding <paramref name="items"/>.</summary>
+    public object Create(IReadOnlyList<object> items)
     {
-        var type = navigation.ClrType;
-        if (type.IsArray)
+        if (_generated is not null)
         {
-            var array = Array.CreateInstanceFromArrayType(type, items.Count);
+            return _generated.Create(items);
+        }
+
+        if (_type.IsArray)
+        {
+            var array = Array.CreateInstanceFromArrayType(_type, items.Count);
             for (var i = 0; i < items.Count; i++)
             {
                 array.SetValue(items[i], i);
@@ -95,48 +88,34 @@ internal static class NavigationCollections
             return array;
         }
 
-        if (!RuntimeFeature.IsDynamicCodeSupported)
+        if (CollectionFactory.KindOf(_type) is not { } kind)
         {
-            throw NoGeneratedCode(navigation);
+            throw new InvalidOperationException(
+                $"EF Micro: cannot create a collection of type '{ModelFinalizer.TypeName(_type)}' for the navigation '{_navigation}'. "
+                + "Initialize it in the entity, or declare it as List<T>, ICollection<T>, HashSet<T>, Collection<T> or an array.");
         }
 
-        if (!TypeDiscovery.TryGetCollectionElementType(type, out var elementType))
-        {
-            throw NoGeneratedCode(navigation);
-        }
-
-        var definition = type.GetGenericTypeDefinition();
-        var concrete = definition == typeof(HashSet<>) || definition == typeof(ISet<>) || definition == typeof(IReadOnlySet<>)
-            ? typeof(HashSet<>)
-            : definition == typeof(System.Collections.ObjectModel.Collection<>) || definition == typeof(System.Collections.ObjectModel.ObservableCollection<>)
-                ? definition
-                : typeof(List<>);
-        return CreateGeneric(concrete, elementType, items);
-    }
-
-    private static InvalidOperationException NoGeneratedCode(INavigation navigation)
-        => new(
-            $"EF Micro: cannot create the collection for '{navigation}' of type '{navigation.ClrType.Name}' without generated code. "
-            + "Reference the EF Micro source generator (it ships in the Rarugitu.EfMicro package) or initialize the collection in the entity.");
-
-    [RequiresDynamicCode("Creates a generic collection for a runtime element type; callers check RuntimeFeature.IsDynamicCodeSupported.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "The collection definitions have unannotated type parameters.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "The parameterless constructors of the collection definitions are kept by DynamicDependency.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The Add methods of the collection definitions are kept by DynamicDependency.")]
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicMethods, typeof(List<>))]
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicMethods, typeof(HashSet<>))]
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicMethods, typeof(System.Collections.ObjectModel.Collection<>))]
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicMethods, typeof(System.Collections.ObjectModel.ObservableCollection<>))]
-    private static object CreateGeneric(Type definition, Type elementType, IReadOnlyList<object> items)
-    {
-        var type = definition.MakeGenericType(elementType);
-        var collection = Activator.CreateInstance(type)!;
-        var add = type.GetMethod("Add", [elementType])!;
+        var collection = _elements.Create(kind);
         foreach (var item in items)
         {
-            add.Invoke(collection, [item]);
+            _elements.Add(collection, item);
         }
 
         return collection;
+    }
+
+    /// <summary>Throws a clear error when the collection must be replaced (null, an array or read-only) but cannot be.</summary>
+    public void EnsureCanSet(object? existing)
+    {
+        if (CanSet)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            existing is null
+                ? $"EF Micro: the collection navigation '{_navigation}' is null and has no setter or backing field. Initialize it in the entity (for example '= [];') or add a setter (it can be private)."
+                : $"EF Micro: the collection navigation '{_navigation}' holds a '{ModelFinalizer.TypeName(existing.GetType())}', which cannot be added to, and it has no setter or backing field to replace it. "
+                  + "Initialize it with a mutable collection (for example 'new List<T>()') or add a setter (it can be private).");
     }
 }
