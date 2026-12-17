@@ -61,3 +61,21 @@ a captured anonymous object, stays a client value and the query groups by a cons
 **Docs.** ARCHITECTURE §6 (GroupBy translation): one sentence on constant keys. No PRD change.
 
 **EF Core.** Same as EF Core. No PRD §11 entry.
+
+## Q-10 Filtered Include with a navigation in the predicate
+
+**Behavior now.** A filtered Include, or a collection projection, whose `Where` reads a reference navigation
+(`Include(c => c.Orders.Where(o => o.Shipper.Name == "DHL"))`) produces valid SQL in single and split mode. The
+collection's query is joined as a derived table (`OUTER APPLY` / `CROSS APPLY` on SQL Server, `LEFT JOIN LATERAL` /
+`JOIN LATERAL ... ON TRUE` on PostgreSQL) that holds the navigation join and the filter. Before, the filter was moved
+into the ON clause of the collection's table, ahead of the navigation's join (42P01 "missing FROM-clause entry").
+Collections whose filter reads only their own table still use a plain LEFT JOIN. `ThenInclude` of the same navigation
+works too.
+
+Decision: derived/lateral table (the task allowed join reordering, a derived table, or an error); it is valid on both
+providers and reuses the existing OUTER APPLY path.
+
+**Docs.** PRD REL-3 (filtered Include): no restriction to document; if it lists one about navigations in the filter,
+remove it.
+
+**EF Core.** Same as EF Core. No PRD §11 entry.

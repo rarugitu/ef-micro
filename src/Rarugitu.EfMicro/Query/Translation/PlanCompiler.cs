@@ -382,7 +382,8 @@ internal sealed class PlanCompiler
         var select = inner.Select;
         var simple = select.Tables.Count >= 1 && select.Tables[0] is TableExpression && select.Predicate is not null
                      && select.Tables.Skip(1).All(t => t is JoinExpression { JoinType: JoinType.Left })
-                     && select.Limit is null && select.Offset is null && !select.IsDistinct && select.GroupBy.Count == 0;
+                     && select.Limit is null && select.Offset is null && !select.IsDistinct && select.GroupBy.Count == 0
+                     && !ReferencesJoinedTables(select);
         needsMarker &= !_split;
         SqlExpression? marker = null;
         if (simple && needsMarker)
@@ -437,6 +438,43 @@ internal sealed class PlanCompiler
 
         target.Select = target.Select.WithTables(tables).WithOrderings(AppendOrderings(target.Select.Orderings, innerOrderings, innerIdentifier));
         return (new Level(statement, [.. parent.Identifier!, .. innerIdentifier]), projection, marker);
+    }
+
+    /// <summary>
+    /// Whether the WHERE clause of a collection's query reads a table it joins (a reference navigation in a filter, Q-10).
+    /// The simple form moves that clause into the ON clause of the collection's first table, before those joins, so such
+    /// a query is joined as a derived table instead.
+    /// </summary>
+    private static bool ReferencesJoinedTables(SelectExpression select)
+    {
+        if (select.Tables.Count < 2 || select.Predicate is null)
+        {
+            return false;
+        }
+
+        var joined = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var table in select.Tables.Skip(1))
+        {
+            if ((table is JoinExpression join ? join.Table : table).Alias is { } alias)
+            {
+                joined.Add(alias);
+            }
+        }
+
+        var finder = new TableReferenceFinder(joined);
+        finder.Visit(select.Predicate);
+        return finder.Found;
+    }
+
+    private sealed class TableReferenceFinder(HashSet<string> aliases) : SqlExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+        {
+            Found |= aliases.Contains(node.TableAlias);
+            return node;
+        }
     }
 
     private static List<OrderingExpression> AppendOrderings(IReadOnlyList<OrderingExpression> existing, IReadOnlyList<OrderingExpression> orderings, IEnumerable<SqlExpression> identifier)

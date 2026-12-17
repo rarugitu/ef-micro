@@ -125,4 +125,27 @@ public sealed partial class QshapeSqlTests
             }
         }
     }
+
+    [Fact]
+    public void Q10_Filtered_Include_reading_a_navigation_joins_a_derived_table()
+    {
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                var single = db.QsCustomers.Include(c => c.Orders.Where(o => o.Shipper!.Name == "DHL")).ToQueryString();
+                var split = db.QsCustomers.Include(c => c.Orders.Where(o => o.Shipper!.Name == "DHL")).AsSplitQuery().ToQueryString();
+
+                foreach (var (sql, apply) in new[] { (single, sqlServer ? "OUTER APPLY (" : "LEFT JOIN LATERAL ("), (split, sqlServer ? "CROSS APPLY (" : "JOIN LATERAL (") })
+                {
+                    // The shippers join and the filter on it are both inside the derived table.
+                    var start = sql.IndexOf(apply, StringComparison.Ordinal);
+                    var shippers = sql.IndexOf(sqlServer ? "[QsShippers]" : "\"QsShippers\"", StringComparison.Ordinal);
+                    var where = sql.IndexOf("WHERE", start, StringComparison.Ordinal);
+                    var end = sql.IndexOf(") AS ", start, StringComparison.Ordinal);
+                    Assert.True(start >= 0 && shippers > start && where > shippers && end > where, sql);
+                }
+            }
+        }
+    }
 }
