@@ -350,15 +350,33 @@ public static class MicroQueryableExtensions
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(AsSingleQuery).Method, source);
 
-    /// <summary>Disables all global query filters for this query (FLT-4).</summary>
+    /// <summary>
+    /// Does nothing and returns <paramref name="source"/>: EF Micro never tracks entities, so every query is a no-tracking
+    /// query. Provided so code written for EF Core compiles unchanged. There is no <c>AsTracking</c>, because no query
+    /// can track.
+    /// </summary>
+    public static IQueryable<TEntity> AsNoTracking<TEntity>(this IQueryable<TEntity> source)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return source;
+    }
+
+    /// <summary>
+    /// Disables all global query filters for this query (FLT-4). Applies to the whole query, like in EF Core: every
+    /// entity type it reads, including subqueries, navigations and included collections, not only the type it is called
+    /// on, and also when it is called inside a subquery or on one operand of <c>Concat</c>/<c>Union</c>. Mind this with
+    /// tenant filters.
+    /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source)
         where TEntity : class
         => Modify(new Func<IQueryable<TEntity>, IQueryable<TEntity>>(IgnoreQueryFilters).Method, source);
 
     /// <summary>
-    /// Disables the named global query filters for this query (FLT-4). Each name must be the name of a filter of an
-    /// entity type the query uses; otherwise running the query throws <see cref="InvalidOperationException"/>
-    /// listing the filter names that are known.
+    /// Disables the named global query filters for this query (FLT-4): for every entity type the query reads, wherever in
+    /// the query it is called (see <see cref="IgnoreQueryFilters{TEntity}(IQueryable{TEntity})"/>). Each name must be the
+    /// name of a filter of an entity type the query uses; otherwise running the query throws
+    /// <see cref="InvalidOperationException"/> listing the filter names that are known.
     /// </summary>
     public static IQueryable<TEntity> IgnoreQueryFilters<TEntity>(this IQueryable<TEntity> source, IReadOnlyCollection<string> filterKeys)
         where TEntity : class
@@ -369,7 +387,10 @@ public static class MicroQueryableExtensions
             Expression.Call(null, method, source.Expression, Expression.Constant(filterKeys.ToArray(), typeof(IReadOnlyCollection<string>))));
     }
 
-    /// <summary>Adds a SQL comment with <paramref name="tag"/> to the statement (QRY-12).</summary>
+    /// <summary>
+    /// Adds a SQL comment with <paramref name="tag"/> to the statement (QRY-12). The text is not part of the query's plan:
+    /// queries that differ only in their tags share one cached plan, and the comment is rendered per execution (A-2).
+    /// </summary>
     public static IQueryable<T> TagWith<T>(this IQueryable<T> source, string tag)
     {
         ArgumentNullException.ThrowIfNull(tag);

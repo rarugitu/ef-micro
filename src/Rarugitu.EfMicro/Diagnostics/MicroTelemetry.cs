@@ -17,7 +17,11 @@ public static class MicroDiagnosticNames
     /// <summary>The <see cref="Meter"/> name.</summary>
     public const string MeterName = "Rarugitu.EfMicro";
 
-    /// <summary>Histogram of command durations in seconds (OpenTelemetry <c>db.client.operation.duration</c>).</summary>
+    /// <summary>
+    /// Histogram of command durations in seconds (OpenTelemetry <c>db.client.operation.duration</c>). For queries this is
+    /// the execution time until the data reader opened, which excludes the time the caller spends reading the rows (like
+    /// EF Core's logged duration); the query's span lasts until the reader is closed.
+    /// </summary>
     public const string OperationDuration = "db.client.operation.duration";
 
     /// <summary>Histogram of rows returned by queries (OpenTelemetry <c>db.client.response.returned_rows</c>).</summary>
@@ -28,14 +32,31 @@ public static class MicroDiagnosticNames
 
     /// <summary>Counter of failed commands, tagged with <c>error.type</c>.</summary>
     public const string Errors = "rarugitu.efmicro.command.errors";
+
+    /// <summary>
+    /// Up-down counter of the entries in EF Micro's query caches (observed when metrics are collected), tagged with
+    /// <c>rarugitu.efmicro.query.cache.kind</c> (<c>query_plan</c>, <c>query_shape</c> or <c>write_plan</c>),
+    /// <c>rarugitu.efmicro.context</c> (the context type) and <c>db.system.name</c>. Each cache holds at most 10,000
+    /// entries and evicts the least recently used ones beyond that.
+    /// </summary>
+    public const string QueryCacheEntries = "rarugitu.efmicro.query.cache.entries";
+
+    /// <summary>
+    /// Counter of query cache misses, with the tags of <see cref="QueryCacheEntries"/>. A <c>query_plan</c> or
+    /// <c>write_plan</c> miss compiles a plan; a <c>query_shape</c> miss runs parameter extraction.
+    /// </summary>
+    public const string QueryCacheMisses = "rarugitu.efmicro.query.cache.misses";
 }
 
 /// <summary>
 /// Spans and metrics following the OpenTelemetry database semantic conventions (DIA-2): <c>db.system.name</c>,
-/// <c>db.namespace</c>, <c>db.operation.name</c>, <c>db.collection.name</c>, <c>server.address</c>/<c>server.port</c>,
-/// <c>error.type</c> and <c>db.query.text</c>. The query text is parameterized, so it never contains values that could
-/// carry user data (DIA-1): captured values and constants of strings, binary, date/time, <see cref="Guid"/> and
-/// <see langword="decimal"/> are parameters (S-5); only nulls, booleans, numbers and enums written in the query are literals.
+/// <c>db.namespace</c>, <c>db.operation.name</c>, <c>db.collection.name</c> (the table written, or read by a query of a
+/// single table), <c>server.address</c>/<c>server.port</c>, <c>error.type</c> and <c>db.response.status_code</c> (the
+/// database's error code: SQLSTATE on PostgreSQL, error number on SQL Server) and <c>db.query.text</c>. A span starts
+/// right before its command executes and is current while it executes, so the ADO.NET provider's span is its child. The
+/// query text is parameterized, so it never contains values that could carry user data (DIA-1): captured values and
+/// constants of strings, binary, date/time, <see cref="Guid"/> and <see langword="decimal"/> are parameters (S-5); only
+/// nulls, booleans, numbers and enums written in the query are literals.
 /// </summary>
 internal static class MicroTelemetry
 {
@@ -66,6 +87,48 @@ internal static class MicroTelemetry
         MicroDiagnosticNames.Errors,
         unit: "{error}",
         description: "The number of failed database operations.");
+
+    // The query caches of every context type (weakly held), observed by the cache size instrument (A-2).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Query.IObservedQueryCache, object?> Caches = new();
+
+    private static readonly ObservableUpDownCounter<long> CacheEntries = Meter.CreateObservableUpDownCounter(
+        MicroDiagnosticNames.QueryCacheEntries,
+        ObserveCaches,
+        unit: "{entry}",
+        description: "The number of entries in EF Micro's query caches.");
+
+    private static readonly Counter<long> CacheMisses = Meter.CreateCounter<long>(
+        MicroDiagnosticNames.QueryCacheMisses,
+        unit: "{miss}",
+        description: "The number of query cache misses.");
+
+    /// <summary>Makes <paramref name="cache"/> observable through <see cref="MicroDiagnosticNames.QueryCacheEntries"/>.</summary>
+    public static void RegisterCache(Query.IObservedQueryCache cache) => Caches.AddOrUpdate(cache, null);
+
+    /// <summary>Counts a miss of <paramref name="cache"/> (<see cref="MicroDiagnosticNames.QueryCacheMisses"/>).</summary>
+    public static void RecordCacheMiss(Query.IObservedQueryCache cache)
+    {
+        if (CacheMisses.Enabled)
+        {
+            CacheMisses.Add(1, CacheTags(cache));
+        }
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveCaches()
+    {
+        foreach (var (cache, _) in (IEnumerable<KeyValuePair<Query.IObservedQueryCache, object?>>)Caches)
+        {
+            yield return new Measurement<long>(cache.Count, CacheTags(cache));
+        }
+    }
+
+    private static TagList CacheTags(Query.IObservedQueryCache cache)
+        => new()
+        {
+            { "rarugitu.efmicro.query.cache.kind", cache.Kind },
+            { "rarugitu.efmicro.context", cache.ContextName },
+            { "db.system.name", cache.DbSystemName },
+        };
 
     /// <summary>Maps a provider name to the OpenTelemetry <c>db.system.name</c> value.</summary>
     public static string DbSystemName(string? providerName)
@@ -140,8 +203,13 @@ internal static class MicroTelemetry
         return activity;
     }
 
-    /// <summary>Records a finished command: stops the span and records metrics. <paramref name="exception"/> is null on success.</summary>
-    public static void Record(string dbSystem, DbCommand command, in CommandInfo info, TimeSpan elapsed, int rows, Exception? exception, Activity? activity)
+    /// <summary>
+    /// Records a finished command: stops the span and records metrics. <paramref name="exception"/> is null on success;
+    /// <paramref name="errorCode"/> is the database's error code for it (<see cref="MicroLogger.ErrorCode"/>), if any.
+    /// <paramref name="elapsed"/> is the duration recorded in <c>db.client.operation.duration</c>: for queries the
+    /// execution time until the reader opened (A-5), while the span lasts until the reader is closed.
+    /// </summary>
+    public static void Record(string dbSystem, DbCommand command, in CommandInfo info, TimeSpan elapsed, int rows, Exception? exception, Activity? activity, string? errorCode = null)
     {
         if (activity is not null)
         {
@@ -154,9 +222,15 @@ internal static class MicroTelemetry
             }
             else
             {
-                activity.SetTag("error.type", ErrorType(exception));
+                var errorType = ErrorType(exception, errorCode);
+                activity.SetTag("error.type", errorType);
+                if (errorCode is not null)
+                {
+                    activity.SetTag("db.response.status_code", errorCode);
+                }
+
                 // The description is the error type, never the provider message, which can contain data values.
-                activity.SetStatus(ActivityStatusCode.Error, ErrorType(exception));
+                activity.SetStatus(ActivityStatusCode.Error, errorType);
             }
 
             activity.Stop();
@@ -191,7 +265,12 @@ internal static class MicroTelemetry
         if (exception is not null)
         {
             var errorTags = tags;
-            errorTags.Add("error.type", ErrorType(exception));
+            errorTags.Add("error.type", ErrorType(exception, errorCode));
+            if (errorCode is not null)
+            {
+                errorTags.Add("db.response.status_code", errorCode);
+            }
+
             Duration.Record(elapsed.TotalSeconds, errorTags);
             Errors.Add(1, errorTags);
             return;
@@ -208,13 +287,13 @@ internal static class MicroTelemetry
         }
     }
 
-    /// <summary>The <c>error.type</c> value: the provider's SQL state or error number when available, else the exception type.</summary>
-    private static string ErrorType(Exception exception)
-        => exception switch
-        {
-            DbException { SqlState: { Length: > 0 } sqlState } => sqlState,
-            _ => exception.GetType().FullName ?? exception.GetType().Name,
-        };
+    /// <summary>
+    /// The <c>error.type</c> value: the database's error code when available (the SQLSTATE on PostgreSQL, the error
+    /// number on SQL Server), else the exception type, as the OpenTelemetry database semantic conventions ask.
+    /// </summary>
+    private static string ErrorType(Exception exception, string? errorCode)
+        => errorCode
+           ?? (exception is DbException { SqlState: { Length: > 0 } sqlState } ? sqlState : exception.GetType().FullName ?? exception.GetType().Name);
 
     /// <summary>
     /// Best-effort parsing of <see cref="DbConnection.DataSource"/>: <c>tcp://host:5432</c> (Npgsql),
@@ -256,6 +335,98 @@ internal static class MicroTelemetry
             var backslash = host.IndexOf('\\');
             return backslash > 0 ? host[..backslash] : host;
         }
+    }
+}
+
+/// <summary>
+/// Log, span and metrics of one query command (DIA-1, DIA-2, A-5). <see cref="Begin"/> starts the span right before the
+/// command executes and keeps it current while it executes, so the ADO.NET provider's own span nests under it; an
+/// in-flight streamed query is visible from then on. The span ends when the reader is closed, with an event when the
+/// reader opened. The "Executed DbCommand" log line and <c>db.client.operation.duration</c> use the execution time (until
+/// the reader opened, like EF Core); the log line also shows the time until the reader was closed, which includes the time
+/// the caller spent between rows.
+/// </summary>
+/// <remarks>A mutable struct kept in the executing method's locals (no allocation); call its methods on the local itself.</remarks>
+internal struct QueryCommandDiagnostics
+{
+    private readonly MicroLogger _logger;
+    private readonly DbCommand _command;
+    private readonly CommandInfo _info;
+    private readonly Activity? _previous;
+    private readonly long _start;
+    private Activity? _activity;
+    private long _opened;
+
+    private QueryCommandDiagnostics(MicroLogger logger, DbCommand command, in CommandInfo info)
+    {
+        _logger = logger;
+        _command = command;
+        _info = info;
+        _previous = Activity.Current;
+        _activity = MicroTelemetry.StartActivity(logger.DbSystemName, command, info, includeQueryText: true);
+        _start = Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>Starts the span (current until the reader opens) and the clock. Call right before executing the command.</summary>
+    public static QueryCommandDiagnostics Begin(MicroLogger logger, DbCommand command, in CommandInfo info) => new(logger, command, info);
+
+    /// <summary>
+    /// The reader is open: ends the execution time. The caller's activity becomes current again, so the code that consumes
+    /// the rows does not run inside the command's span (synchronous enumeration does not restore it by itself).
+    /// </summary>
+    public void ReaderOpened()
+    {
+        _opened = Stopwatch.GetTimestamp();
+        if (_activity is { } activity)
+        {
+            if (activity.IsAllDataRequested)
+            {
+                activity.AddEvent(new ActivityEvent("received-first-response"));
+            }
+
+            Activity.Current = _previous;
+        }
+    }
+
+    /// <summary>
+    /// Closes <paramref name="reader"/> and records the query (synchronous paths): keeps the activity that is current for
+    /// the caller, which closing the reader and stopping the spans would otherwise replace.
+    /// </summary>
+    public void Close(DbDataReader reader, int rows)
+    {
+        var current = Activity.Current;
+        try
+        {
+            reader.Dispose();
+        }
+        finally
+        {
+            Completed(rows);
+            if (!ReferenceEquals(Activity.Current, current) && current is not { IsStopped: true })
+            {
+                Activity.Current = current;
+            }
+        }
+    }
+
+    /// <summary>Records the query after its reader was closed: log line, span end and metrics.</summary>
+    public void Completed(int rows)
+    {
+        var end = Stopwatch.GetTimestamp();
+        var execution = Stopwatch.GetElapsedTime(_start, _opened == 0 ? end : _opened);
+        _logger.LogQueryExecuted(_command, execution, Stopwatch.GetElapsedTime(_start, end), rows);
+        var activity = _activity;
+        _activity = null;
+        MicroTelemetry.Record(_logger.DbSystemName, _command, _info, execution, rows, null, activity);
+    }
+
+    /// <summary>Records that executing the command failed: error log line, span status and error metrics.</summary>
+    public void Failed(Exception exception)
+    {
+        _logger.LogCommandError(_command, _start, exception);
+        var activity = _activity;
+        _activity = null;
+        MicroTelemetry.Record(_logger.DbSystemName, _command, _info, Stopwatch.GetElapsedTime(_start), 0, exception, activity, _logger.ErrorCode(exception));
     }
 }
 

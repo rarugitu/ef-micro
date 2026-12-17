@@ -27,6 +27,7 @@ internal sealed class StatementPlan
     public StatementPlan(SelectExpression select, DatabaseProvider provider)
     {
         Select = select;
+        Info = new Diagnostics.CommandInfo("SELECT", SingleTable(select));
         _provider = provider;
         _collectionParameters = CollectionParameterFinder.Find(select);
         var generator = provider.CreateQuerySqlGenerator();
@@ -39,13 +40,26 @@ internal sealed class StatementPlan
 
     public SelectExpression Select { get; }
 
+    /// <summary>
+    /// The statement for diagnostics: <c>SELECT</c>, with the table as <c>db.collection.name</c> when the statement reads
+    /// a single table (no joins or set operations; A-5).
+    /// </summary>
+    public Diagnostics.CommandInfo Info { get; }
+
     public string ParameterPrefix { get; }
+
+    /// <summary>The <c>TagWith</c> comments rendered before the statement per execution (A-2), if any.</summary>
+    public TagPrefix? Tags { get; init; }
 
     /// <summary>
     /// The SQL for an execution. It is fixed per plan unless the statement holds collection parameters whose rendering
-    /// depends on the values (SQL Server IN lists, QRY-9); those texts are cached per padded size.
+    /// depends on the values (SQL Server IN lists, QRY-9); those texts are cached per padded size. <c>TagWith</c> texts
+    /// are added per execution.
     /// </summary>
     public GeneratedSql GetSql(IReadOnlyDictionary<string, object?> values)
+        => Tags is null ? GetStatementSql(values) : Tags.Apply(GetStatementSql(values), values);
+
+    private GeneratedSql GetStatementSql(IReadOnlyDictionary<string, object?> values)
     {
         if (_sql is not null)
         {
@@ -72,6 +86,14 @@ internal sealed class StatementPlan
 
         return sql;
     }
+
+    private static string? SingleTable(SelectExpression select)
+        => select.Tables switch
+        {
+            [TableExpression table] => table.Name,
+            [SelectExpression inner] => SingleTable(inner),
+            _ => null,
+        };
 
     /// <summary>Creates the ADO.NET command with this execution's parameter values.</summary>
     public DbCommand CreateCommand(ConnectionLease lease, QueryContext queryContext, int? commandTimeout)
@@ -344,6 +366,63 @@ internal sealed class QueryPlan
     }
 }
 
+/// <summary>
+/// The <c>TagWith</c> comments of a plan (QRY-12), rendered per execution from the tag values (A-2): a tag is not part of
+/// the plan, so queries that differ only in their tags share one plan. The comments come first, as
+/// <see cref="QuerySqlGenerator"/> renders literal tags: one <c>-- line</c> per line of each tag, then an empty line. The
+/// last rendering is reused while the tags and the statement text stay the same.
+/// </summary>
+internal sealed class TagPrefix
+{
+    private readonly string[] _names;
+    private Rendered? _last;
+
+    private TagPrefix(string[] names) => _names = names;
+
+    /// <summary>The prefix for the given tag parameters, or <see langword="null"/> when there are none.</summary>
+    public static TagPrefix? Create(List<string> parameterNames) => parameterNames.Count == 0 ? null : new TagPrefix([.. parameterNames]);
+
+    public GeneratedSql Apply(GeneratedSql sql, IReadOnlyDictionary<string, object?> values)
+    {
+        var last = Volatile.Read(ref _last);
+        if (last is not null && ReferenceEquals(last.Statement, sql) && SameTags(last.Tags, values))
+        {
+            return last.Sql;
+        }
+
+        var tags = new string[_names.Length];
+        var builder = new StringBuilder();
+        for (var i = 0; i < _names.Length; i++)
+        {
+            tags[i] = values.TryGetValue(_names[i], out var value) ? value as string ?? string.Empty : string.Empty;
+            foreach (var line in QuerySqlGenerator.SplitCommentLines(tags[i]))
+            {
+                builder.Append("-- ").Append(line).Append('\n');
+            }
+        }
+
+        builder.Append('\n').Append(sql.CommandText);
+        var tagged = new GeneratedSql(builder.ToString(), sql.Parameters) { CollectionParameters = sql.CollectionParameters };
+        Volatile.Write(ref _last, new Rendered(sql, tags, tagged));
+        return tagged;
+    }
+
+    private bool SameTags(string[] tags, IReadOnlyDictionary<string, object?> values)
+    {
+        for (var i = 0; i < _names.Length; i++)
+        {
+            if (!values.TryGetValue(_names[i], out var value) || !string.Equals(value as string ?? string.Empty, tags[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private sealed record Rendered(GeneratedSql Statement, string[] Tags, GeneratedSql Sql);
+}
+
 /// <summary>A compiled ExecuteUpdate/ExecuteDelete (WRT-5).</summary>
 internal sealed class WritePlan
 {
@@ -389,8 +468,14 @@ internal sealed class WritePlan
     /// <summary>Whether the command selects its own affected-row count (SQL Server), read with ExecuteScalar.</summary>
     public bool SelectsRowCount { get; }
 
+    /// <summary>The <c>TagWith</c> comments rendered before the command per execution (A-2), if any.</summary>
+    public TagPrefix? Tags { get; init; }
+
     public GeneratedSql GetSql(IReadOnlyDictionary<string, object?> values)
-        => _sql ?? _provider.CreateQuerySqlGenerator().Generate(Command, values);
+    {
+        var sql = _sql ?? _provider.CreateQuerySqlGenerator().Generate(Command, values);
+        return Tags is null ? sql : Tags.Apply(sql, values);
+    }
 
     public DbCommand CreateCommand(ConnectionLease lease, QueryContext queryContext, int? commandTimeout)
     {

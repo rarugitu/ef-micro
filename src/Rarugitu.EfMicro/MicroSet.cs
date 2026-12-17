@@ -21,6 +21,7 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
     where TEntity : class
 {
     private readonly MicroContext _context;
+    private EntityQueryRootExpression? _expression;
 
     // Keeps the operators expression trees look up by reflection available under NativeAOT (see ExpressionTreeSupport).
     [DynamicDependency(nameof(Internal.ExpressionTreeSupport.PreserveOperators), typeof(Internal.ExpressionTreeSupport))]
@@ -30,7 +31,7 @@ public sealed class MicroSet<[DynamicallyAccessedMembers(DynamicTypes.Entity)] T
     public Type ElementType => typeof(TEntity);
 
     /// <inheritdoc />
-    public Expression Expression => EntityQueryRootExpression.Create<TEntity>();
+    public Expression Expression => _expression ??= EntityQueryRootExpression.Create<TEntity>(_context);
 
     /// <inheritdoc />
     public IQueryProvider Provider => _context.QueryProvider;
