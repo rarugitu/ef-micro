@@ -2,7 +2,7 @@
 
 This page holds the measured results for the performance and footprint targets in [PRD §9](PRD.md#9-non-functional-requirements). The commands to reproduce them are in [benchmarks/README.md](../benchmarks/README.md).
 
-> **Status: current as of commit `bc6e657` (2026-12-17).** Every benchmark, the cold start and `aot-size.sh` ran again after the fixes for the review of `b863a0d` (see [REVIEW-FIX-STATUS.md](REVIEW-FIX-STATUS.md)), with BenchmarkDotNet's default job for every scenario: see [Release re-run](#release-re-run-bc6e657). The [PRD targets](#prd-targets-vs-results) table uses these numbers. The sections after the re-run are earlier measurements (the performance pass at `40429f9` / `perf-pass`, and commit `0f8fa1c`), kept for comparison; they don't describe the current code.
+> **Status: current as of commit `bc6e657` (2026-12-17), except the cold start, measured again at `fb121dd` after the [cold-start work](#cold-start-work-fb121dd).** Every benchmark, the cold start and `aot-size.sh` ran again after the fixes for the review of `b863a0d` (see [REVIEW-FIX-STATUS.md](REVIEW-FIX-STATUS.md)), with BenchmarkDotNet's default job for every scenario: see [Release re-run](#release-re-run-bc6e657). The [PRD targets](#prd-targets-vs-results) table uses these numbers. The sections after the re-run are earlier measurements (the performance pass at `40429f9` / `perf-pass`, and commit `0f8fa1c`), kept for comparison; they don't describe the current code.
 >
 > These are still local runs in an arm64 development sandbox. Don't publish them as the 1.0 numbers: PRD §13 asks for reproducible runs on CI hardware.
 
@@ -47,12 +47,46 @@ Results are from the [release re-run](#release-re-run-bc6e657) at `bc6e657`, Ben
 | Dynamic query: Count with filter | same | 628.4 µs / 4.47 KB vs EF Core 643.4 µs / 8.70 KB (before: 625.9 µs / 4.36 KB) | **PASS** |
 | Dynamic query: DTO projection | same | 272.5 µs / 21.35 KB vs EF Core 280.7 µs / 48.00 KB (before: 268.8 µs / 21.20 KB) | **PASS** |
 | Dynamic query: Include collection | same | 222.3 µs / 105.89 KB vs EF Core 294.5 µs / 125.37 KB (before, quick run: 223.0 µs / 105.31 KB) | **PASS** |
-| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | 3.81× (in-process 125.6 ms vs 479.0 ms); 3.56× by process wall time. Earlier: 3.89× at `c90c3e2`, 3.97× after the performance pass, 3.32× before it. | **FAIL** |
+| Cold start (context + first query, 100-entity model) | ≥ 5× faster than EF Core 10 without a compiled model | 4.23× at `fb121dd` (in-process 114.2 ms vs 483.1 ms); 3.91× by process wall time. With EF Micro compiled ReadyToRun (an experiment, not shipped): 5.28×. Earlier: 3.81× at `bc6e657`, 3.89× at `c90c3e2`, 3.97× after the performance pass, 3.32× before it. | **FAIL** |
 | `InsertAsync` (1 row) | ≤ Dapper + 10% | 0.99× (117.2 µs vs 118.1 µs), 1.17× alloc (at `0f8fa1c`: 1.01×, 1.14× alloc) | **PASS** |
 | `InsertRangeAsync` (1,000 rows) | ≤ EF Core 10 `AddRange` + `SaveChanges` | 14.6 ms / 2.42 MB vs EF Core 19.4 ms / 9.50 MB, 0.75× (at `0f8fa1c`: 0.72×) | **PASS** |
 | Context instance creation | No model work; allocation-light | 31.4 ns, 224 B (EF Core: 612.1 ns, 1,056 B) (at `0f8fa1c`: 24.0 ns, 192 B) | **PASS** |
-| Package size (core + one provider) | < 1 MB of IL | 750.5 KiB (`Rarugitu.EfMicro.dll` 696.5 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 54.0 KiB); at `b863a0d`: 553.5 KiB | **PASS** |
+| Package size (core + one provider) | < 1 MB of IL | 750.5 KiB (`Rarugitu.EfMicro.dll` 696.5 KiB + `Rarugitu.EfMicro.PostgreSql.dll` 54.0 KiB); at `b863a0d`: 553.5 KiB; at `fb121dd`: 754.0 KiB (699.0 + 55.0 KiB) | **PASS** |
 | NativeAOT (§9 AOT, §13) | Reference app publishes with zero warnings | AOT sample: 0 warnings, 16.9 MiB native binary (linux-arm64), every section passes against PostgreSQL (and against SQL Server in CI) | **PASS** |
+
+## Cold-start work (`fb121dd`)
+
+Measured on 2026-12-17 on the `cold-start` branch at `fb121dd`, with the same harness and command (`--runs 15`) and in the same environment as the [release re-run](#release-re-run-bc6e657), whose cold start (`bc6e657`) is the "before". The other benchmarks weren't run again. After start-up, the only change on their paths is that a context instance no longer allocates when it first looks up its context type's services: 104 B less per instance.
+
+| Probe | Process wall time | In-process | Phases (median, ms) |
+|---|---:|---:|---|
+| Npgsql (floor) | 84.9 [83.1–88.4] | 70.4 [68.9–73.9] | query 70.4 |
+| Dapper | 104.4 [101.7–114.1] | 90.7 [88.4–101.0] | query 90.7 |
+| **EF Micro** | **127.7 [125.2–132.8]** | **114.2 [112.1–118.0]** | load 3.8, options 0.8, context 1.8, model 21.3, query 86.3 |
+| EF Core 10 (no compiled model) | 499.3 [490.0–518.1] | 483.1 [474.6–503.0] | load 1.9, options 8.6, context 47.0, model 252.4, query 172.3 |
+
+EF Core / EF Micro: **4.23×** in-process and 3.91× by process wall time (before: 3.81× and 3.56×, EF Micro 125.6 ms), against a target of ≥ 5×: still **FAIL**. EF Micro's phases moved from load 8.5, model 25.9, query 88.3 ms to load 3.8, model 21.3, query 86.3 ms.
+
+Each change was measured on its own with a probe that times the same phases in a fresh process, alternating the builds before and after the change over 25 runs, and with the runtime's JIT events:
+
+1. **Register generated entity information from one module initializer.** One generated method registers every entity type with its member list as a string and factories for its accessors and constructors. The accessors are created on first use. Load: 9.1 → 4.5 ms.
+2. **Skip attribute reflection where generated code knows there is none.** The generator marks the entity types and members whose declarations, all in the project it compiles, carry no attributes, and the model build doesn't look for attributes on those. Model: 25.8 → 24.0 ms.
+3. **Build the first model with less JIT-compiled code.** A collection keyed by a value type is JIT-compiled for that type, and one keyed by a reference type uses the framework's precompiled code, so the start-up caches are keyed by reference types. PostgreSQL type mappings and query-filter checks are created on first use. Model: 24.3 → 21.4 ms, with 71 fewer methods compiled.
+4. **Start using the query shape cache when a query runs again.** A shape can only hit for a query whose plan is cached, so the first queries don't analyze their shapes (ARCHITECTURE.md §6). First query's translation: 19.5 → 17.5 ms, with 45 fewer methods compiled.
+5. **Find a context's services without allocating.** No cold-start effect.
+
+Where the time goes now: EF Micro adds 43.8 ms to the Npgsql floor, and Dapper adds 20.3 ms. In the probe, building the model takes about 21 ms, of which 12 ms is JIT compilation (381 methods), and translating the first query takes about 18 ms, of which 15 ms is JIT compilation (498 methods). The rest of the first query is Npgsql's own start-up, which every library pays. No single EF Micro method costs more than about 1 ms to compile. The largest are the generated registration and the context's set initialization for the 100-entity model, about 2 ms together, which grows with the number of entity types. `ModelFinalizer`'s steps cost 0.25–0.5 ms each. Code changes are unlikely to remove the remaining 18 ms to 5×.
+
+**ReadyToRun (experiment, not shipped).** The same harness right after, with only `Rarugitu.EfMicro.dll` and `Rarugitu.EfMicro.PostgreSql.dll` compiled ahead of time (crossgen2 10.0.16, linux-arm64, `-O`). Everything else, including the application's generated code, Npgsql and EF Core, is still JIT-compiled:
+
+| Probe | Process wall time | In-process | Phases (median, ms) |
+|---|---:|---:|---|
+| Npgsql (floor) | 84.2 [83.2–86.1] | 70.2 [69.5–72.3] | query 70.2 |
+| Dapper | 103.8 [102.3–106.8] | 90.7 [89.5–93.2] | query 90.7 |
+| **EF Micro, ReadyToRun** | **103.6 [102.2–107.6]** | **91.0 [89.4–94.9]** | load 3.5, options 0.4, context 1.6, model 11.4, query 73.9 |
+| EF Core 10 (no compiled model) | 495.7 [488.8–521.2] | 480.5 [474.0–506.6] | load 1.7, options 8.4, context 46.4, model 251.2, query 170.7 |
+
+EF Core / EF Micro: **5.28×** in-process and 4.78× by process wall time, as fast as Dapper. The images are 1,939.5 KiB and 138.5 KiB, against 699.0 KiB and 55.0 KiB of IL. They contain code for one operating system and architecture: on any other the runtime ignores that code and JIT-compiles the IL. An application published with `PublishReadyToRun` gets the same effect for its dependencies today. Whether the package should ship such images (one set per runtime identifier and target framework) or the target should be restated is an open decision.
 
 ## Release re-run (`bc6e657`)
 
@@ -91,7 +125,7 @@ The list, count, projection and 1,000-row insert rows come from the second run (
 | **EF Micro** | **138.9 [137.4–141.1]** | **125.6 [123.6–127.7]** | load 8.5, options 0.8, context 1.8, model 25.9, query 88.3 |
 | EF Core 10 (no compiled model) | 493.9 [489.9–503.6] | 479.0 [474.7–488.2] | load 1.8, options 8.7, context 46.7, model 250.5, query 170.2 |
 
-EF Core / EF Micro: **3.81×** in-process and 3.56× by process wall time, against a target of ≥ 5×: **FAIL**. This agrees with the measurement at `c90c3e2` (3.89×, 122.4 ms, below) within the noise; the phases are the same. See [After the review fixes](#after-the-review-fixes) for where the time goes and what could close the gap.
+EF Core / EF Micro: **3.81×** in-process and 3.56× by process wall time, against a target of ≥ 5×: **FAIL**. This agrees with the measurement at `c90c3e2` (3.89×, 122.4 ms, below) within the noise; the phases are the same. See [After the review fixes](#after-the-review-fixes) for where the time went then, and [Cold-start work](#cold-start-work-fb121dd) for the measurement after the changes that followed (4.23×).
 
 ### NativeAOT and footprint
 
