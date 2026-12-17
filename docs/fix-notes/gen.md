@@ -306,3 +306,16 @@ its characters (upper case, symbols). A name that is a reserved SQL word, such a
 and fails with 42601 at the next command. `MicroTransaction.CreateSavepointAsync`/`RollbackToSavepointAsync`/
 `ReleaseSavepointAsync` pass the name to the driver, so document in PRD TX (savepoints) that savepoint names should be
 plain identifiers that are not SQL keywords. EF Micro's own savepoint (`__EFMicroSavepoint`) is unaffected.
+
+## G-2 (review round): collection-element registrations
+
+**Behavior now.** `EfMicro.CollectionElements.g.cs` (value types queries project into collections, registered for
+NativeAOT) names only element types generated code can name: no type parameter anywhere in the name (an element type
+nested in a generic type, `Repo<T>.Row`, broke the build with CS0246), not file-local, accessible, and not
+`[Obsolete(error: true)]` (CS0619 can't be suppressed). Such types are not registered; under NativeAOT, a query that
+projects them into a collection fails at run time as before G-2 (the reflection-free path needs the registration). The
+file now suppresses the `[Experimental]` / `[Obsolete(DiagnosticId = ...)]` IDs of the element types it names, like the
+entity files (an experimental enum in a collection projection failed with `error APP900` in the generated file).
+
+**Docs to change.** None beyond the G-2 notes of its owner; if the AOT docs list what is registered, add "element types
+nested in generic types and obsolete-as-error types are not registered".

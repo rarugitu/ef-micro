@@ -68,6 +68,17 @@ namespace Rarugitu.EfMicro.Generator
         /// Whether generated code (another file of the same assembly) can name <paramref name="type"/>: it is accessible to the
         /// assembly, no part of it is a <c>file</c>-local type (G-1), and no part is <c>[Obsolete(error: true)]</c>.
         /// </summary>
+        /// <summary>Whether a type parameter appears anywhere in the type's name: its type arguments, element types, or containing types.</summary>
+        public static bool ContainsTypeParameter(ITypeSymbol type)
+            => type switch
+            {
+                ITypeParameterSymbol => true,
+                IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
+                IPointerTypeSymbol pointer => ContainsTypeParameter(pointer.PointedAtType),
+                INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is { } containing && ContainsTypeParameter(containing)),
+                _ => false,
+            };
+
         /// <summary>Whether the type declares an instance constructor with parameters (a primary constructor included).</summary>
         public static bool HasConstructorWithParameters(INamedTypeSymbol type)
             => type.InstanceConstructors.Any(c => c.Parameters.Length > 0 && !c.IsImplicitlyDeclared);
