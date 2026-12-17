@@ -1048,6 +1048,7 @@ public sealed class SqlServerQuerySqlTests
             DELETE FROM [b]
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Price] < 5.0;
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1062,6 +1063,7 @@ public sealed class SqlServerQuerySqlTests
             FROM [Books] AS [b]
             INNER JOIN [Authors] AS [a] ON [b].[AuthorId] = [a].[Id]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[Name] = N'x';
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1140,6 +1142,7 @@ public sealed class SqlServerQuerySqlTests
                 ELSE @__kind_0
             END
             FROM [Events] AS [e];
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1585,6 +1588,7 @@ public sealed class SqlServerQuerySqlTests
                     ELSE 1
                 END ROWS ONLY
             );
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1611,6 +1615,7 @@ public sealed class SqlServerQuerySqlTests
                     ELSE 1
                 END ROWS ONLY
             );
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1630,6 +1635,7 @@ public sealed class SqlServerQuerySqlTests
                 WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0
                 ORDER BY [b].[Id]
             );
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1651,6 +1657,7 @@ public sealed class SqlServerQuerySqlTests
                 ) AS [b1]
                 WHERE [b1].[BookId] = [b0].[BookId] AND [b1].[TagId] = [b0].[TagId]
             );
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1666,6 +1673,7 @@ public sealed class SqlServerQuerySqlTests
             SET [b].[Price] = @__Value_0, [b].[Title] = [b].[Title] + N'!'
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [b].[Pages] > 3;
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1681,6 +1689,7 @@ public sealed class SqlServerQuerySqlTests
             FROM [Books] AS [b]
             INNER JOIN [Authors] AS [a] ON [b].[AuthorId] = [a].[Id]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0 AND [a].[IsActive] = CAST(1 AS bit);
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1695,6 +1704,7 @@ public sealed class SqlServerQuerySqlTests
             UPDATE [a]
             SET [a].[Contact_Email] = @__Value_0, [a].[IsVip] = @__Value_1
             FROM [Authors] AS [a];
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]
@@ -1713,6 +1723,7 @@ public sealed class SqlServerQuerySqlTests
                 FROM [Authors] AS [a]
                 ORDER BY [a].[Name]
             );
+            SELECT @@ROWCOUNT;
             """);
 
     [Fact]

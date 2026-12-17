@@ -238,6 +238,7 @@ public class SqlServerSqlTests
             """
             INSERT INTO [ProductTags] ([ProductId], [Tag])
             VALUES (@p0, @p1);
+            SELECT @@ROWCOUNT;
             """,
             _db.InsertSql<ProductTag>());
     }
@@ -249,6 +250,7 @@ public class SqlServerSqlTests
             """
             INSERT INTO [Payments] ([Id], [Amount])
             VALUES (@p0, @p1);
+            SELECT @@ROWCOUNT;
             """,
             _db.InsertSql<Payment>());
     }

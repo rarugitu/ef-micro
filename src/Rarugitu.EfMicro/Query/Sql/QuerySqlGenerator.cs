@@ -109,7 +109,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         _parameterNames.Clear();
         _collectionParameters = null;
         _indent = 0;
-        _selectDepth = 0;
+
+        // A write command's source tables render like the FROM clause of a top-level SELECT, so derived tables joined
+        // into ExecuteUpdate/ExecuteDelete are parenthesised and aliased like nested ones (W-5).
+        _selectDepth = node is SqlCommandExpression ? 1 : 0;
         ParameterValues = parameterValues;
         try
         {
@@ -1112,10 +1115,12 @@ public class QuerySqlGenerator : SqlExpressionVisitor
 
     /// <summary>
     /// Renders ExecuteUpdate (WRT-5). The source select's first table is the target (same alias); the remaining tables
-    /// are inner joins. The default is the PostgreSQL/ANSI form: <c>UPDATE t AS a SET c = v FROM … WHERE …</c>.
+    /// are inner joins. The default is the PostgreSQL/ANSI form: <c>UPDATE t AS a SET c = v FROM … WHERE …</c>. The
+    /// source's tags (<c>TagWith</c>, QRY-12) are rendered as comments before the statement.
     /// </summary>
     protected internal override SqlExpression VisitUpdateFromQuery(UpdateFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("UPDATE ");
         Visit(node.Target);
         AppendLine();
@@ -1134,12 +1139,20 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     /// <summary>Renders ExecuteDelete (WRT-5): <c>DELETE FROM t AS a USING … WHERE …</c>.</summary>
     protected internal override SqlExpression VisitDeleteFromQuery(DeleteFromQueryCommand node)
     {
+        GenerateTags(node.Source);
         Append("DELETE FROM ");
         Visit(node.Target);
         GenerateWriteSource(node.Source, "USING ");
         Append(";");
         return node;
     }
+
+    /// <summary>
+    /// Whether ExecuteUpdate/ExecuteDelete commands end with a <c>SELECT</c> of their own affected-row count, which is
+    /// read instead of the ADO.NET rows-affected value (on SQL Server that value includes rows changed by triggers and is
+    /// -1 under <c>SET NOCOUNT ON</c>).
+    /// </summary>
+    public virtual bool WriteCommandsSelectRowCount => false;
 
     /// <summary>Renders the other tables of a write command as a comma list with their join conditions moved to WHERE.</summary>
     protected void GenerateWriteSource(SelectExpression source, string keyword)

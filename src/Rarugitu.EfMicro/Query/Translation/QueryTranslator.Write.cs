@@ -7,7 +7,10 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// <summary>ExecuteDelete/ExecuteUpdate (WRT-5): a translatable entity query turned into a set-based command.</summary>
 internal sealed partial class QueryTranslator
 {
-    public SqlCommandExpression TranslateWrite(Expression command)
+    public SqlCommandExpression TranslateWrite(Expression command) => TranslateWrite(command, out _);
+
+    /// <summary>Translates an ExecuteDelete/ExecuteUpdate; <paramref name="entityType"/> is the entity type written.</summary>
+    public SqlCommandExpression TranslateWrite(Expression command, out IEntityType entityType)
     {
         var (queryExpression, setters) = command switch
         {
@@ -26,7 +29,15 @@ internal sealed partial class QueryTranslator
                 $"Apply {operation} to a query such as db.Orders.Where(...), before any Select.");
         }
 
-        var entityType = entity.EntityType;
+        entityType = entity.EntityType;
+        if (entityType.IsKeyless)
+        {
+            // MAP-8: keyless entity types are read-only, for set-based writes as for entity writes (W-10).
+            throw new InvalidOperationException(
+                $"EF Micro: '{entityType.DisplayName}' is keyless{(entityType.IsView ? " (mapped to a view)" : string.Empty)} and cannot be {(setters is null ? "deleted" : "updated")} with {operation}. "
+                + "Keyless entity types are read-only (MAP-8).");
+        }
+
         if (entityType.IsView)
         {
             throw TranslationErrors.Untranslatable(queryExpression, $"{operation} cannot target the view '{entityType.TableName}'.");
@@ -56,6 +67,19 @@ internal sealed partial class QueryTranslator
             translatedSetters.Add((column, value));
         }
 
+        // CON-2 (W-7): an application-managed version counter is incremented like UpdateAsync does, unless a setter sets
+        // it explicitly, so an UpdateAsync of an entity read before this statement fails with a concurrency conflict.
+        if (setters is not null
+            && entityType.ConcurrencyToken is { ConcurrencyTokenKind: ConcurrencyTokenKind.VersionCounter } counter
+            && entity.Columns[counter] is ColumnExpression counterColumn
+            && !translatedSetters.Any(s => s.Column.Name == counterColumn.Name && s.Column.TableAlias == counterColumn.TableAlias))
+        {
+            var one = Sql.Constant(counter.ClrType == typeof(long) ? 1L : 1, counter.ClrType, counter.TypeMapping);
+            translatedSetters.Add((counterColumn, Sql.MakeBinary(SqlBinaryOperator.Add, counterColumn, one)));
+        }
+
+        // TagWith (QRY-12): the tags travel on the command's source and are rendered before the statement (W-9).
+        IReadOnlyList<string> tags = _context.Tags.ToArray();
         var select = query.Select;
         var simple = select.Tables.Count >= 1 && select.Tables[0] is TableExpression first && first.Name == entityType.TableName
                      && IsOwnTable(entity, first.Alias!)
@@ -64,19 +88,14 @@ internal sealed partial class QueryTranslator
         if (simple)
         {
             var target = (TableExpression)select.Tables[0];
-            var source = select.WithProjections([]).WithOrderings([]).WithTags([]);
+            var source = select.WithProjections([]).WithOrderings([]).WithTags(tags);
             return setters is null
                 ? new DeleteFromQueryCommand(target, source)
                 : new UpdateFromQueryCommand(target, source, translatedSetters.Select(s => new ColumnValueSetter(s.Column, s.Value)).ToList());
         }
 
         // Anything else (paging, DISTINCT, outer joins): target the table again and match its keys in a subquery.
-        if (entityType.PrimaryKey is not { } key)
-        {
-            throw TranslationErrors.Untranslatable(
-                queryExpression,
-                $"{operation} on a keyless entity type needs a simple query (Where and inner joins only).");
-        }
+        var key = entityType.PrimaryKey!;
 
         var alias = _context.CreateTableAlias(entityType.ClrType.Name);
         var table = new TableExpression(entityType.TableName, entityType.Schema, alias);
@@ -91,8 +110,8 @@ internal sealed partial class QueryTranslator
             {
                 throw TranslationErrors.Untranslatable(
                     command,
-                    $"{operation} values cannot use navigations when the query uses paging, DISTINCT or optional navigations.",
-                    "Use values computed from the updated row or parameters only, or simplify the query.");
+                    $"{operation} values can read other tables (navigations, joins) only when the query uses Where and inner joins, but this query uses {DescribeNonSimpleQuery(select, entity, entityType)}.",
+                    "Use values computed from the updated row or parameters only, or rewrite the query with Where and inner joins (for example an explicit Join instead of an optional navigation).");
             }
 
             rebased.Add(new ColumnValueSetter(column.WithTableAlias(alias), remapper.Visit(value)!));
@@ -125,8 +144,40 @@ internal sealed partial class QueryTranslator
             predicate = Sql.Exists(subquery);
         }
 
-        var targetSource = new SelectExpression([], [table], predicate);
+        var targetSource = new SelectExpression([], [table], predicate).WithTags(tags);
         return setters is null ? new DeleteFromQueryCommand(table, targetSource) : new UpdateFromQueryCommand(table, targetSource, rebased);
+    }
+
+    /// <summary>Why a write query is not "simple" (only Where and inner joins on the target table), for error messages.</summary>
+    private static string DescribeNonSimpleQuery(SelectExpression select, EntityBinding entity, IEntityType entityType)
+    {
+        var reasons = new List<string>();
+        if (select.Limit is not null || select.Offset is not null)
+        {
+            reasons.Add("paging (Skip/Take)");
+        }
+
+        if (select.IsDistinct)
+        {
+            reasons.Add("DISTINCT");
+        }
+
+        if (select.GroupBy.Count > 0)
+        {
+            reasons.Add("GROUP BY");
+        }
+
+        if (select.Tables.Skip(1).Any(t => t is JoinExpression { JoinType: not (JoinType.Inner or JoinType.Cross) }))
+        {
+            reasons.Add("an outer or lateral join (e.g. LEFT JOIN for an optional navigation)");
+        }
+
+        if (select.Tables.Count == 0 || select.Tables[0] is not TableExpression first || first.Name != entityType.TableName || !IsOwnTable(entity, first.Alias!))
+        {
+            reasons.Add($"a source other than the '{entityType.TableName}' table itself");
+        }
+
+        return reasons.Count == 0 ? "a shape that needs a key subquery" : string.Join(" and ", reasons);
     }
 
     private static bool IsOwnColumn(EntityBinding entity, ColumnExpression column)

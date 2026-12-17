@@ -102,6 +102,10 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>SQLSTATE 23502 (not_null_violation) carries the column name.</summary>
+    public override string? GetNotNullViolationColumn(DbException exception)
+        => exception is PostgresException { SqlState: PostgresErrorCodes.NotNullViolation } postgres ? postgres.ColumnName ?? string.Empty : null;
+
     public override void ValidateModel(IModel model, ICollection<string> errors)
     {
         foreach (var entityType in model.EntityTypes)

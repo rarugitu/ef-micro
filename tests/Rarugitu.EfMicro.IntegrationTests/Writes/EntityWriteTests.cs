@@ -301,7 +301,7 @@ public abstract class EntityWriteTests(IDatabaseFixture fixture)
         Assert.Equal(typeof(Product), error.EntityType);
         Assert.Equal(new object?[] { -42 }, error.KeyValues);
         Assert.Contains("'Product'", error.Message);
-        Assert.Contains("Id = -42", error.Message);
+        Assert.DoesNotContain("-42", error.Message); // key values only with sensitive data logging (W-12)
         Assert.Equal(0, missing.Version);
     }
 
@@ -320,7 +320,7 @@ public abstract class EntityWriteTests(IDatabaseFixture fixture)
         var error = await Assert.ThrowsAsync<MicroConcurrencyException>(() => db.ProductTags.DeleteAsync(tag, Ct));
 
         Assert.Equal(new object?[] { 3, tag.Tag }, error.KeyValues);
-        Assert.Contains($"ProductId = 3, Tag = '{tag.Tag}'", error.Message);
+        Assert.DoesNotContain(tag.Tag, error.Message); // key values only with sensitive data logging (W-12)
         Assert.Equal(0, await fixture.CountAsync($"SELECT COUNT(*) FROM {Q("ProductTags")} WHERE {Q("Tag")} = '{tag.Tag}'", Ct));
     }
 
