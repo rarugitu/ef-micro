@@ -14,6 +14,7 @@ public sealed class CSharpResultSqlTests
 
         Assert.Contains(tier, sql);
         Assert.Contains(active, sql);
+        Assert.DoesNotContain("@__", sql); // names the translator writes are literals (S-5)
     }
 
     [Theory]
@@ -51,6 +52,7 @@ public sealed class CSharpResultSqlTests
         var sql = db.Nums.Select(n => Convert.ToInt32(n.Dec)).ToQueryString();
 
         Assert.Contains(expected, sql);
+        Assert.DoesNotContain("@__", sql); // the rounding rule's numbers are literals (S-5)
     }
 
     [Theory]

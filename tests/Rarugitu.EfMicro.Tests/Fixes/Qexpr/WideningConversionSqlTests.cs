@@ -4,8 +4,8 @@ namespace Rarugitu.EfMicro.Tests.Fixes.Qexpr;
 public sealed class WideningConversionSqlTests
 {
     [Theory]
-    [InlineData("PostgreSql", "\"q\".\"SB\" < @__i_0 AND \"q\".\"US\" >= 600 AND \"q\".\"Grade\" = 'B' AND \"q\".\"Grade\" <> @__g_1")]
-    [InlineData("SqlServer", "[q].[SB] < @__i_0 AND [q].[US] >= 600 AND [q].[Grade] = N'B' AND [q].[Grade] <> @__g_1")]
+    [InlineData("PostgreSql", "\"q\".\"SB\" < @__i_0 AND \"q\".\"US\" >= 600 AND \"q\".\"Grade\" = @__0 AND \"q\".\"Grade\" <> @__g_1")]
+    [InlineData("SqlServer", "[q].[SB] < @__i_0 AND [q].[US] >= 600 AND [q].[Grade] = @__0 AND [q].[Grade] <> @__g_1")]
     public void Comparisons_strip_the_widening_conversion(string provider, string expected)
     {
         using var db = QxuContext.Create(provider);

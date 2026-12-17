@@ -16,8 +16,8 @@ public sealed class MissingTranslationSqlTests
     }
 
     [Theory]
-    [InlineData("PostgreSql", "strpos(\"q\".\"Name\", 'e') - 1 AS \"E\", replace(\"q\".\"Name\", 'e', 'E') AS \"F\", btrim(\"q\".\"Name\", 'A') AS \"G\", CAST(substring(\"q\".\"Name\", 1, 1) AS character varying(1)) AS \"H\"", "upper(\"q\".\"Name\") AS \"J\"")]
-    [InlineData("SqlServer", "CHARINDEX(N'e', [q].[Name]) - 1 AS [E], REPLACE([q].[Name], N'e', N'E') AS [F], TRIM(N'A' FROM [q].[Name]) AS [G], CAST(SUBSTRING([q].[Name], 1, 1) AS nvarchar(1)) AS [H]", "UPPER([q].[Name]) AS [J]")]
+    [InlineData("PostgreSql", "strpos(\"q\".\"Name\", @__1) - 1 AS \"E\", replace(\"q\".\"Name\", @__1, @__2) AS \"F\", btrim(\"q\".\"Name\", @__3) AS \"G\", CAST(substring(\"q\".\"Name\", 1, 1) AS character varying(1)) AS \"H\"", "upper(\"q\".\"Name\") AS \"J\"")]
+    [InlineData("SqlServer", "CHARINDEX(@__1, [q].[Name]) - 1 AS [E], REPLACE([q].[Name], @__1, @__2) AS [F], TRIM(@__3 FROM [q].[Name]) AS [G], CAST(SUBSTRING([q].[Name], 1, 1) AS nvarchar(1)) AS [H]", "UPPER([q].[Name]) AS [J]")]
     public void Char_overloads_indexer_and_invariant_casing(string provider, string chars, string upper)
     {
         using var db = QxuContext.Create(provider);
@@ -34,8 +34,11 @@ public sealed class MissingTranslationSqlTests
             J = n.Name.ToUpperInvariant(),
         }).ToQueryString();
 
+        // The chars written in the query are values: sent as parameters (S-5), as one-character strings.
         Assert.Contains("LIKE @__e_0_endswith", sql);
-        Assert.Contains(provider == "SqlServer" ? "N'%e'" : "'%e'", sql);
+        Assert.Contains("LIKE @__0", sql);
+        Assert.Contains(provider == "SqlServer" ? "@__0 nvarchar(4000) = N'%e%'" : "@__0='%e%'", sql);
+        Assert.Contains(provider == "SqlServer" ? "@__3 nvarchar(4000) = N'A'" : "@__3='A'", sql);
         Assert.Contains(chars, sql);
         Assert.Contains(upper, sql);
     }
@@ -50,7 +53,7 @@ public sealed class MissingTranslationSqlTests
 
         if (provider == "PostgreSql")
         {
-            Assert.Contains("ltrim(\"q\".\"Name\", 'A')", query.ToQueryString());
+            Assert.Contains("ltrim(\"q\".\"Name\", @__0)", query.ToQueryString());
         }
         else
         {

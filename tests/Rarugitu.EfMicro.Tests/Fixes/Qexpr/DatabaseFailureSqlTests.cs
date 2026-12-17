@@ -53,6 +53,7 @@ public sealed class DatabaseFailureSqlTests
 
         Assert.Contains(days, sql);
         Assert.Contains(milliseconds, sql);
+        Assert.DoesNotContain("@__", sql); // 'epoch' and '00:00:00' are literals (S-5)
     }
 
     [Fact]
