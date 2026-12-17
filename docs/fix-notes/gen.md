@@ -187,3 +187,31 @@ the EF Core 11 ones.
 **Docs to change.** `docs/diagnostics.md`: the intro already promises bail-out; add to EFM1004 "reported when the query
 is built and run in one expression; a query returned or stored as an `IQueryable` is not checked", and to EFM1003 that
 fluent tokens are checked together with store-generated configuration elsewhere.
+
+## G-7: entities from other assemblies
+
+**Behavior now.** New Info diagnostic **EFM1010** ("Type from another assembly is mapped partly by reflection"), reported
+at compilation end on the context that reaches the type (once per type): a class declared in another assembly that has
+no `Rarugitu.EfMicro.Generated.EntityInfo_*` of its own for it. The message names the type and its assembly.
+
+**Decision (deviates from the task wording).** The task asked the message to suggest "referencing the package in the
+domain project". That alone generates nothing: the generator describes only types reached from a context declared in
+the same project (a project with no context gets no entity code). The message therefore says: "reference
+Rarugitu.EfMicro in '<assembly>' and declare a context there that reaches it". When that is done, the domain assembly's
+complete registration replaces the partial one (ARCHITECTURE §8), and EFM1010 is not reported (tested). Making a bare
+package reference enough would need a new way to tell the generator which types to describe (e.g. an assembly attribute
+listing entity types, or describing every type configured by an `IEntityTypeConfiguration<T>` in that project) — a
+feature, not done here.
+
+**Known runtime caveat (not changed).** Under JIT, a domain assembly's `[ModuleInitializer]` runs only when code in
+that assembly first runs, which may be after the model is built; the partial registration (plus reflection) is then
+used. That still works. Under NativeAOT module initializers run at startup, so the complete registration is in place.
+If this should be deterministic, `GeneratedCodeRegistry.FindEntity` could call
+`RuntimeHelpers.RunModuleConstructor(type.Module.ModuleHandle)` once per module before falling back (core change, owner
+of the registry to decide).
+
+**Docs to change.** `docs/diagnostics.md`: add EFM1010 to the table and a section (Info; what falls back: constructors and
+members whose setter/backing field is private; remedy as above; suppress with `dotnet_diagnostic.EFM1010.severity =
+none`). README (task asks for it): a short "Entities in another project" note: the context's project gets generated
+accessors only for visible members; for full generated code (trimming/NativeAOT without reflection), the project that
+declares the entities must reference Rarugitu.EfMicro and declare a context.

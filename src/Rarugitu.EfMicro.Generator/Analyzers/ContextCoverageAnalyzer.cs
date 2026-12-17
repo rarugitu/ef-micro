@@ -10,8 +10,9 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 {
     /// <summary>
     /// Reports what the source generator cannot cover for a context, with the same rules the generator uses: contexts and
-    /// reachable types it cannot name, which are mapped by reflection (EFM1009), and configuration classes it cannot apply
-    /// to a generic context's type-parameter entity types (EFM1011).
+    /// reachable types it cannot name, which are mapped by reflection (EFM1009), reachable types from other assemblies that
+    /// have no generated code of their own (EFM1010), and configuration classes it cannot apply to a generic context's
+    /// type-parameter entity types (EFM1011).
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class ContextCoverageAnalyzer : DiagnosticAnalyzer
@@ -19,6 +20,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         /// <inheritdoc />
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
             Diagnostics.MappedByReflection,
+            Diagnostics.ForeignTypeMappedByReflection,
             Diagnostics.GenericContextConfigurationsNotApplied);
 
         /// <inheritdoc />
@@ -72,13 +74,33 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
                 foreach (var type in ModelExtractor.ReachableTypes(micro, compilation, context.CancellationToken))
                 {
-                    if (!SymbolHelpers.CanBeNamed(type, compilation) && reported.Add(type))
+                    if (!SymbolHelpers.CanBeNamed(type, compilation))
                     {
-                        Report(context, type, "type", UnnameableReason(type, compilation));
+                        if (reported.Add(type))
+                        {
+                            Report(context, type, "type", UnnameableReason(type, compilation));
+                        }
+                    }
+                    else if (IsForeignWithoutGeneratedCode(type, compilation)
+                             && reported.Add(type)
+                             && micro.Locations.FirstOrDefault(l => l.IsInSource) is { } location)
+                    {
+                        context.ReportDiagnostic(Diagnostic.Create(Diagnostics.ForeignTypeMappedByReflection, location, type.ToDisplayString(), type.ContainingAssembly.Identity.Name));
                     }
                 }
             }
         }
+
+        /// <summary>
+        /// A class declared in another assembly that registers no generated code for it (that assembly's generator emits
+        /// <c>Rarugitu.EfMicro.Generated.EntityInfo_*</c> for the types its own contexts reach): this project describes only
+        /// its visible members, and the rest falls back to reflection (G-7).
+        /// </summary>
+        private static bool IsForeignWithoutGeneratedCode(INamedTypeSymbol type, Compilation compilation)
+            => type.TypeKind == TypeKind.Class
+               && type.ContainingAssembly is { } assembly
+               && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
+               && assembly.GetTypeByMetadataName("Rarugitu.EfMicro.Generated.EntityInfo_" + SymbolHelpers.SafeIdentifier(SymbolHelpers.FullName(type))) is null;
 
         private static string UnnameableReason(INamedTypeSymbol type, Compilation compilation)
         {

@@ -83,6 +83,17 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             helpLinkUri: HelpBase + "efm1007",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+        public static readonly DiagnosticDescriptor ForeignTypeMappedByReflection = new(
+            "EFM1010",
+            "Type from another assembly is mapped partly by reflection",
+            "The type '{0}' is declared in the assembly '{1}', which has no EF Micro generated code for it, and this project cannot see its private setters, backing fields or constructors. EF Micro reaches them by reflection. To generate code for the type, reference Rarugitu.EfMicro in '{1}' and declare a context there that reaches it.",
+            Category,
+            DiagnosticSeverity.Info,
+            isEnabledByDefault: true,
+            description: "The source generator describes a type completely only in the assembly that declares it: other assemblies see only its public and protected members. A context in another assembly gets generated accessors for those, and EF Micro uses reflection for the rest and for constructors (G-7). That works under JIT; with trimming it relies on the members kept for the entity types.",
+            helpLinkUri: HelpBase + "efm1010",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
         public static readonly DiagnosticDescriptor MappedByReflection = new(
             "EFM1009",
             "Type is mapped by reflection",
