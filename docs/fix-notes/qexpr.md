@@ -21,3 +21,11 @@ Notes for the docs agent: per task, the doc changes needed, the behavior decisio
 - **Tests:** a property-style test renders 400 random integer trees per dialect, parses the SQL back with the dialect's
   precedence and compares with C#; the PostgreSQL integration test runs 200 random trees against the database (the
   same test runs on SQL Server in CI).
+
+## Q-5 XOR on PostgreSQL
+
+- **Behavior:** integer `^` renders `#` on PostgreSQL (`^` is exponentiation there) and `^` on SQL Server. `bool ^ bool`
+  stays `<>`. While testing, `bool? ^ bool?` in a projection returned `false` instead of C#'s `null`: the lifted form is
+  now typed `bool?`, so PostgreSQL projects the comparison itself and SQL Server renders
+  `CASE WHEN p THEN 1 WHEN NOT (p) THEN 0 END` (no ELSE) for any `bool?` predicate used as a value.
+- **Docs:** providers.md (when written, D-19): `^` on integers is XOR on both providers.

@@ -50,6 +50,30 @@ public sealed class OperatorPrecedenceTests
         Assert.Contains("~(\"q\".\"I\" + \"q\".\"J\")", db.Nums.Select(n => ~(n.I + n.J)).ToQueryString());
     }
 
+    /// <summary>Q-5: PostgreSQL's <c>^</c> is exponentiation; integer XOR is <c>#</c>.</summary>
+    [Theory]
+    [InlineData("PostgreSql", "\"q\".\"I\" # 2 = 1")]
+    [InlineData("SqlServer", "[q].[I] ^ 2 = 1")]
+    public void Integer_exclusive_or_uses_the_dialect_operator(string provider, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+
+        var sql = db.Nums.Where(n => (n.I ^ 2) == 1).ToQueryString();
+
+        Assert.Contains(expected, sql);
+    }
+
+    /// <summary>C#'s lifted <c>bool? ^ bool?</c> is null when an operand is null: SQL Server's CASE keeps the NULL.</summary>
+    [Fact]
+    public void Lifted_boolean_exclusive_or_keeps_null_as_a_value_on_SqlServer()
+    {
+        using var db = QxuContext.SqlServer();
+
+        var sql = db.Nums.Select(n => new { X = n.P ^ n.Q }).ToQueryString();
+
+        Assert.Contains("WHEN [q].[P] <> [q].[Q] THEN CAST(1 AS bit)\n    WHEN NOT ([q].[P] <> [q].[Q]) THEN CAST(0 AS bit)\nEND AS [X]", sql);
+    }
+
     [Theory]
     [InlineData("PostgreSql")]
     [InlineData("SqlServer")]
@@ -91,7 +115,7 @@ public sealed class OperatorPrecedenceTests
         var random = new Random(20261217);
         for (var i = 0; i < 400; i++)
         {
-            var lambda = IntExpressionTrees.Generate(random, includeXor: false);
+            var lambda = IntExpressionTrees.Generate(random, includeXor: true);
             var sql = db.Nums.Select(lambda).ToQueryString();
             foreach (var row in IntExpressionTrees.Rows)
             {

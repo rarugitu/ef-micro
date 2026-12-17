@@ -25,6 +25,10 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
         return node;
     }
 
+    /// <summary>PostgreSQL's <c>^</c> is exponentiation: integer XOR is <c>#</c> (Q-5).</summary>
+    protected override string GetOperator(SqlBinaryExpression node)
+        => node.OperatorType == SqlBinaryOperator.ExclusiveOr ? "#" : base.GetOperator(node);
+
     protected override void GenerateApply(JoinExpression node)
     {
         Append(node.JoinType == JoinType.CrossApply ? "JOIN LATERAL " : "LEFT JOIN LATERAL ");

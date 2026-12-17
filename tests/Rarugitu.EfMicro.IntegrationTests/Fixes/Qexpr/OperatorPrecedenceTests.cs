@@ -20,7 +20,7 @@ public abstract class OperatorPrecedenceTests(QexprFixture fixture) : QexprTestB
         Assert.Equal(expected, actual);
     }
 
-    /// <summary>Random integer trees (+ - * / % &amp; | and unary - ~) give the same values as C# for every row.</summary>
+    /// <summary>Random integer trees (+ - * / % &amp; | ^ and unary - ~) give the same values as C# for every row.</summary>
     [Fact]
     public async Task Random_integer_expression_trees_match_CSharp()
     {
@@ -51,9 +51,22 @@ public abstract class OperatorPrecedenceTests(QexprFixture fixture) : QexprTestB
         }
     }
 
-    protected virtual bool IncludeXor => false;
+    /// <summary>Q-5: <c>^</c> is integer XOR (<c>#</c> on PostgreSQL, where <c>^</c> is exponentiation); <c>bool ^ bool</c> still works.</summary>
+    [Fact]
+    public async Task Exclusive_or_is_bitwise_on_integers_and_inequality_on_booleans()
+    {
+        await using var db = Db();
 
-    private Expression<Func<QxNum, int>> RandomTree(Random random) => QxIntTrees.Generate(random, IncludeXor);
+        var where = await db.Nums.Where(n => (n.I ^ 2) == 1).Select(n => n.Id).ToListAsync(Ct);
+        var projected = await db.Nums.OrderBy(n => n.Id).Select(n => new { X = n.I ^ n.J, B = n.Active ^ (n.Id > 2), N = n.P ^ n.Q }).ToListAsync(Ct);
+
+        Assert.Equal(ExpectedNums.Where(n => (n.I ^ 2) == 1).Select(n => n.Id).ToList(), where);
+        Assert.Equal(
+            ExpectedNums.OrderBy(n => n.Id).Select(n => new { X = n.I ^ n.J, B = n.Active ^ (n.Id > 2), N = n.P ^ n.Q }).ToList(),
+            projected);
+    }
+
+    private static Expression<Func<QxNum, int>> RandomTree(Random random) => QxIntTrees.Generate(random, includeXor: true);
 
     private static Expression Rebind(Expression<Func<QxNum, int>> lambda, ParameterExpression parameter)
         => new Replacer(lambda.Parameters[0], parameter).Visit(lambda.Body);

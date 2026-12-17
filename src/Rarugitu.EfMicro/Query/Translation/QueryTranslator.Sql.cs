@@ -100,11 +100,15 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    /// <summary>C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>.</summary>
+    /// <summary>
+    /// C#'s lifted <c>bool? ^ bool?</c>: null when an operand is null, as SQL's <c>&lt;&gt;</c>. The predicate is typed
+    /// <c>bool?</c>, so as a value it keeps its NULL (it is not read as false like a <c>bool</c> predicate).
+    /// </summary>
     private SqlExpression LiftedNotEqual(SqlExpression left, SqlExpression right)
     {
         (left, right) = BooleanOperands(left, right);
-        return Sql.NotEqual(left, right);
+        var notEqual = Sql.NotEqual(left, right);
+        return new SqlBinaryExpression(notEqual.OperatorType, notEqual.Left, notEqual.Right, typeof(bool?), notEqual.TypeMapping);
     }
 
     private static bool IsEnumStoredAsText(SqlExpression sql)
