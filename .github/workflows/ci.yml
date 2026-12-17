@@ -119,7 +119,9 @@ jobs:
       - name: Run NativeAOT sample against PostgreSQL
         run: |
           docker run -d --name aot-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:15
-          for i in $(seq 1 60); do docker exec aot-pg pg_isready -U postgres -q && break; sleep 1; done
+          # Over TCP: the image's first start runs a temporary init server on the Unix socket only, then restarts it,
+          # so a socket check can pass before the real server is up and the sample's connection is cut.
+          for i in $(seq 1 60); do docker exec aot-pg pg_isready -h 127.0.0.1 -U postgres -q && break; sleep 1; done
           EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
             "${{ runner.temp }}/aot-pg/Rarugitu.EfMicro.AotSample"
 
