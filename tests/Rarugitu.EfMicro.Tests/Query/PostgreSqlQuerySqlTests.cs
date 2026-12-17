@@ -1686,7 +1686,7 @@ public sealed class PostgreSqlQuerySqlTests
         => AssertSql(
             nameof(DateTimeOffset_parameter),
             """
-            -- @__since_0='2024-01-01T02:00:00+02:00'
+            -- @__since_0='2024-01-01T00:00:00+00:00'
 
             SELECT "r"."Id"
             FROM "Reviews" AS "r"

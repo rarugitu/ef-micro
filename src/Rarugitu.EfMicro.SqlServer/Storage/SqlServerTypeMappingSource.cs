@@ -261,29 +261,19 @@ internal sealed class SqlServerTimeSpanTypeMapping : TimeSpanTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerTimeSpanTypeMapping(parameters);
 
-    protected override void ConfigureParameter(DbParameter parameter)
+    protected override object NormalizeProviderValue(object providerValue)
     {
-        if (parameter.Value is System.TimeSpan value)
-        {
-            EnsureInRange(value);
-        }
-    }
-
-    protected override string GenerateNonNullSqlLiteral(object value)
-    {
-        var span = (System.TimeSpan)value;
-        EnsureInRange(span);
-        return "'" + System.TimeOnly.FromTimeSpan(span).ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) + "'";
-    }
-
-    private void EnsureInRange(System.TimeSpan value)
-    {
-        if (value < System.TimeSpan.Zero || value.Ticks >= System.TimeSpan.TicksPerDay)
+        if (providerValue is System.TimeSpan value && (value < System.TimeSpan.Zero || value.Ticks >= System.TimeSpan.TicksPerDay))
         {
             throw new InvalidOperationException(
                 $"EF Micro: a TimeSpan of {(value < System.TimeSpan.Zero ? "less than zero" : "24 hours or more")} cannot be sent to SQL Server's '{StoreType}' type, "
                 + "which holds 00:00:00 to 23:59:59.9999999. Store longer or negative durations in another column type (for example ticks in a bigint, "
                 + "with a value converter), or compare with a value in range.");
         }
+
+        return providerValue;
     }
+
+    protected override string GenerateNonNullSqlLiteral(object value)
+        => "'" + System.TimeOnly.FromTimeSpan((System.TimeSpan)value).ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) + "'";
 }

@@ -126,7 +126,12 @@ internal sealed class NpgsqlByteArrayTypeMapping : ByteArrayTypeMapping
     protected override string GenerateNonNullSqlLiteral(object value) => $"'\\x{Convert.ToHexString((byte[])value)}'::bytea";
 }
 
-/// <summary><c>timestamp with time zone</c>; Npgsql requires UTC <see cref="DateTime"/> values.</summary>
+/// <summary>
+/// <c>timestamp with time zone</c> stores an instant, and Npgsql writes only UTC <see cref="DateTime"/> values (D-23):
+/// UTC values are sent as they are, Local values as the same instant in UTC, and Unspecified values are refused with
+/// <see cref="InvalidOperationException"/> (the instant is ambiguous). The rule applies to every path that sends a value:
+/// parameters, list <c>Contains</c> arrays, literals, writes and <c>ToQueryString</c>. Values read back have Kind=Utc.
+/// </summary>
 [Experimental("EFMICRO001")]
 internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
 {
@@ -142,36 +147,31 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters);
 
-    /// <summary>
-    /// <c>timestamptz</c> stores an instant and Npgsql accepts only UTC values: a Local value is sent as the same instant
-    /// in UTC; an Unspecified one is rejected by Npgsql (the instant is ambiguous).
-    /// </summary>
     protected override void ConfigureParameter(DbParameter parameter)
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
             npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
-            if (npgsqlParameter.Value is DateTime { Kind: DateTimeKind.Local } local)
-            {
-                npgsqlParameter.Value = local.ToUniversalTime();
-            }
         }
     }
 
-    /// <summary>The same rules as parameters: UTC as is, Local converted to UTC, Unspecified rejected.</summary>
-    protected override string GenerateNonNullSqlLiteral(object value)
-    {
-        var dateTime = (DateTime)value;
-        dateTime = dateTime.Kind switch
+    protected override object NormalizeProviderValue(object providerValue)
+        => providerValue is DateTime dateTime ? ToUtc(dateTime, StoreType) : providerValue;
+
+    /// <summary>UTC as is, Local converted to UTC, Unspecified refused.</summary>
+    internal static DateTime ToUtc(DateTime value, string storeType)
+        => value.Kind switch
         {
-            DateTimeKind.Utc => dateTime,
-            DateTimeKind.Local => dateTime.ToUniversalTime(),
+            DateTimeKind.Utc => value,
+            DateTimeKind.Local => value.ToUniversalTime(),
             _ => throw new InvalidOperationException(
-                $"EF Micro: the DateTime {dateTime.ToString("O", CultureInfo.InvariantCulture)} has Kind=Unspecified, but PostgreSQL's 'timestamp with time zone' stores an instant and only UTC values are supported. "
-                + "Use DateTime.SpecifyKind(value, DateTimeKind.Utc) or value.ToUniversalTime()."),
+                $"EF Micro: a DateTime with Kind=Unspecified cannot be sent to PostgreSQL's '{storeType}' type, which stores an instant: only UTC values "
+                + "(and Local values, which are converted to UTC) are supported. Use DateTime.SpecifyKind(value, DateTimeKind.Utc) or value.ToUniversalTime(), "
+                + "or map the property to 'timestamp without time zone' (HasColumnType) to store local date-times."),
         };
-        return $"TIMESTAMPTZ '{dateTime.ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
-    }
+
+    protected override string GenerateNonNullSqlLiteral(object value)
+        => $"TIMESTAMPTZ '{((DateTime)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture)}Z'";
 }
 
 [Experimental("EFMICRO001")]
@@ -189,22 +189,20 @@ internal sealed class NpgsqlDateTimeOffsetTypeMapping : DateTimeOffsetTypeMappin
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeOffsetTypeMapping(parameters);
 
-    /// <summary>
-    /// <c>timestamptz</c> stores an instant, and Npgsql only accepts offset 0: values with another offset are sent as the
-    /// same instant in UTC, so comparisons and writes keep their meaning (values read back have offset 0).
-    /// </summary>
     protected override void ConfigureParameter(DbParameter parameter)
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
             npgsqlParameter.NpgsqlDbType = NpgsqlDbType.TimestampTz;
         }
-
-        if (parameter.Value is DateTimeOffset { Offset.Ticks: not 0 } value)
-        {
-            parameter.Value = value.ToUniversalTime();
-        }
     }
+
+    /// <summary>
+    /// <c>timestamptz</c> stores an instant, and Npgsql only accepts offset 0: values with another offset are sent as the
+    /// same instant in UTC, so comparisons and writes keep their meaning (values read back have offset 0).
+    /// </summary>
+    protected override object NormalizeProviderValue(object providerValue)
+        => providerValue is DateTimeOffset { Offset.Ticks: not 0 } value ? value.ToUniversalTime() : providerValue;
 
     protected override string GenerateNonNullSqlLiteral(object value)
         => $"TIMESTAMPTZ '{((DateTimeOffset)value).ToString("yyyy-MM-dd HH:mm:ss.FFFFFFzzz", CultureInfo.InvariantCulture)}'";
