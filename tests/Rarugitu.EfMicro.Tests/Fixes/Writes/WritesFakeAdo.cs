@@ -169,11 +169,59 @@ public class WritesUnitPlain
     public string Name { get; set; } = "";
 }
 
+public class WritesUnitCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public bool IsBlocked { get; set; }
+
+    public bool IsDeleted { get; set; }
+
+    public List<WritesUnitOrder> Orders { get; set; } = [];
+}
+
+public class WritesUnitOrder
+{
+    public int Id { get; set; }
+
+    public int CustomerId { get; set; }
+
+    public WritesUnitCustomer? Customer { get; set; }
+
+    public string? Note { get; set; }
+
+    public int Total { get; set; }
+}
+
+/// <summary>An optional navigation (LEFT JOIN).</summary>
+public class WritesUnitNote
+{
+    public int Id { get; set; }
+
+    public int? CustomerId { get; set; }
+
+    public WritesUnitCustomer? Customer { get; set; }
+
+    public string? Text { get; set; }
+}
+
 public sealed class WritesUnitContext(MicroContextOptions options) : MicroContext(options)
 {
+    public MicroSet<WritesUnitNote> Notes { get; set; } = null!;
+
     public MicroSet<WritesUnitVersioned> Versioned { get; set; } = null!;
 
     public MicroSet<WritesUnitPlain> Plain { get; set; } = null!;
+
+    public MicroSet<WritesUnitCustomer> Customers { get; set; } = null!;
+
+    public MicroSet<WritesUnitOrder> Orders { get; set; } = null!;
+
+    /// <summary>A context for SQL generation only.</summary>
+    public static WritesUnitContext Sql(bool sqlServer)
+        => new(sqlServer ? new MicroContextOptionsBuilder().UseSqlServer("Server=unused").Options : new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
 
     public static WritesUnitContext Create(WritesFakeConnection connection, bool sqlServer, bool sensitive = false)
     {
@@ -194,4 +242,18 @@ public sealed class WritesUnitContext(MicroContextOptions options) : MicroContex
 
         return new WritesUnitContext(builder.Options);
     }
+}
+
+/// <summary>Customers with a global query filter (joins to them become derived tables).</summary>
+public sealed class WritesUnitFilteredContext(MicroContextOptions options) : MicroContext(options)
+{
+    public MicroSet<WritesUnitCustomer> Customers { get; set; } = null!;
+
+    public MicroSet<WritesUnitOrder> Orders { get; set; } = null!;
+
+    public static WritesUnitFilteredContext Sql(bool sqlServer)
+        => new(sqlServer ? new MicroContextOptionsBuilder().UseSqlServer("Server=unused").Options : new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+        => modelBuilder.Entity<WritesUnitCustomer>().HasQueryFilter("NotDeleted", c => !c.IsDeleted);
 }

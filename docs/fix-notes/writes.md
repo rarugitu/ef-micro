@@ -23,3 +23,20 @@ Doc changes the docs agent must make, the behavior decisions taken, and differen
 - **CI only:** `SqlServerRowCountIntegrationTests` (NOCOUNT connection: stale update/delete throw, set-based counts;
   AFTER UPDATE/DELETE trigger without `HasTrigger` that writes a log row: stale update/delete throw, set-based writes
   return only their own rows).
+
+## W-5 Derived tables in ExecuteUpdate/ExecuteDelete
+
+- **Fix:** `QuerySqlGenerator.Generate` renders write commands with the source tables at "top-level FROM" depth, so a
+  derived table joined into `UPDATE … FROM` / `DELETE … USING` (PostgreSQL) or `INNER JOIN` (SQL Server) is
+  parenthesised and aliased. Covers an explicit `Join(db.X.Where(…))` and a joined entity type with a global query
+  filter.
+- **Message:** when `SetProperty` values read other tables but the query needs the key-subquery form, the error now
+  names the actual reason (paging, DISTINCT, GROUP BY, an outer/lateral join, or a source other than the table) instead
+  of always "paging, DISTINCT or optional navigations".
+- `SetProperty(o => o.Note, o => o.Customer.Name)` with a *required* navigation to a filtered entity still fails today
+  because that navigation is joined as LEFT JOIN (review task Q-8, owned by the qexpr agent); the error now says "an outer
+  or lateral join". Once Q-8 makes it an inner join, the update works through the fixed derived-table rendering
+  (`ExecuteUpdate_with_a_value_from_a_filtered_navigation_works_or_names_the_real_reason` accepts both states).
+- **Docs:** none required beyond PRD WRT-5 ("work on any query") staying true for inner joins; the docs agent may add to
+  the ExecuteUpdate docs that values from navigations need a query of `Where` and inner joins only (no paging,
+  DISTINCT, GROUP BY or optional navigations).

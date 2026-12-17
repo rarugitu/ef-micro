@@ -91,8 +91,8 @@ internal sealed partial class QueryTranslator
             {
                 throw TranslationErrors.Untranslatable(
                     command,
-                    $"{operation} values cannot use navigations when the query uses paging, DISTINCT or optional navigations.",
-                    "Use values computed from the updated row or parameters only, or simplify the query.");
+                    $"{operation} values can read other tables (navigations, joins) only when the query uses Where and inner joins, but this query uses {DescribeNonSimpleQuery(select, entity, entityType)}.",
+                    "Use values computed from the updated row or parameters only, or rewrite the query with Where and inner joins (for example an explicit Join instead of an optional navigation).");
             }
 
             rebased.Add(new ColumnValueSetter(column.WithTableAlias(alias), remapper.Visit(value)!));
@@ -127,6 +127,38 @@ internal sealed partial class QueryTranslator
 
         var targetSource = new SelectExpression([], [table], predicate);
         return setters is null ? new DeleteFromQueryCommand(table, targetSource) : new UpdateFromQueryCommand(table, targetSource, rebased);
+    }
+
+    /// <summary>Why a write query is not "simple" (only Where and inner joins on the target table), for error messages.</summary>
+    private static string DescribeNonSimpleQuery(SelectExpression select, EntityBinding entity, IEntityType entityType)
+    {
+        var reasons = new List<string>();
+        if (select.Limit is not null || select.Offset is not null)
+        {
+            reasons.Add("paging (Skip/Take)");
+        }
+
+        if (select.IsDistinct)
+        {
+            reasons.Add("DISTINCT");
+        }
+
+        if (select.GroupBy.Count > 0)
+        {
+            reasons.Add("GROUP BY");
+        }
+
+        if (select.Tables.Skip(1).Any(t => t is JoinExpression { JoinType: not (JoinType.Inner or JoinType.Cross) }))
+        {
+            reasons.Add("an outer or lateral join (e.g. LEFT JOIN for an optional navigation)");
+        }
+
+        if (select.Tables.Count == 0 || select.Tables[0] is not TableExpression first || first.Name != entityType.TableName || !IsOwnTable(entity, first.Alias!))
+        {
+            reasons.Add($"a source other than the '{entityType.TableName}' table itself");
+        }
+
+        return reasons.Count == 0 ? "a shape that needs a key subquery" : string.Join(" and ", reasons);
     }
 
     private static bool IsOwnColumn(EntityBinding entity, ColumnExpression column)

@@ -109,7 +109,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         _parameterNames.Clear();
         _collectionParameters = null;
         _indent = 0;
-        _selectDepth = 0;
+
+        // A write command's source tables render like the FROM clause of a top-level SELECT, so derived tables joined
+        // into ExecuteUpdate/ExecuteDelete are parenthesised and aliased like nested ones (W-5).
+        _selectDepth = node is SqlCommandExpression ? 1 : 0;
         ParameterValues = parameterValues;
         try
         {
