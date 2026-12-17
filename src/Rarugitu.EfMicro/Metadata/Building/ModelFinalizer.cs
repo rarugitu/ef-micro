@@ -405,20 +405,55 @@ internal sealed class ModelFinalizer
                             && NavigationTargetType(m.ClrType) == entityType.ClrType
                             && (m.GetAttribute<InversePropertyAttribute>() is not { } attribute || attribute.Property == navigation.Name))
                 .ToList();
-            var sameDirection = entityType.Members.Count(m => m.Kind == MemberKind.Navigation
-                                                              && !_consumedNavigations.Contains((entityType, m.Name))
-                                                              && NavigationTargetType(m.ClrType) == target.ClrType
-                                                              && m.GetAttribute<InversePropertyAttribute>() is null);
-            if (candidates.Count == 1 && sameDirection == 1)
+
+            // M-9: an [InverseProperty] on the other side that names this navigation pairs them, whatever else is there.
+            var claimed = candidates.Where(m => m.GetAttribute<InversePropertyAttribute>()?.Property == navigation.Name).ToList();
+
+            // Navigations in this direction that convention would have to pair too. A self-referencing type has both
+            // directions in one list: the inverse candidates are not counted again, and neither are navigations that
+            // an [InverseProperty] on the other side already claims.
+            var sameDirection = entityType.Members
+                .Where(m => m.Kind == MemberKind.Navigation
+                            && !_consumedNavigations.Contains((entityType, m.Name))
+                            && NavigationTargetType(m.ClrType) == target.ClrType
+                            && m.GetAttribute<InversePropertyAttribute>() is null
+                            && !candidates.Contains(m)
+                            && !target.Members.Any(o => o.Kind == MemberKind.Navigation
+                                                        && NavigationTargetType(o.ClrType) == entityType.ClrType
+                                                        && o.GetAttribute<InversePropertyAttribute>()?.Property == m.Name))
+                .ToList();
+            if (!sameDirection.Contains(navigation))
+            {
+                sameDirection.Add(navigation);
+            }
+
+            if (claimed.Count == 1)
+            {
+                inverse = claimed[0];
+            }
+            else if (candidates.Count == 1 && sameDirection.Count == 1)
             {
                 inverse = candidates[0];
             }
-            else if (candidates.Count > 0 && (candidates.Count > 1 || sameDirection > 1))
+            else if (candidates.Count > 0 && (candidates.Count > 1 || sameDirection.Count > 1))
             {
                 _errors.Add(
                     $"The navigation '{entityType.DisplayName}.{navigation.Name}' has an ambiguous inverse on '{target.DisplayName}' "
-                    + $"({string.Join(", ", candidates.Select(c => c.Name))}). Use [InverseProperty] or configure the relationship with HasOne/HasMany.");
-                _consumedNavigations.Add((entityType, navigation.Name));
+                    + $"({string.Join(", ", candidates.Select(c => c.Name))})"
+                    + (sameDirection.Count > 1 ? $"; '{entityType.DisplayName}' has {sameDirection.Count} navigations to '{target.DisplayName}' ({string.Join(", ", sameDirection.Select(c => c.Name))})" : string.Empty)
+                    + ". Use [InverseProperty] or configure the relationship with HasOne/HasMany.");
+
+                // The navigations involved are reported here, not again as relationships without a foreign key.
+                foreach (var involved in sameDirection)
+                {
+                    _consumedNavigations.Add((entityType, involved.Name));
+                }
+
+                foreach (var involved in candidates)
+                {
+                    _consumedNavigations.Add((target, involved.Name));
+                }
+
                 return;
             }
         }
@@ -650,6 +685,7 @@ internal sealed class ModelFinalizer
         prefixes.Add(principal.ClrType.Name);
 
         string? taken = null;
+        string? primaryKeyMatch = null;
         foreach (var prefix in prefixes)
         {
             var result = new List<Property>();
@@ -684,6 +720,7 @@ internal sealed class ModelFinalizer
 
             if (!configuration.IsUnique && dependent.PrimaryKeyInternal is { } dependentKey && dependentKey.PropertyList.SequenceEqual(result))
             {
+                primaryKeyMatch ??= string.Join(", ", result.Select(p => p.Name));
                 continue;
             }
 
@@ -695,11 +732,15 @@ internal sealed class ModelFinalizer
             var expected = principalKey.PropertyList.Count == 1
                 ? $"'{(configuration.DependentToPrincipal ?? principal.ClrType.Name) + principalKey.PropertyList[0].Name}'"
                 : "properties matching the principal key";
+            // M-9: when the only match is the dependent's primary key, say so instead of asking to add it.
+            var advice = primaryKeyMatch is not null
+                ? $"'{dependent.DisplayName}.{primaryKeyMatch}' matches by name but is the primary key of '{dependent.DisplayName}', which cannot also be the foreign key of a one-to-many relationship (each principal could have only one dependent): "
+                  + "add a separate foreign key property and configure it with HasForeignKey or [ForeignKey], or configure a one-to-one relationship."
+                : $"add {expected} to '{dependent.DisplayName}', or configure it with HasForeignKey or [ForeignKey].";
             _errors.Add(
                 $"The relationship between '{dependent.DisplayName}' and '{principal.DisplayName}'"
                 + (configuration.DependentToPrincipal is { } n ? $" (navigation '{dependent.DisplayName}.{n}')" : configuration.PrincipalToDependent is { } p ? $" (navigation '{principal.DisplayName}.{p}')" : string.Empty)
-                + $" has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): add {expected} to '{dependent.DisplayName}', "
-                + "or configure it with HasForeignKey or [ForeignKey]."
+                + $" has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): {advice}"
                 + (taken is null ? string.Empty : $" ('{dependent.DisplayName}.{taken}' matches by name but is the foreign key of another navigation to '{principal.DisplayName}'; a foreign key property is not shared by convention.)"));
         }
 

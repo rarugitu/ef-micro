@@ -116,3 +116,22 @@ belong in PRD §11.
   keeps a seen-set). Not re-run on the old code: the repro exhausts memory, which is unsafe on the shared machine.
 - **Docs:** VAL-1: "complex types can nest, but not recursively (a complex type cannot contain itself, directly or
   through another complex type)". EF Core does not support recursive complex types either.
+
+## M-9 Self-referencing relationship not paired by convention
+
+- **Fix (`ModelFinalizer.DiscoverRelationship`):**
+  - Self-reference: when counting the navigations "in the same direction" that convention would also have to pair,
+    the inverse candidates are no longer counted again (in a self-referencing type both directions are in one list),
+    so `Employee { int? ManagerId; Employee? Manager; List<Employee> Reports; }` pairs Manager/Reports into one
+    relationship with FK `ManagerId`, as in EF Core.
+  - `[InverseProperty]` on one side only: a candidate on the other side whose `[InverseProperty]` names the
+    navigation pairs with it directly, and navigations already claimed that way are not counted as competitors
+    (`Post { Author; Editor }` with `[InverseProperty]` only on `Person.Authored`/`Person.Edited`).
+  - A genuinely ambiguous case reports one error that lists the candidates (and the competing navigations in the same
+    direction); all navigations involved are consumed, so there is no follow-up "add 'EmployeeId'" error.
+  - A one-to-many whose only name match is the dependent's primary key now says so ("'Child.ParentId' matches by name
+    but is the primary key of 'Child', which cannot also be the foreign key of a one-to-many relationship ... add a
+    separate foreign key property ..., or configure a one-to-one relationship") instead of asking to add the
+    existing property.
+- **Docs:** REL-1 / README relationships: self-referencing relationships (`Manager`/`Reports`) are discovered by
+  convention; `[InverseProperty]` may be put on either side. Same as EF Core.
