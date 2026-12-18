@@ -51,7 +51,7 @@ The `publish` job runs only after `ci` passes, only in `rarugitu/ef-micro` (fork
 - **a push to `main`** (a merged PR): publishes the prerelease, e.g. `10.0.1-alpha.0.3`;
 - **a `v*` tag** whose commit is on `main`: publishes that exact version. A tag on another branch, or a tag that isn't a valid version, fails the job.
 
-The job's `if:` condition skips publishing for pull requests and other branches. That condition is part of the workflow file, so a branch that edits the workflow can change it: only the `nuget` environment's deployment restriction (see [One-time setup](#one-time-setup)) keeps other branches from publishing. Until that restriction is configured, "other branches never publish" holds only for unmodified workflows.
+The job's `if:` condition skips publishing for pull requests and other branches. That condition is part of the workflow file, so a branch that edits the workflow can change it: only the `nuget` environment's deployment restriction (see [One-time setup](#one-time-setup)) keeps other branches from publishing. The restriction is in place (checked 2026-12-18); without it, "other branches never publish" would hold only for unmodified workflows.
 
 Runs on `main` are never cancelled, but a newer queued `main` run replaces an older one that is still pending (one concurrency group per ref), so when several merges land at once only the latest queued commit gets a prerelease.
 
@@ -76,17 +76,17 @@ Use a lower-case `v`: MinVer also accepts `V10.0.0`, which a `v*` tag ruleset do
 
 ## One-time setup
 
-All of these are required. **Status (2026-12-17):** the `nuget` environment restriction and its reviewers are not configured yet (no protection rules, no deployment branch policy); until they are, a branch that edits the workflow can reach the `nuget` environment and its `id-token: write` permission.
+All of these are required unless marked optional. **Status (2026-12-18):** the `nuget` environment is restricted to `main` and `v*` tags, the nuget.org policy names the `nuget` environment, and the `v*` tag rulesets are active. Still open: the tag rulesets don't cover `V*`.
 
 - **`nuget` environment protection** (repository admin, *Settings → Environments → nuget*):
   - *Deployment branches and tags*: "Selected branches and tags", allowing only the `main` branch and tags matching `v*`.
-  - *Required reviewers*: at least one maintainer, who approves each publish.
+  - *Required reviewers* (optional, not configured): `main` already needs a code owner's approval and only admins can create `v*` tags. A reviewer here would also have to approve the prerelease of every merge to `main`.
 
   Trusted Publishing names this environment, so this restriction decides which refs can get a nuget.org API key. The `github.repository` check in the workflow only keeps forks out.
 - **nuget.org Trusted Publishing** (no API key stored anywhere): on nuget.org, under *Trusted Publishing*, add a GitHub Actions policy:
   - Repository owner: `rarugitu`
   - Repository: `ef-micro`
   - Workflow file: `ci.yml`
-  - Environment: `nuget`
+  - Environment: `nuget` (required: if it is empty, a branch can drop `environment: nuget` from the workflow and bypass the restriction above)
 - **Repository variable** `NUGET_USER`: the nuget.org account name (profile name, not email) that owns the policy. *Settings → Secrets and variables → Actions → Variables.*
 - **Tag ruleset**: allow only maintainers to create, update or delete `v*` tags. Add `V*` too (MinVer accepts upper-case tags).

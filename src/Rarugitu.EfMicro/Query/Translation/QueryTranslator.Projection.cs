@@ -18,7 +18,7 @@ internal sealed partial class QueryTranslator
 
             case CollectionNavigationBinding navigation:
             {
-                var query = CreateNavigationQuery(navigation.Parent, navigation.Navigation);
+                var query = CreateNavigationQuery(navigation);
                 return new CollectionBinding(query, navigation.Type, query.ElementType, null);
             }
 

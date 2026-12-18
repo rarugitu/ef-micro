@@ -76,6 +76,6 @@ public sealed class CSharpResultSqlTests
         var sql = db.Nums.Select(n => n.Name.IndexOf(value)).ToQueryString();
 
         // CHARINDEX over nvarchar(max) is bigint: cast back to int, the type read.
-        Assert.Contains("WHEN DATALENGTH(@__value_0) = 0 THEN 0\n    ELSE CAST(CHARINDEX(@__value_0, [q].[Name]) AS int) - 1", sql);
+        Assert.Contains("DATALENGTH(@__value_0) = 0 THEN 0\n    ELSE CAST(CHARINDEX(@__value_0, [q].[Name]) AS int) - 1", sql);
     }
 }

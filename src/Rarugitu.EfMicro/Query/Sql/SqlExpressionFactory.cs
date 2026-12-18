@@ -234,7 +234,11 @@ public class SqlExpressionFactory
         }
 
         var doubleMapping = TypeMappingSource.GetMapping(typeof(double));
-        var argument = operandType == typeof(double) ? operand : Convert(operand, typeof(double), doubleMapping);
+        var argument = operandType == typeof(double)
+            ? operand
+            : operand is SqlTemplateExpression { Template: "DISTINCT {0}" } distinct // AVG(DISTINCT CAST(x AS …)), not AVG(CAST(DISTINCT x AS …))
+                ? new SqlTemplateExpression(distinct.Template, [Convert(distinct.Arguments[0], typeof(double), doubleMapping)], typeof(double), doubleMapping)
+                : Convert(operand, typeof(double), doubleMapping);
         SqlExpression average = Function("AVG", [argument], typeof(double), doubleMapping);
         if (resultUnderlying == typeof(float))
         {

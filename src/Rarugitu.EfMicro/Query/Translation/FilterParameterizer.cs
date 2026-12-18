@@ -17,9 +17,11 @@ internal sealed class FilterParameterizer : ExpressionVisitor
     private readonly HashSet<Expression> _evaluatable;
     private readonly QueryCompilationContext _context;
     private readonly Func<int> _nextIndex;
+    private readonly Expression _filter;
 
-    private FilterParameterizer(HashSet<Expression> evaluatable, QueryCompilationContext context, Func<int> nextIndex)
+    private FilterParameterizer(Expression filter, HashSet<Expression> evaluatable, QueryCompilationContext context, Func<int> nextIndex)
     {
+        _filter = filter;
         _evaluatable = evaluatable;
         _context = context;
         _nextIndex = nextIndex;
@@ -29,7 +31,7 @@ internal sealed class FilterParameterizer : ExpressionVisitor
     {
         var nominator = new ParameterExtractor.Nominator();
         nominator.Visit(filter.Body);
-        var body = new FilterParameterizer(nominator.Evaluatable, context, nextIndex).Visit(filter.Body)!;
+        var body = new FilterParameterizer(filter.Body, nominator.Evaluatable, context, nextIndex).Visit(filter.Body)!;
         return Expression.Lambda(filter.Type, body, filter.Parameters);
     }
 
@@ -48,8 +50,21 @@ internal sealed class FilterParameterizer : ExpressionVisitor
 
         var name = $"__ef_filter_{ParameterExtractor.NameFor(node)}_{_nextIndex()}";
         var compute = Compile(node);
-        _context.RuntimeParameters.TryAdd(name, new RuntimeParameter(name, (executing, _) => compute(executing)));
+        _context.RuntimeParameters.TryAdd(name, new RuntimeParameter(name, (executing, _) => Evaluate(compute, node, executing)));
         return new QueryParameterExpression(name, node.Type);
+    }
+
+    /// <summary>A value C# would not evaluate (<c>TenantId == null || e.TenantId == TenantId.Value</c>) is null when computing it throws.</summary>
+    private object? Evaluate(Func<MicroContext, object?> compute, Expression node, MicroContext executing)
+    {
+        try
+        {
+            return compute(executing);
+        }
+        catch (Exception) when (ParameterExtractor.IsSkipped(_filter, node, executing))
+        {
+            return null;
+        }
     }
 
     /// <summary>Compiles the captured subtree with every context constant replaced by the executing context.</summary>

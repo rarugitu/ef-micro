@@ -9,6 +9,7 @@
     <Project Path="tests/Rarugitu.EfMicro.Tests/Rarugitu.EfMicro.Tests.csproj" />
     <Project Path="tests/Rarugitu.EfMicro.IntegrationTests/Rarugitu.EfMicro.IntegrationTests.csproj" />
     <Project Path="tests/Rarugitu.EfMicro.Generator.Tests/Rarugitu.EfMicro.Generator.Tests.csproj" />
+    <Project Path="tests/Rarugitu.EfMicro.NorthwindTests/Rarugitu.EfMicro.NorthwindTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Rarugitu.EfMicro.AotSample/Rarugitu.EfMicro.AotSample.csproj" />

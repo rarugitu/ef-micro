@@ -84,6 +84,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
                 "Minute" => DatePart("minute", instance, f),
                 "Second" => DatePart("second", instance, f),
                 "Millisecond" => DatePart("millisecond", instance, f),
+                "Microsecond" => DatePart("microsecond", instance, f, " % 1000"),
+                "Nanosecond" => DatePart("nanosecond", instance, f, " % 1000"),
                 "DayOfYear" => DatePart("dayofyear", instance, f),
                 "DayOfWeek" => new SqlTemplateExpression("(DATEPART(weekday, {0}) + @@DATEFIRST - 1) % 7", [instance], typeof(DayOfWeek), f.TypeMappingSource.GetMapping(typeof(DayOfWeek))),
                 "Date" when type == typeof(DateTime) => new SqlTemplateExpression("CONVERT(date, {0})", [instance], typeof(DateTime), instance.TypeMapping),
@@ -96,8 +98,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
         return null;
     }
 
-    private static SqlExpression DatePart(string part, SqlExpression instance, SqlExpressionFactory f)
-        => new SqlTemplateExpression("DATEPART(" + part + ", {0})", [instance], typeof(int), f.TypeMappingSource.GetMapping(typeof(int)));
+    private static SqlExpression DatePart(string part, SqlExpression instance, SqlExpressionFactory f, string suffix = "")
+        => new SqlTemplateExpression("DATEPART(" + part + ", {0})" + suffix, [instance], typeof(int), f.TypeMappingSource.GetMapping(typeof(int)));
 
     private static SqlExpression? TranslateDateAdd(SqlExpression instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
     {
@@ -114,6 +116,12 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
         };
         if (part is null || arguments.Count != 1)
         {
+            return null;
+        }
+
+        if (arguments[0] is SqlConstantExpression { Value: double outOfRange } && Math.Abs(outOfRange) > int.MaxValue)
+        {
+            // DATEADD takes an int. As in EF Core, the final projection computes it on the client.
             return null;
         }
 
@@ -192,7 +200,9 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             {
                 if (arguments[0] is SqlConstantExpression { Value: "" })
                 {
-                    return f.Constant(0, typeof(int));
+                    return instance is ColumnExpression { IsNullable: false }
+                        ? f.Constant(0, typeof(int))
+                        : f.Case([new CaseWhenClause(f.IsNotNull(instance), f.Constant(0, typeof(int)))], null);
                 }
 
                 var value = f.ApplyTypeMapping(arguments[0], mapping)!;
@@ -211,7 +221,7 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
                 // IndexOf("") is 0, but CHARINDEX('', x) is 0 (not found). DATALENGTH, because '' = ' ' in T-SQL.
                 var empty = f.Equal(f.Function("DATALENGTH", [value], typeof(int)), f.Constant(0, typeof(int)));
-                return f.Case([new CaseWhenClause(empty, f.Constant(0, typeof(int)))], index);
+                return f.Case([new CaseWhenClause(f.AndAlso(f.IsNotNull(instance), empty), f.Constant(0, typeof(int)))], index);
             }
 
             default:

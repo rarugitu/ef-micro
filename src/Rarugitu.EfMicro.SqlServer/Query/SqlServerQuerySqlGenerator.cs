@@ -91,8 +91,103 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             return;
         }
 
-        base.GenerateOrderings(node);
+        if (node.Orderings.Count == 0)
+        {
+            return;
+        }
+
+        // SQL Server rejects an ORDER BY with a constant ("CASE WHEN 0 = 1 …" counts as one) or with the same expression
+        // twice. Neither changes the order, so they are left out.
+        var start = Sql.Length;
+        AppendLine();
+        Append("ORDER BY ");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ordering in node.Orderings)
+        {
+            var itemStart = Sql.Length;
+            if (seen.Count > 0)
+            {
+                Append(", ");
+            }
+
+            var expressionStart = Sql.Length;
+            Visit(ordering.Expression);
+            var text = Sql.ToString(expressionStart, Sql.Length - expressionStart);
+
+            // A value made only of literals and parameters names no column. IN is judged by its text: an empty list is 0 = 1.
+            if ((IsMadeOfValues(ordering.Expression) && !text.Contains('[', StringComparison.Ordinal)) || !seen.Add(text))
+            {
+                Sql.Length = itemStart;
+            }
+            else if (!ordering.IsAscending)
+            {
+                Append(" DESC");
+            }
+        }
+
+        if (seen.Count == 0)
+        {
+            if (node.IsDistinct && node.Offset is null)
+            {
+                Sql.Length = start;
+            }
+            else
+            {
+                Append("(SELECT 1)");
+            }
+        }
     }
+
+    private static bool IsMadeOfValues(SqlExpression? expression)
+        => expression switch
+        {
+            null or SqlConstantExpression or SqlParameterExpression => true,
+            InExpression { Subquery: null } => true,
+            SqlUnaryExpression unary => IsMadeOfValues(unary.Operand),
+            SqlBinaryExpression binary => IsMadeOfValues(binary.Left) && IsMadeOfValues(binary.Right),
+            CaseExpression @case => IsMadeOfValues(@case.Operand) && IsMadeOfValues(@case.ElseResult)
+                && @case.WhenClauses.All(c => IsMadeOfValues(c.Test) && IsMadeOfValues(c.Result)),
+            _ => false,
+        };
+
+    protected override SqlExpression VisitProjection(ProjectionExpression node)
+        => base.VisitProjection(NeedsType(node.Expression, isOnlyValue: true) ? new ProjectionExpression(WithType(node.Expression), node.Alias) : node);
+
+    /// <summary>
+    /// <c>CASE … ELSE CASE … END END</c> is written as one CASE (SQL Server allows 10 levels), and literals that decide the
+    /// type of the result are cast to it.
+    /// </summary>
+    protected override SqlExpression VisitCase(CaseExpression node)
+    {
+        var clauses = node.WhenClauses.ToList();
+        var elseResult = node.ElseResult;
+        while (node.Operand is null && elseResult is CaseExpression { Operand: null } nested)
+        {
+            clauses.AddRange(nested.WhenClauses);
+            elseResult = nested.ElseResult;
+        }
+
+        var onlyLiterals = clauses.Select(c => c.Result).Append(elseResult).All(r => r is null or SqlConstantExpression);
+        SqlExpression? Typed(SqlExpression? result) => NeedsType(result, onlyLiterals) ? WithType(result!) : result;
+        base.VisitCase(new CaseExpression(
+            node.Operand,
+            clauses.Select(c => new CaseWhenClause(c.Test, Typed(c.Result)!)).ToList(),
+            Typed(elseResult),
+            node.Type,
+            node.TypeMapping));
+        return node;
+    }
+
+    /// <summary>
+    /// Whether a number literal must be cast to have its type: SQL Server reads <c>1</c> as an <c>int</c>, which SqlClient
+    /// does not return as a byte, short, float or long. A long needs it only when no other value makes the result a bigint.
+    /// </summary>
+    private static bool NeedsType(SqlExpression? expression, bool isOnlyValue)
+        => expression is SqlConstantExpression { Value: not null, TypeMapping.ProviderClrType: var type }
+           && (type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort) || type == typeof(float)
+               || (type == typeof(long) && isOnlyValue));
+
+    private static SqlUnaryExpression WithType(SqlExpression literal) => new(SqlUnaryOperator.Convert, literal, literal.Type, literal.TypeMapping);
 
     protected override void GenerateLimitOffset(SelectExpression node)
     {
@@ -140,6 +235,11 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         if (node.Name == "COUNT" && node.Type == typeof(long) && node.Schema is null)
         {
             return base.VisitFunction(new SqlFunctionExpression("COUNT_BIG", node.Arguments, node.Type, node.TypeMapping, isNullable: node.IsNullable));
+        }
+
+        if (node.Name is "SUM" or "MIN" or "MAX" && node.Schema is null && node.Arguments is [var argument] && NeedsType(argument, isOnlyValue: true))
+        {
+            return base.VisitFunction(node.Update([WithType(argument)]));
         }
 
         return base.VisitFunction(node);

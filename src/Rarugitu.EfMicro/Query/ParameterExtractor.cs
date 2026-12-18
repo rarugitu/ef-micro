@@ -17,9 +17,11 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     private readonly Dictionary<string, object?> _values;
     private readonly List<(Expression Node, Expression? Inlined)>? _sources;
     private readonly TagCount _tags;
+    private readonly Expression _query;
 
-    private ParameterExtractor(MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
+    private ParameterExtractor(Expression query, MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
     {
+        _query = query;
         _context = context;
         _evaluatable = evaluatable;
         _values = values;
@@ -39,7 +41,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     {
         var nominator = new Nominator();
         nominator.Visit(query);
-        var extractor = new ParameterExtractor(context, nominator.Evaluatable, values, sources, tags);
+        var extractor = new ParameterExtractor(query, context, nominator.Evaluatable, values, sources, tags);
         return extractor.Visit(query)!;
     }
 
@@ -140,6 +142,16 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(int))]);
         }
 
+        if (IsContainsEntity(node, out var item))
+        {
+            // Queryable.Contains wraps the element in a constant: an entity is a value of the execution, its key can change.
+            var source = Visit(node.Arguments[0])!;
+            _sources?.Add((item, null));
+            var name = $"__p_{NextIndex}";
+            _values[name] = item.Value;
+            return node.Update(null, [source, new QueryParameterExpression(name, item.Type)]);
+        }
+
         if (IsTagWith(node, out var tag))
         {
             // A-2: the text of TagWith is a value, so dynamic tags share one plan; it is never sent as a SQL parameter
@@ -153,6 +165,20 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
 
         return base.VisitMethodCall(node);
+    }
+
+    /// <summary>A <c>query.Contains(entity)</c> call, as <see cref="Queryable"/> builds it.</summary>
+    internal static bool IsContainsEntity(MethodCallExpression node, out ConstantExpression item)
+    {
+        item = null!;
+        if (node.Method.DeclaringType != typeof(Queryable) || node.Method.Name != nameof(Queryable.Contains) || node.Arguments.Count != 2
+            || node.Arguments[1] is not ConstantExpression { Value: not (null or string or System.Collections.IEnumerable) } constant || constant.Type.IsValueType)
+        {
+            return false;
+        }
+
+        item = constant;
+        return true;
     }
 
     /// <summary>A <c>TagWith(source, "text")</c> call, as the query operator builds it.</summary>
@@ -176,7 +202,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
         return convert.Method is null
-               && (from.IsEnum || (from == to && convert.Operand.Type != convert.Type) || (from == typeof(char) && to != typeof(char) && to.IsPrimitive));
+               && ((to == typeof(object) && convert.Operand.Type.IsValueType) || from.IsEnum || (from == to && convert.Operand.Type != convert.Type) || (from == typeof(char) && to != typeof(char) && to.IsPrimitive));
     }
 
     /// <summary>
@@ -199,11 +225,37 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             _ => false,
         };
 
+    /// <summary>
+    /// An operator that runs a query (<c>db.Orders.First(...)</c>, <c>db.Orders.Max(...)</c>) inside another query. It is
+    /// translated as a subquery. Evaluating it as a captured value would run a query of its own, without the navigations
+    /// the rest of the expression reads. Operators over <c>AsQueryable()</c> of a local collection are still evaluated.
+    /// </summary>
+    internal static bool IsTerminalQueryOperator(MethodCallExpression call)
+    {
+        if (call.Method.DeclaringType != typeof(Queryable) || call.Arguments.Count == 0 || typeof(IQueryable).IsAssignableFrom(call.Type))
+        {
+            return false;
+        }
+
+        var source = call.Arguments[0];
+        while (source is MethodCallExpression { Method.DeclaringType: var type, Arguments: { Count: > 0 } arguments } inner && type == typeof(Queryable))
+        {
+            if (inner.Method.Name == nameof(Queryable.AsQueryable))
+            {
+                return false;
+            }
+
+            source = arguments[0];
+        }
+
+        return true;
+    }
+
     private Expression Evaluate(Expression node)
     {
         var source = _sources?.Count ?? 0;
         _sources?.Add((node, null));
-        var value = EvaluateValue(node, _context);
+        var value = EvaluateValue(node, _context, _query);
 
         if (value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
         {
@@ -213,13 +265,40 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             return Extract(queryable.Expression, _context, _values, _sources, _tags);
         }
 
+        if (value is LambdaExpression lambda && typeof(Expression).IsAssignableFrom(node.Type))
+        {
+            // A captured predicate or selector (c.Orders.AsQueryable().Where(isRecent)) is part of the query, not a value.
+            _sources?[source] = (node, lambda);
+            return Expression.Quote(Extract(lambda, _context, _values, _sources, _tags));
+        }
+
         var name = $"__{ParameterName(node)}_{NextIndex}";
         _values[name] = value;
         return new QueryParameterExpression(name, node.Type);
     }
 
+    /// <summary>
+    /// Evaluates a parameter of <paramref name="query"/>. When that throws and C# would not have evaluated the node
+    /// (<c>date == null || o.Date == date.Value</c> with a null <c>date</c>), the value is null: the SQL has the same
+    /// condition, so the parameter has no effect.
+    /// </summary>
+    internal static object? EvaluateValue(Expression node, MicroContext context, Expression query)
+    {
+        try
+        {
+            return ComputeValue(node, context);
+        }
+        catch (Exception) when (IsSkipped(query, node, context))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether C#'s short-circuit operators skip <paramref name="node"/> in <paramref name="query"/> for the captured values.</summary>
+    internal static bool IsSkipped(Expression query, Expression node, MicroContext context) => ShortCircuit.Skips(query, node, context);
+
     /// <summary>Evaluates an evaluatable subtree for <paramref name="context"/>: closure chains directly, anything else compiled (interpreted).</summary>
-    internal static object? EvaluateValue(Expression node, MicroContext context)
+    private static object? ComputeValue(Expression node, MicroContext context)
     {
         if (TryEvaluateFast(node, context, out var fast))
         {
@@ -385,9 +464,109 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
                 // Database functions, and Guid.NewGuid(), which runs per row on the server (QRY-4).
                 MethodCallExpression call => call.Method.DeclaringType == typeof(MicroFunctions)
-                                             || (call.Method.DeclaringType == typeof(Guid) && call.Method.Name == nameof(Guid.NewGuid)),
+                                             || (call.Method.DeclaringType == typeof(Guid) && call.Method.Name == nameof(Guid.NewGuid))
+                                             || IsTerminalQueryOperator(call),
                 _ => false,
             };
+    }
+
+    /// <summary>Finds out whether C#'s short-circuit operators skip a node. Runs only after evaluating the node threw.</summary>
+    private sealed class ShortCircuit : ExpressionVisitor
+    {
+        private readonly Expression _target;
+        private readonly MicroContext _context;
+        private readonly HashSet<Expression> _evaluatable;
+        private bool _skipped;
+        private bool _result;
+
+        private ShortCircuit(Expression target, MicroContext context, HashSet<Expression> evaluatable)
+        {
+            _target = target;
+            _context = context;
+            _evaluatable = evaluatable;
+        }
+
+        public static bool Skips(Expression query, Expression target, MicroContext context)
+        {
+            var nominator = new Nominator();
+            nominator.Visit(query);
+            var finder = new ShortCircuit(target, context, nominator.Evaluatable);
+            finder.Visit(query);
+            return finder._result;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (ReferenceEquals(node, _target))
+            {
+                _result |= _skipped;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            Visit(node.Left);
+            var skipsRight = node.NodeType switch
+            {
+                ExpressionType.OrElse => TryEvaluate(node.Left, out var left) && left is true,
+                ExpressionType.AndAlso => TryEvaluate(node.Left, out var left) && left is false,
+                ExpressionType.Coalesce => TryEvaluate(node.Left, out var left) && left is not null,
+                _ => false,
+            };
+            VisitBranch(node.Right, skipsRight);
+            return node;
+        }
+
+        protected override Expression VisitConditional(ConditionalExpression node)
+        {
+            Visit(node.Test);
+            var known = TryEvaluate(node.Test, out var test);
+            VisitBranch(node.IfTrue, known && test is false);
+            VisitBranch(node.IfFalse, known && test is true);
+            return node;
+        }
+
+        private void VisitBranch(Expression node, bool skipped)
+        {
+            var outer = _skipped;
+            _skipped |= skipped;
+            Visit(node);
+            _skipped = outer;
+        }
+
+        private bool TryEvaluate(Expression node, out object? value)
+        {
+            value = null;
+            if (!_evaluatable.Contains(node))
+            {
+                // A condition that reads rows can still be known: false when one side of && is, true when one side of || is.
+                if (node is BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } binary)
+                {
+                    var decisive = binary.NodeType == ExpressionType.OrElse;
+                    if ((TryEvaluate(binary.Left, out var left) && left is bool l && l == decisive)
+                        || (TryEvaluate(binary.Right, out var right) && right is bool r && r == decisive))
+                    {
+                        value = decisive;
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            try
+            {
+                value = ComputeValue(node, _context);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
     }
 
     /// <summary>The number of TagWith texts extracted, shared with the extraction of inlined queries.</summary>

@@ -55,6 +55,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
     public async ValueTask<ConnectionLease> LeaseAsync(CancellationToken cancellationToken)
     {
         context.CheckDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
         if (_transaction is { } active)
         {
             // Resolve the connection before taking the guard: a completed external transaction has no connection, and

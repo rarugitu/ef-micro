@@ -98,7 +98,7 @@ Status as of 2026-12-17, after the fix run, an independent review of its fixes (
 
 | ID | Status | Commits | Note |
 |---|---|---|---|
-| R-1 | needs repository admin | 6de2234 D-20, R-1: Make the nuget environment restriction a required setup step | The `nuget` environment still has no protection rules and no deployment branch policy (checked 2026-12-17). RELEASING.md lists the setup as required. |
+| R-1 | fixed (repository settings) | 6de2234 D-20, R-1: Make the nuget environment restriction a required setup step | The `nuget` environment accepts only `main` and `v*` tags (checked 2026-12-18). No required reviewers: optional, see RELEASING.md. |
 | R-2 | partially fixed | 9472095 R-2: Pin CI actions by commit SHA and keep publish out of forks; c2883bf R-2: Run the NativeAOT sample against SQL Server in CI; 5bd0d55 R-2: Build the libraries with the .NET 10 SDK in CI; 5d62957 R-2: Document the SQL Server NativeAOT run and the SDK 10 build | SQL Server runs under NativeAOT in CI (the sample's SQL Server build exempts SqlClient's per-assembly IL2104/IL3053 summaries); the libraries and the sample build with the .NET 10 SDK in CI (SourceLink off there: SDK 10 rejects SHA-256 commit IDs). Not done: Dependabot (no SHA-256 repository support), per-commit concurrency for `main` (owner: leave), a `V*` tag ruleset (repository admin). |
 
 ### D: documentation
@@ -124,7 +124,7 @@ Status as of 2026-12-17, after the fix run, an independent review of its fixes (
 | D-17 | documented | de9d182; 037a271 D-17, D-18, D-19: Bring the README in line with the review fixes | |
 | D-18 | documented | de9d182; 037a271; 6de2234 | SQL Server under NativeAOT is stated as not run in CI. |
 | D-19 | documented | 4ef79d3 D-19: Add providers.md; 6efe233 D-19: Add migrating-from-ef-core.md; 037a271; 32118cf D-19, D-22: Apply the qexpr follow-up notes | `SqlServerTranslators.cs` already pointed to providers.md. |
-| D-20 | documented | 6de2234 | True only once R-1 is done; RELEASING.md says so. |
+| D-20 | documented | 6de2234 | True since R-1 was done (2026-12-18). |
 | D-21 | fixed | d798b88 D-21: Mark the benchmark numbers as stale; D-21: Re-run the benchmarks after the review fixes | Every benchmark, the cold start and `aot-size.sh` re-run at `bc6e657` (see the open items); the stale note is replaced by the new numbers. |
 | D-22 | documented | de9d182; 32118cf | |
 | D-23 | fixed | cf0e196 D-23: Apply PostgreSQL DateTime Kind rules on every path with one clear error; 4ef79d3 | Rules in providers.md. |
@@ -199,7 +199,7 @@ The owner decided five items in the follow-up round (see [Follow-up round](#foll
 
 ## Open items
 
-- **R-1 (repository admin):** restrict the `nuget` environment to `main` and `v*` tags and add required reviewers. Until then a branch that edits the workflow can publish. Also add `V*` to the tag ruleset (R-2).
+- **R-2 (repository admin):** add `V*` to the two tag rulesets.
 - **Query caches:** constants are still part of the query shape (S-5), so queries that build changing `Expression.Constant` values fill the caches; warning 20520 now says so.
 - **Benchmarks:** re-run at `bc6e657` with the default job ([benchmarks.md](benchmarks.md#release-re-run-bc6e657)). Every PRD §9 target that can be measured passes except the cold start: 3.81× (in-process 125.6 ms vs EF Core's 479.0 ms) against 5×. After the cold-start work at `fb121dd` it is 4.23× (114.2 ms vs 483.1 ms), and 5.28× with EF Micro compiled ReadyToRun, an experiment that isn't shipped ([benchmarks.md](benchmarks.md#cold-start-work-fb121dd)). The owner dropped the 5× target as unreachable: the PRD now records the measured value instead of a ratio target. The core + PostgreSQL IL grew from 553.5 to 750.5 KiB with the fixes (target < 1 MB). Still to do: runs on CI hardware (PRD §13).
 - **SQL Server:** the SQL Server image can't run in the development sandbox (arm64, not even under QEMU). Since 068a355 the integration tests also run against an existing server named by `EFMICRO_SQLSERVER_CONNECTION`; in the follow-up round the whole suite passed against SQL Server 2019 (the minimum supported version) on the owner's machine, in addition to 2022 in CI. Before that, CI was the only confirmation for `SqlServerRowCountIntegrationTests` (W-3), `SqlServerGeneratedKeyIntegrationTests` (W-11), `SqlServerInsertResultIntegrationTests` (W-13), `SqlServerInterceptorCoverageTests` (A-3), `SqlServerStoreTypeTests` (S-3), the OPENJSON path of the long-list tests (Q-13), the SQL Server random expression trees (Q-4), the qexpr SQL Server result-type follow-up (df72123, 85ee15b), `SqlServerInfraDiagnosticsTests` (A-5: error number `208`, SqlClient command events under EF Micro's span), the SQL Server cases of `CapturedQueryFilterTests` (S-1) and `InfraConstantKeyTests` (S-5/A-2), and SqlClient 6.1.8 at run time (A-4).
@@ -210,7 +210,9 @@ The owner decided five items in the follow-up round (see [Follow-up round](#foll
   - S-1: the search for a context behind a getter gives up after 100,000 objects (then the value is treated as not holding the context, i.e. frozen); arrays and collections are not searched. Values a captured filter query holds as plain locals are fixed at model build, as in EF Core.
   - G-2: collection element types nested in a generic type or marked `[Obsolete(error: true)]` are not registered and fail under NativeAOT at run time.
   - Q-8: fixed in the follow-up round (ed322ac): the filtered principal is joined once.
-- **Not fixed, noted:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is evaluated on the client as a separate query on every execution (documented in providers.md and PRD §11). `TrimStart/TrimEnd(char)` on SQL Server (owner decision).
+- **Fixed with the Northwind tests (SQL Server):** a subquery in a `GroupBy` key is computed in a derived table (Q-11 rejected it); sums of `float` values, `long`/`byte`/`short` literals, constant or repeated orderings and more than 10 nested conditions no longer fail.
+- **Fixed with the Northwind tests:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is now part of the statement; it used to run as a separate query.
+- **Not fixed, noted:** `TrimStart/TrimEnd(char)` on SQL Server (owner decision).
 - **After 10.0.0:** set `PackageValidationBaselineVersion` (G-8); move EFM1009–EFM1011 to `AnalyzerReleases.Shipped.md` at the release.
 - **R-2:** Dependabot can't update action SHAs in a SHA-256 repository; per-commit concurrency for `main` was left by the owner (a queued `main` run can still replace an older queued one, skipping its prerelease).
 

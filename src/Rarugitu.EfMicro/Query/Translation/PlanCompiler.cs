@@ -408,7 +408,7 @@ internal sealed class PlanCompiler
         }
 
         var keyOrdinals = entityType.PrimaryKey?.Properties.Select(p => level.Statement.Ordinal(entity.Columns[p], p.ColumnName)).ToArray() ?? [];
-        var info = new EntityShaperInfo(entityType, new EntityMaterializer(entityType, properties, ordinals), keyOrdinals, entity.IsNullable);
+        var info = new EntityShaperInfo(entityType, new EntityMaterializer(entityType, properties, ordinals, isOptional: entity.IsNullable && entityType.IsKeyless), keyOrdinals, entity.IsNullable);
         foreach (var child in includes.Children)
         {
             var navigation = child.Navigation!;

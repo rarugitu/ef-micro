@@ -39,6 +39,13 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
         return Convert(aggregate, resultType, operand.TypeMapping);
     }
 
+    /// <summary><c>SUM</c> of <c>real</c> values is a <c>float</c>: it is cast back to the type of the result.</summary>
+    public override SqlExpression Sum(SqlExpression operand, Type resultType)
+    {
+        var sum = base.Sum(operand, resultType);
+        return sum.TypeMapping is { } mapping && mapping.ProviderClrType == typeof(float) ? Convert(sum, resultType, mapping) : sum;
+    }
+
     /// <summary>SQL Server has no interval type: <c>datetime2</c> and <c>time</c> do not add or subtract.</summary>
     public override SqlExpression? DateArithmetic(SqlBinaryOperator operatorType, SqlExpression left, SqlExpression right, Type resultType) => null;
 

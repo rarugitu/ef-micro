@@ -151,6 +151,12 @@ internal sealed partial class QueryTranslator
                 return TranslateMethodCall(call);
             case ConditionalExpression conditional:
                 return TranslateConditional(conditional);
+            case TypeBinaryExpression { NodeType: ExpressionType.TypeIs } typeIs
+                when typeIs.TypeOperand.IsAssignableFrom(typeIs.Expression.Type) && ResolveOperand(typeIs.Expression) is EntityBinding tested:
+                // Entity types have no hierarchy: "is" only tests for null.
+                return tested.IsNullable
+                    ? Negate(StructuralEquality(tested, Expression.Constant(null, tested.Type), expression))
+                    : Sql.Constant(true, typeof(bool), Sql.BoolTypeMapping);
             case NewExpression @new when IsLiteral(@new):
                 return new SqlConstantExpression(Evaluate(@new), @new.Type, null);
             case EntityBinding or ComplexBinding:
@@ -209,6 +215,9 @@ internal sealed partial class QueryTranslator
     {
         switch (expression)
         {
+            case MemberExpression { Expression: not null } member when IsScalarType(member.Type) && FindUncorrelatedSingleResult(member) is { } single:
+                return TranslateSingleResultValue(member, single);
+
             case MemberExpression { Expression: not null } member:
             {
                 var instance = Resolve(member.Expression);
@@ -313,6 +322,9 @@ internal sealed partial class QueryTranslator
                 return BindMember(init.NewExpression, member, origin);
             }
 
+            case ConditionalExpression optional when IsOptionalElement(optional, out _):
+                return BindMember(optional.IfTrue, member, origin);
+
             case GroupingBinding grouping when member.Name == "Key":
                 return grouping.Key;
 
@@ -362,8 +374,7 @@ internal sealed partial class QueryTranslator
         if (member.Expression is not null)
         {
             // collection.Count / array.Length over a navigation or subquery.
-            if (member.Member.Name is "Count" or "Length" && IsSequenceType(member.Expression.Type)
-                && Resolve(member.Expression) is CollectionNavigationBinding or GroupJoinBinding)
+            if (member.Member.Name is "Count" or "Length" && IsSequenceType(member.Expression.Type) && IsCountableCollection(member.Expression))
             {
                 var query = TranslateSequence(member.Expression);
                 var count = Sql.Count(isLong: false);
@@ -409,6 +420,22 @@ internal sealed partial class QueryTranslator
             member,
             $"the member '{member.Member.DeclaringType?.Name}.{member.Member.Name}' has no SQL translation.",
             "Use it on a value computed before the query (it is sent as a parameter), or move it to the final Select projection.");
+    }
+
+    /// <summary>A collection of the query whose <c>Count</c>/<c>Length</c> is a subquery: <c>c.Orders</c>, <c>c.Orders.ToList()</c>.</summary>
+    private bool IsCountableCollection(Expression expression)
+    {
+        while (expression is MethodCallExpression { Method.Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray), Arguments.Count: 1 } call
+               && IsSequenceOperator(call.Method))
+        {
+            expression = call.Arguments[0];
+            if (IsQueryExpression(expression))
+            {
+                return true;
+            }
+        }
+
+        return Resolve(expression) is CollectionNavigationBinding or GroupJoinBinding or CollectionBinding { Terminal: null };
     }
 
     private SqlExpression? TranslateMemberCall(SqlExpression? instance, MemberInfo member, Type returnType)
@@ -550,6 +577,13 @@ internal sealed partial class QueryTranslator
         if (left.TypeMapping?.Converter is not null || right.TypeMapping?.Converter is not null)
         {
             throw TranslationErrors.Untranslatable(binary, "date and time arithmetic is not supported on value-converted properties.");
+        }
+
+        // A written or captured value has the store type of the column it is combined with.
+        if (left.Type == right.Type || Nullable.GetUnderlyingType(left.Type) == right.Type || left.Type == Nullable.GetUnderlyingType(right.Type))
+        {
+            var mapping = left.TypeMapping ?? right.TypeMapping;
+            (left, right) = (Sql.ApplyTypeMapping(left, mapping)!, Sql.ApplyTypeMapping(right, mapping)!);
         }
 
         var operatorType = binary.NodeType is ExpressionType.Add or ExpressionType.AddChecked ? SqlBinaryOperator.Add : SqlBinaryOperator.Subtract;
@@ -796,7 +830,7 @@ internal sealed partial class QueryTranslator
                 return TranslateSql(unary.Operand);
             case ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs:
                 return TranslateConvert(unary);
-            case ExpressionType.ArrayLength when Resolve(unary.Operand) is CollectionNavigationBinding or GroupJoinBinding:
+            case ExpressionType.ArrayLength when IsCountableCollection(unary.Operand):
             {
                 var query = TranslateSequence(unary.Operand);
                 return ToScalarSql(ScalarResult(Sql.Count(isLong: false), typeof(int), query.Select.WithOrderings([]).WithProjections([])), unary);
@@ -1015,8 +1049,18 @@ internal sealed partial class QueryTranslator
     /// </summary>
     private SqlExpression TranslateEquality(Expression left, Expression right, Expression origin)
     {
+        if ((IsNullConstant(right) && TryTranslateMissing(left, out var missing)) || (IsNullConstant(left) && TryTranslateMissing(right, out missing)))
+        {
+            return missing;
+        }
+
         var leftResolved = ResolveOperand(left);
         var rightResolved = ResolveOperand(right);
+        if (leftResolved is CollectionNavigationBinding || rightResolved is CollectionNavigationBinding)
+        {
+            return CollectionEquality(leftResolved, rightResolved, origin);
+        }
+
         if (IsStructural(leftResolved) || IsStructural(rightResolved))
         {
             return StructuralEquality(leftResolved, rightResolved, origin);
@@ -1024,6 +1068,93 @@ internal sealed partial class QueryTranslator
 
         var (leftSql, rightSql) = TranslateComparisonOperands(left, right);
         return Equal(leftSql, rightSql);
+    }
+
+    /// <summary>
+    /// <c>query.Select(o => new { … }).FirstOrDefault() == null</c>: a constructed element is never null, so the value is
+    /// null when there is no element.
+    /// </summary>
+    private bool TryTranslateMissing(Expression expression, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SqlExpression? missing)
+    {
+        missing = null;
+        if (StripConvert(expression) is not MethodCallExpression call || !IsSequenceOperator(call.Method) || !IsSingleResultOperator(call.Method.Name)
+            || IsScalarType(call.Type) || _context.Model.FindEntityType(call.Type) is not null)
+        {
+            return false;
+        }
+
+        ShapedQuery query;
+        if (call.Method.Name is nameof(Queryable.ElementAt) or nameof(Queryable.ElementAtOrDefault))
+        {
+            query = TranslateSequence(call);
+        }
+        else
+        {
+            query = TranslateSequence(call.Arguments[0]);
+            if (call.Arguments.Count == 2 && IsLambda(call, 1, 1))
+            {
+                query = TranslateWhere(query, GetLambda(call, 1));
+            }
+            else if (call.Arguments.Count != 1)
+            {
+                return false;
+            }
+        }
+
+        if (query.Projection is not (NewExpression or MemberInitExpression))
+        {
+            return false;
+        }
+
+        missing = Sql.Not(Sql.Exists(AsExistsSubquery(query)));
+        return true;
+    }
+
+    /// <summary>
+    /// Collection navigations compare as in EF Core: equal when they are the same navigation of the same entity, null
+    /// when that entity is missing.
+    /// </summary>
+    private SqlExpression CollectionEquality(Expression left, Expression right, Expression origin)
+    {
+        if (IsNullConstant(left) || IsNullConstant(right))
+        {
+            var collection = (CollectionNavigationBinding)(IsNullConstant(left) ? right : left);
+            return StructuralEquality(collection.Parent, Expression.Constant(null, collection.Parent.Type), origin);
+        }
+
+        if (left is CollectionNavigationBinding a && right is CollectionNavigationBinding b)
+        {
+            return ReferenceEquals(a.Navigation, b.Navigation)
+                ? StructuralEquality(a.Parent, b.Parent, origin)
+                : Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping);
+        }
+
+        throw TranslationErrors.Untranslatable(origin, "a collection navigation can only be compared with null or another collection navigation.");
+    }
+
+    /// <summary>
+    /// <c>a.Equals((object)b)</c> of values of different types is false in C#, even for equal numbers (two nulls are
+    /// equal). Returns <see langword="null"/> when the types are the same or not known.
+    /// </summary>
+    private SqlExpression? MismatchedEquals(Expression left, Expression right)
+    {
+        var (a, b) = (UnwrapObjectConversion(left), UnwrapObjectConversion(right));
+        var (aType, bType) = (ValueType(a), ValueType(b));
+        if (aType is null || bType is null || aType == bType || !IsScalarType(aType) || !IsScalarType(bType))
+        {
+            return null;
+        }
+
+        return IsNullableType(a.Type) && IsNullableType(b.Type)
+            ? Sql.AndAlso(Sql.IsNull(TranslateSql(a)), Sql.IsNull(TranslateSql(b)))
+            : Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping);
+
+        static Type? ValueType(Expression expression)
+        {
+            var type = expression is ConstantExpression { Value: var value } ? value?.GetType() : expression.Type;
+            type = type is null ? null : Nullable.GetUnderlyingType(type) ?? type;
+            return type == typeof(object) ? null : type;
+        }
     }
 
     private Expression ResolveOperand(Expression expression)
@@ -1038,7 +1169,16 @@ internal sealed partial class QueryTranslator
     }
 
     private static bool IsStructural(Expression expression)
-        => expression is EntityBinding or ComplexBinding or NewExpression { Members: not null } or MemberInitExpression;
+        => expression is EntityBinding or ComplexBinding or NewExpression { Members: not null } or MemberInitExpression || IsOptionalElement(expression, out _);
+
+    /// <summary>Whether <paramref name="expression"/> is an element of an optional join (<see cref="NullWhenMissing"/>).</summary>
+    private static bool IsOptionalElement(Expression expression, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SqlExpression? exists)
+    {
+        exists = expression is ConditionalExpression { Test: ScalarBinding test, IfTrue: NewExpression or MemberInitExpression, IfFalse: ConstantExpression { Value: null } }
+            ? test.Sql
+            : null;
+        return exists is not null;
+    }
 
     private SqlExpression StructuralEquality(Expression left, Expression right, Expression origin)
     {
@@ -1049,6 +1189,11 @@ internal sealed partial class QueryTranslator
 
         if (IsNullConstant(left))
         {
+            if (IsOptionalElement(right, out var exists))
+            {
+                return Negate(exists);
+            }
+
             return right switch
             {
                 EntityBinding entity => AndAll(KeyOrAllColumns(entity).Select(c => (SqlExpression)Sql.IsNull(c))),
@@ -1063,6 +1208,8 @@ internal sealed partial class QueryTranslator
             case (EntityBinding a, EntityBinding b) when a.EntityType == b.EntityType && a.EntityType.PrimaryKey is { } key:
                 pairs.AddRange(key.Properties.Select(p => (a.Columns[p], b.Columns[p])));
                 break;
+            case (EntityBinding { IsNullable: false } a, EntityBinding { IsNullable: false } b) when a.EntityType != b.EntityType:
+                return Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping);
             case (EntityBinding a, QueryParameterExpression p) when a.EntityType.PrimaryKey is { } key:
                 pairs.AddRange(key.Properties.Select(k => (a.Columns[k], (SqlExpression)DerivedParameter(p, k.Name, k.ClrType, v => k.Accessor.GetValue(v)))));
                 break;
@@ -1088,8 +1235,8 @@ internal sealed partial class QueryTranslator
                 break;
             case (NewExpression or MemberInitExpression, NewExpression or MemberInitExpression):
             {
-                var leftParts = Flatten(TranslateProjection(left), origin);
-                var rightParts = Flatten(TranslateProjection(right), origin);
+                var leftParts = Flatten(TranslateProjection(left), origin, forDistinct: true);
+                var rightParts = Flatten(TranslateProjection(right), origin, forDistinct: true);
                 if (leftParts.Count != rightParts.Count)
                 {
                     throw TranslationErrors.Untranslatable(origin, "the compared values do not have the same shape.");
@@ -1511,6 +1658,13 @@ internal sealed partial class QueryTranslator
 
         if (method.Name == nameof(object.Equals) && method.ReturnType == typeof(bool))
         {
+            if (method.GetParameters()[^1].ParameterType == typeof(object)
+                && (call.Object is null ? call.Arguments.Count == 2 : call.Arguments.Count == 1)
+                && MismatchedEquals(call.Object ?? call.Arguments[0], call.Arguments[^1]) is { } mismatched)
+            {
+                return mismatched;
+            }
+
             if (call.Object is not null && call.Arguments.Count == 1)
             {
                 return TranslateEquality(call.Object, call.Arguments[0], call);
@@ -1684,7 +1838,7 @@ internal sealed partial class QueryTranslator
     /// The literal of <c>default(T)</c> for <c>x.GetValueOrDefault()</c> (Q-6), written through the mapping of
     /// <paramref name="value"/> (and its value converter), or a translation error when it cannot be written.
     /// </summary>
-    private SqlConstantExpression DefaultLiteral(SqlExpression value, MethodCallExpression call)
+    private SqlConstantExpression DefaultLiteral(SqlExpression value, Expression call)
     {
         var mapping = value.TypeMapping
                       ?? throw TranslationErrors.Untranslatable(call, $"there is no store type for values of type '{call.Type.Name}'.");
@@ -1727,6 +1881,14 @@ internal sealed partial class QueryTranslator
                || mapping.ProviderClrType == typeof(ushort) || mapping.ProviderClrType == typeof(float))
             ? Sql.Convert(constant, constant.Type, mapping)
             : fallback;
+
+    /// <summary><c>COALESCE(value, default)</c>: a missing value of a non-nullable type is the type's default.</summary>
+    private SqlExpression OrDefaultValue(SqlExpression value, Expression origin)
+    {
+        value = Sql.ApplyDefaultTypeMapping(value);
+        var fallback = TypedLiteral(Sql.ApplyTypeMapping(DefaultLiteral(value, origin), value.TypeMapping)!);
+        return Sql.Function("COALESCE", [value, fallback], value.Type, value.TypeMapping, isNullable: false);
+    }
 
     /// <summary><c>default(T)</c> of a value type: its zeroed instance (no constructor runs).</summary>
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
@@ -1855,6 +2017,21 @@ internal sealed partial class QueryTranslator
 
         switch (source)
         {
+            case QueryParameterExpression parameter when _context.Model.FindEntityType(item.Type) is { PrimaryKey: { Properties: [var key] } }
+                                                         && ResolveOperand(item) is EntityBinding entity:
+            {
+                // A list of entities: the keys of its elements, read when the query runs.
+                var column = entity.Columns[key];
+                var keys = _context.AddRuntimeParameter(
+                    parameter.Name + "_" + key.Name,
+                    column.Type,
+                    (_, values) => values.GetValueOrDefault(parameter.Name) is System.Collections.IEnumerable list
+                        ? list.Cast<object?>().Select(e => e is null ? null : key.Accessor.GetValue(e)).ToArray()
+                        : null,
+                    isNullable: false);
+                return Sql.In(column, Sql.Parameter(keys.Name, column.Type, column.TypeMapping, isNullable: false));
+            }
+
             case QueryParameterExpression parameter:
             {
                 var itemSql = Sql.ApplyDefaultTypeMapping(TranslateSql(item));
@@ -1873,7 +2050,9 @@ internal sealed partial class QueryTranslator
         }
 
         var query = TranslateSequence(source);
-        return TranslateContainsSubquery(query, TranslateSql(item), origin);
+        return query.Projection is EntityBinding
+            ? TranslateContainsEntity(query, item, origin)
+            : TranslateContainsSubquery(query, TranslateSql(item), origin);
     }
 
     private SqlExpression ContainsValues(List<object?> values, Expression item)
@@ -1936,6 +2115,11 @@ internal sealed partial class QueryTranslator
             }
         }
 
+        if (name is nameof(Enumerable.Any) or nameof(Enumerable.All) && IsLocalCollection(call.Arguments[0]) && TranslateLocalAnyAll(call) is { } membership)
+        {
+            return membership;
+        }
+
         if (IsGroupingChain(call.Arguments[0]))
         {
             return TranslateGroupingAggregate(call);
@@ -1948,6 +2132,76 @@ internal sealed partial class QueryTranslator
 
         var query = TranslateSequence(call);
         return ToScalarSql(query, call);
+    }
+
+    private static bool IsLocalCollection(Expression source)
+        => UnwrapSpan(source) is QueryParameterExpression or NewArrayExpression or ListInitExpression or ConstantExpression;
+
+    /// <summary>
+    /// <c>list.Any(x => x == value)</c> is <c>list.Contains(value)</c>, and <c>list.All(x => x != value)</c> is its
+    /// negation. Returns <see langword="null"/> for other conditions.
+    /// </summary>
+    private SqlExpression? TranslateLocalAnyAll(MethodCallExpression call)
+    {
+        if (!IsLambda(call, 1, 1))
+        {
+            return null;
+        }
+
+        var lambda = GetLambda(call, 1);
+        var element = lambda.Parameters[0];
+        var body = lambda.Body;
+        var isAll = call.Method.Name == nameof(Enumerable.All);
+        if (isAll && body is UnaryExpression { NodeType: ExpressionType.Not } not)
+        {
+            (body, isAll) = (not.Operand, false);
+            return Membership(ExpressionType.Equal) is { } negated ? Negate(negated) : null;
+        }
+
+        var contains = Membership(isAll ? ExpressionType.NotEqual : ExpressionType.Equal);
+        return contains is not null && isAll ? Negate(contains) : contains;
+
+        SqlExpression? Membership(ExpressionType comparison)
+        {
+            var (left, right) = body switch
+            {
+                BinaryExpression binary when binary.NodeType == comparison => (binary.Left, binary.Right),
+                MethodCallExpression { Method.Name: nameof(Equals), Object: { } instance, Arguments.Count: 1 } equals when comparison == ExpressionType.Equal
+                    => (instance, UnwrapObjectConversion(equals.Arguments[0])),
+                MethodCallExpression { Method: { Name: nameof(Equals), IsStatic: true }, Arguments.Count: 2 } equals when comparison == ExpressionType.Equal
+                    => (UnwrapObjectConversion(equals.Arguments[0]), UnwrapObjectConversion(equals.Arguments[1])),
+                _ => (null, null),
+            };
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            var value = left == element ? right : right == element ? left : null;
+            return value is null || value.Type != element.Type || ReferenceFinder.Contains(value, element)
+                ? null
+                : TranslateContains(call.Arguments[0], value, call);
+        }
+    }
+
+    private sealed class ReferenceFinder(Expression target) : ExpressionVisitor
+    {
+        private bool _found;
+
+        public static bool Contains(Expression expression, Expression target)
+        {
+            var finder = new ReferenceFinder(target);
+            finder.Visit(expression);
+            return finder._found;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            _found |= ReferenceEquals(node, target);
+            return _found ? node : base.Visit(node);
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
     }
 
     private static bool IsQueryExpression(Expression expression)
@@ -1992,7 +2246,13 @@ internal sealed partial class QueryTranslator
 
                 var sql = Sql.ApplyDefaultTypeMapping(scalar.Sql);
                 var select = query.Select.WithLimit(Sql.Constant(1, typeof(int)));
-                return new ScalarSubqueryExpression(select.WithProjections([new ProjectionExpression(sql, string.Empty)]).WithAlias(null).WithTags([]), scalar.Type, sql.TypeMapping);
+                var value = new ScalarSubqueryExpression(select.WithProjections([new ProjectionExpression(sql, string.Empty)]).WithAlias(null).WithTags([]), scalar.Type, sql.TypeMapping);
+
+                // FirstOrDefault() over numbers, dates, ... without an element is 0, not null.
+                return query.Cardinality is ResultCardinality.FirstOrDefault or ResultCardinality.SingleOrDefault
+                       && origin is MethodCallExpression { Type: { IsValueType: true } type } && Nullable.GetUnderlyingType(type) is null && type == scalar.Type
+                    ? OrDefaultValue(value, origin)
+                    : value;
             }
         }
     }
@@ -2006,7 +2266,7 @@ internal sealed partial class QueryTranslator
         var query = TranslateSequence(call);
         // A subquery over another set (db.Customers.First(c => c.Id == o.CustomerId)) attaches to the query of the
         // outer row it is correlated with.
-        var owner = FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call)
+        var owner = FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call) ?? _rowOwner
                     ?? throw TranslationErrors.Untranslatable(
                         call,
                         "this single-result subquery is not correlated with the outer query.",
@@ -2018,8 +2278,59 @@ internal sealed partial class QueryTranslator
 
         query.Select = query.Select.WithLimit(Sql.Constant(1, typeof(int)));
         var pushed = Pushdown(query, keepOrderings: false);
+        pushed.Projection = NullWhenMissing(pushed);
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(JoinType.OuterApply, pushed.Select.Tables[0], null)]);
         return MakeNullable(ReplaceOwner(pushed.Projection, owner));
+    }
+
+    /// <summary>
+    /// The single-result subquery a member chain starts from (<c>db.Orders.First(...).Customer.City</c>), when it refers to
+    /// nothing of the outer query.
+    /// </summary>
+    private MethodCallExpression? FindUncorrelatedSingleResult(MemberExpression member)
+    {
+        Expression? root = member;
+        while (root is MemberExpression or UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs })
+        {
+            root = root is MemberExpression m ? m.Expression : ((UnaryExpression)root).Operand;
+        }
+
+        return root is MethodCallExpression call && IsSequenceOperator(call.Method) && IsSingleResultOperator(call.Method.Name)
+               && !IsScalarType(call.Type) && IsQueryExpression(call) && !BindingFinder.Contains(call)
+            ? call
+            : null;
+    }
+
+    /// <summary>The value of a member chain over an uncorrelated single-result subquery, read inside the subquery.</summary>
+    private ScalarBinding TranslateSingleResultValue(MemberExpression member, MethodCallExpression call)
+    {
+        var query = TranslateSequence(call);
+        var value = TranslateSql(new NodeReplacer(call, query.Projection).Visit(member)!);
+        query.Projection = new ScalarBinding(value, member.Type);
+        return new ScalarBinding(ToScalarSql(query, call), member.Type);
+    }
+
+    private sealed class NodeReplacer(Expression node, Expression replacement) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? expression) => ReferenceEquals(expression, node) ? replacement : base.Visit(expression);
+    }
+
+    private sealed class BindingFinder : ExpressionVisitor
+    {
+        private bool _found;
+
+        public static bool Contains(Expression expression)
+        {
+            var finder = new BindingFinder();
+            finder.Visit(expression);
+            return finder._found;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            _found |= node is BindingExpression;
+            return node;
+        }
     }
 
     /// <summary>The query owning the outer entity a correlated subquery starts from.</summary>

@@ -169,7 +169,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | A string method with a `StringComparison` argument. | The database compares with the column's collation. |
 | `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
 | A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | In the final projection, `~` runs on the client. |
-| `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in a `GroupBy` key or in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
+| `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
 | Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |
 | `FindAsync(null)` throws `ArgumentNullException`; `FindAsync(new object?[] { null })` throws `ArgumentException` naming the key part. | |

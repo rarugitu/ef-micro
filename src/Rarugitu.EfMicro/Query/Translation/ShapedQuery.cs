@@ -50,13 +50,19 @@ internal sealed class ShapedQuery(SelectExpression select, Expression projection
 
     /// <summary>A copy that can be changed without affecting this query (the SQL tree is immutable).</summary>
     public ShapedQuery Clone()
-        => new(Select, Projection)
+    {
+        var clone = new ShapedQuery(Select, Projection)
         {
             Cardinality = Cardinality,
             Identifier = Identifier is null ? null : [.. Identifier],
             ThrowOnEmptyScalar = ThrowOnEmptyScalar,
             LastInclude = LastInclude,
         };
+
+        // A navigation bound on the copy joins its table to the copy.
+        clone.Projection = QueryTranslator.CopyForOwner(Projection, clone);
+        return clone;
+    }
 
     /// <summary>Whether joins (navigations) can be added without changing the rows (no paging, DISTINCT or GROUP BY yet).</summary>
     public bool CanAddJoins

@@ -93,14 +93,14 @@ public sealed class DatabaseFailureSqlTests
     }
 
     [Fact]
-    public void SqlServer_rejects_subqueries_in_group_keys_and_group_aggregates()
+    public void SqlServer_groups_by_a_subquery_from_a_derived_table_and_rejects_subqueries_in_group_aggregates()
     {
         using var db = QxuContext.SqlServer();
 
-        var key = Assert.Throws<InvalidOperationException>(() => db.Docs.GroupBy(d => d.Refs.Count).Select(g => g.Key).ToQueryString());
+        var sql = db.Docs.GroupBy(d => d.Refs.Count).Select(g => g.Key).ToQueryString();
         var aggregate = Assert.Throws<InvalidOperationException>(() => db.Docs.GroupBy(d => d.IsDeleted).Select(g => new { g.Key, S = g.Sum(x => x.Refs.Count) }).ToQueryString());
 
-        Assert.Contains("cannot group by a value computed by a subquery", key.Message);
+        Assert.Matches(@"FROM \(\s+SELECT [\s\S]*SELECT COUNT\(\*\)[\s\S]*\) AS \[(\w+)\]\s+GROUP BY \[\1\]\.\[\w+\]$", sql);
         Assert.Contains("cannot apply 'Sum' to a value computed by a subquery", aggregate.Message);
     }
 

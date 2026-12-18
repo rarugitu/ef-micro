@@ -384,6 +384,13 @@ internal sealed class QueryShapeCache : IObservedQueryCache
                         Slots.Add(count);
                         Add(ref info, Combine(SlotMark, Combine((int)count.NodeType, count.Type.GetHashCode())));
                     }
+                    else if (ParameterExtractor.IsContainsEntity(call, out var item))
+                    {
+                        // ParameterExtractor.VisitMethodCall: the entity becomes a parameter after the source's.
+                        Child(ref info, call.Arguments[0]);
+                        Slots.Add(item);
+                        Add(ref info, Combine(SlotMark, Combine((int)item.NodeType, item.Type.GetHashCode())));
+                    }
                     else if (ParameterExtractor.IsTagWith(call, out var tag))
                     {
                         // ParameterExtractor.VisitMethodCall: the tag's text is a value (A-2), after the source's.
@@ -397,7 +404,8 @@ internal sealed class QueryShapeCache : IObservedQueryCache
                     }
 
                     info.Blocked |= call.Method.DeclaringType == typeof(MicroFunctions)
-                                    || (call.Method.DeclaringType == typeof(Guid) && call.Method.Name == nameof(Guid.NewGuid));
+                                    || (call.Method.DeclaringType == typeof(Guid) && call.Method.Name == nameof(Guid.NewGuid))
+                                    || ParameterExtractor.IsTerminalQueryOperator(call);
                     break;
                 case LambdaExpression lambda:
                     Add(ref info, lambda.Parameters.Count);
