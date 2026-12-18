@@ -15,6 +15,9 @@ internal sealed partial class QueryTranslator
 {
     private readonly QueryCompilationContext _context;
 
+    /// <summary>The query whose rows the lambda being translated reads (see <see cref="BindRow{T}"/>).</summary>
+    private ShapedQuery? _rowOwner;
+
     public QueryTranslator(QueryCompilationContext context) => _context = context;
 
     public QueryCompilationContext Context => _context;
@@ -49,7 +52,7 @@ internal sealed partial class QueryTranslator
         switch (Resolve(expression))
         {
             case CollectionNavigationBinding navigation:
-                return CreateNavigationQuery(navigation.Parent, navigation.Navigation);
+                return CreateNavigationQuery(navigation);
             case GroupJoinBinding groupJoin:
                 return CreateGroupJoinQuery(groupJoin);
             case CollectionBinding { Terminal: null } collection:
@@ -102,7 +105,7 @@ internal sealed partial class QueryTranslator
 
         if (source.IsGrouping && name is not (nameof(Queryable.Where) or nameof(Queryable.Select) or nameof(Queryable.OrderBy)
                 or nameof(Queryable.OrderByDescending) or nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending)
-                or nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any) or nameof(Queryable.Skip) or nameof(Queryable.Take)))
+                or nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any) or nameof(Queryable.All) or nameof(Queryable.Skip) or nameof(Queryable.Take)))
         {
             throw TranslationErrors.Untranslatable(
                 call,
@@ -123,6 +126,9 @@ internal sealed partial class QueryTranslator
 
             case nameof(Queryable.ThenBy) or nameof(Queryable.ThenByDescending) when call.Arguments.Count == 2:
                 return TranslateOrderBy(source, GetLambda(call, 1), ascending: name == nameof(Queryable.ThenBy), thenBy: true);
+
+            case nameof(Queryable.Order) or nameof(Queryable.OrderDescending) when call.Arguments.Count == 1:
+                return TranslateOrderBy(source, null, ascending: name == nameof(Queryable.Order), thenBy: false);
 
             case nameof(Queryable.Reverse):
                 return TranslateReverse(source, call);
@@ -183,11 +189,14 @@ internal sealed partial class QueryTranslator
                 when call.Arguments.Count == 2:
                 return TranslateSetOperation(source, call);
 
+            case nameof(Queryable.DefaultIfEmpty) when call.Arguments.Count == 1:
+                return TranslateDefaultIfEmpty(source);
+
             case nameof(Queryable.DefaultIfEmpty):
                 throw TranslationErrors.Untranslatable(
                     call,
-                    "DefaultIfEmpty is only supported inside SelectMany, as a left join.",
-                    "Use LeftJoin(...) or 'from x in group.DefaultIfEmpty()' after a GroupJoin.");
+                    "DefaultIfEmpty with a default value is not supported.",
+                    "Use DefaultIfEmpty() and replace the missing value in a following Select.");
         }
 
         throw TranslationErrors.Untranslatable(
@@ -220,7 +229,7 @@ internal sealed partial class QueryTranslator
             source = Pushdown(source);
         }
 
-        var sql = TranslatePredicate(Bind(predicate, source.Projection));
+        var sql = BindRow(predicate, source, TranslatePredicate);
         if (sql is SqlConstantExpression { Value: true })
         {
             return source;
@@ -248,8 +257,13 @@ internal sealed partial class QueryTranslator
             // set operation it applies to the result rows, so the page is taken first (as Join does, Q-1).
             source = Pushdown(source);
         }
+        else if (!source.IsGrouping && source.Select.GroupBy.Any(key => key is not ColumnExpression) && SubqueryInLambdaFinder.Contains(selector.Body))
+        {
+            // Inside a subquery the database does not recognize a computed group key: it is read from a derived table.
+            source = Pushdown(source);
+        }
 
-        source.Projection = TranslateProjection(Bind(selector, source.Projection));
+        source.Projection = BindRow(selector, source, TranslateProjection);
         if (source.Projection is GroupingBinding && !source.IsGrouping)
         {
             throw TranslationErrors.Untranslatable(selector, "a group cannot be projected.");
@@ -258,7 +272,43 @@ internal sealed partial class QueryTranslator
         return source;
     }
 
-    private ShapedQuery TranslateOrderBy(ShapedQuery source, LambdaExpression keySelector, bool ascending, bool thenBy)
+    /// <summary>
+    /// Translates a lambda over the rows of <paramref name="source"/>. Meanwhile a single-result subquery that refers to
+    /// no outer entity (<c>db.Settings.First()</c>) can be joined to those rows.
+    /// </summary>
+    private T BindRow<T>(LambdaExpression lambda, ShapedQuery source, Func<Expression, T> translate)
+    {
+        var outer = _rowOwner;
+        _rowOwner = source.Select.GroupBy.Count == 0 ? source : null;
+        try
+        {
+            return translate(Bind(lambda, source.Projection));
+        }
+        finally
+        {
+            _rowOwner = outer;
+        }
+    }
+
+    private sealed class SubqueryInLambdaFinder : ExpressionVisitor
+    {
+        private bool _found;
+
+        public static bool Contains(Expression body)
+        {
+            var finder = new SubqueryInLambdaFinder();
+            finder.Visit(body);
+            return finder._found;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            _found |= node is EntityQueryRootExpression;
+            return node;
+        }
+    }
+
+    private ShapedQuery TranslateOrderBy(ShapedQuery source, LambdaExpression? keySelector, bool ascending, bool thenBy)
     {
         if (source.Select.Limit is not null || source.Select.Offset is not null || source.Select.IsDistinct)
         {
@@ -270,12 +320,13 @@ internal sealed partial class QueryTranslator
         }
 
         var orderings = new List<OrderingExpression>();
-        foreach (var key in FlattenKey(TranslateProjection(Bind(keySelector, source.Projection)), keySelector))
+        var origin = keySelector ?? source.Projection; // Order() orders by the elements themselves
+        foreach (var key in FlattenKey(keySelector is null ? source.Projection : BindRow(keySelector, source, TranslateProjection), origin))
         {
             if (IsEnumStoredAsText(key))
             {
                 throw TranslationErrors.Untranslatable(
-                    keySelector,
+                    origin,
                     "the enum is stored as text, so the database would order by the names alphabetically, not by the enum values.",
                     "Store the enum as a number, or order by an expression that maps each value to its rank.");
             }
@@ -412,6 +463,13 @@ internal sealed partial class QueryTranslator
 
     private ShapedQuery TranslateAll(ShapedQuery source, LambdaExpression predicate)
     {
+        if (source.IsGrouping)
+        {
+            var failing = Negate(TranslatePredicate(Bind(predicate, source.Projection)));
+            source.Select = source.Select.WithGroupBy(source.Select.GroupBy, Sql.AndAlsoOptional(source.Select.Having, failing));
+            return ScalarResult(Sql.Not(Sql.Exists(AsExistsSubquery(source))), typeof(bool));
+        }
+
         if (source.Select.Limit is not null || source.Select.Offset is not null || source.Select.IsDistinct || source.Select.GroupBy.Count > 0)
         {
             source = Pushdown(source);
@@ -462,6 +520,7 @@ internal sealed partial class QueryTranslator
             source = TranslateSelect(source, GetLambda(call, 1));
         }
 
+        ProjectConstant(source);
         if (source.Select.Limit is not null || source.Select.Offset is not null || source.Select.IsDistinct
             || (source.Select.GroupBy.Count > 0 && !source.IsGrouping))
         {
@@ -531,13 +590,20 @@ internal sealed partial class QueryTranslator
     private ShapedQuery TranslateContainsOperator(ShapedQuery source, MethodCallExpression call)
     {
         var item = call.Arguments[1];
-        if (source.Projection is EntityBinding)
+        return ScalarResult(source.Projection is EntityBinding ? TranslateContainsEntity(source, item, call) : TranslateContainsSubquery(source, TranslateSql(item), call), typeof(bool));
+    }
+
+    /// <summary><c>query.Contains(entity)</c>: whether a row of the query has the entity's key.</summary>
+    private SqlExpression TranslateContainsEntity(ShapedQuery source, Expression item, Expression origin)
+    {
+        if (source.Select.Limit is not null || source.Select.Offset is not null || source.Select.IsDistinct || source.Select.GroupBy.Count > 0)
         {
-            throw TranslationErrors.Untranslatable(call, "Contains on an entity query is not supported.", "Compare keys instead: query.Any(e => e.Id == item.Id).");
+            source = Pushdown(source);
         }
 
-        var sql = TranslateContainsSubquery(source, TranslateSql(item), call);
-        return ScalarResult(sql, typeof(bool));
+        var equal = StructuralEquality(source.Projection, ResolveOperand(item), origin);
+        source.Select = source.Select.WithPredicate(Sql.AndAlsoOptional(source.Select.Predicate, equal));
+        return Sql.Exists(AsExistsSubquery(source));
     }
 
     // ------------------------------------------------------------------ joins
@@ -578,9 +644,15 @@ internal sealed partial class QueryTranslator
         TableExpressionBase table;
         Expression innerProjection;
         SqlExpression? innerPredicate = null;
+        if (joinType is JoinType.Left or JoinType.OuterApply)
+        {
+            ProjectConstant(inner);
+        }
+
         var simple = inner.Select.Tables.Count == 1 && inner.Select.Tables[0] is TableExpression && inner.Select.Predicate is null
                      && inner.Select.Limit is null && inner.Select.Offset is null && !inner.Select.IsDistinct && inner.Select.GroupBy.Count == 0
-                     && !HasCollections(inner.Projection);
+                     && !HasCollections(inner.Projection)
+                     && (joinType != JoinType.Left || IsNullWithoutMatch(inner.Projection, inner.Select.Tables[0]));
         if (simple)
         {
             table = inner.Select.Tables[0];
@@ -590,6 +662,12 @@ internal sealed partial class QueryTranslator
         {
             var pushed = Pushdown(inner, keepOrderings: false);
             table = pushed.Select.Tables[0];
+            if (joinType is JoinType.Left or JoinType.OuterApply)
+            {
+                pushed.Projection = NullWhenMissing(pushed);
+                table = pushed.Select.Tables[0];
+            }
+
             innerProjection = ReplaceOwner(pushed.Projection, outer);
             inner = pushed;
         }
@@ -615,8 +693,8 @@ internal sealed partial class QueryTranslator
 
     private SqlExpression? JoinKeyPredicate(Expression outerKey, Expression innerKey, Expression origin)
     {
-        var outerParts = Flatten(outerKey, origin).Select(p => p.Sql).ToList();
-        var innerParts = Flatten(innerKey, origin).Select(p => p.Sql).ToList();
+        var outerParts = JoinKeyParts(outerKey, origin).ToList();
+        var innerParts = JoinKeyParts(innerKey, origin).ToList();
         if (outerParts.Count != innerParts.Count)
         {
             throw TranslationErrors.Untranslatable(origin, "the join keys do not have the same shape.");
@@ -630,6 +708,83 @@ internal sealed partial class QueryTranslator
 
         return predicate;
     }
+
+    /// <summary>The values of a join key. An entity is compared by its primary key: its other columns can be NULL.</summary>
+    private IEnumerable<SqlExpression> JoinKeyParts(Expression key, Expression origin)
+        => key switch
+        {
+            EntityBinding { EntityType.IsKeyless: false } entity => entity.KeyColumns,
+            NewExpression { Arguments.Count: > 0 } @new => @new.Arguments.SelectMany(a => JoinKeyParts(a, origin)),
+            _ => Flatten(key, origin, forDistinct: true).Select(p => p.Sql),
+        };
+
+    /// <summary>
+    /// Whether every value of an optional join's inner projection is a column of the joined table, so it is NULL when no
+    /// row matches. A constant or a value of the outer row is not: it has to be computed inside a derived table.
+    /// </summary>
+    private static bool IsNullWithoutMatch(Expression projection, TableExpressionBase table)
+        => projection switch
+        {
+            ScalarBinding scalar => scalar.Sql is ColumnExpression column && column.TableAlias == table.Alias,
+            EntityBinding or ComplexBinding => true,
+            _ => false,
+        };
+
+    /// <summary>
+    /// <c>query.DefaultIfEmpty()</c>: one row left-joined to the query, so an empty query gives a row without values.
+    /// </summary>
+    private ShapedQuery TranslateDefaultIfEmpty(ShapedQuery source)
+    {
+        ProjectConstant(source);
+        var pushed = Pushdown(source);
+        pushed.Projection = NullWhenMissing(pushed);
+        var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+        var row = new SelectExpression([new ProjectionExpression(one, "c")], []).WithAlias(_context.CreateTableAlias("e"));
+        var always = new SqlBinaryExpression(SqlBinaryOperator.Equal, one, one, typeof(bool), Sql.BoolTypeMapping);
+        pushed.Select = pushed.Select.WithTables([row, new JoinExpression(JoinType.Left, pushed.Select.Tables[0], always)]);
+        pushed.Projection = DefaultWhenMissing(MakeNullable(pushed.Projection));
+        return pushed;
+    }
+
+    /// <summary>
+    /// Makes a constant or captured value that is the whole element a value of the SQL query, for operators that need a
+    /// column: an aggregate, or an optional join (a missing element is null, not the constant).
+    /// </summary>
+    private void ProjectConstant(ShapedQuery query)
+    {
+        if (query.Projection is ConstantExpression { Value: not null } or QueryParameterExpression && IsScalarType(query.Projection.Type))
+        {
+            query.Projection = new ScalarBinding(Sql.ApplyDefaultTypeMapping(TranslateSql(query.Projection)), query.Projection.Type);
+        }
+    }
+
+    /// <summary>
+    /// An anonymous or DTO element read from a derived table that an optional join adds: null when no row matches. The
+    /// derived table gets a constant column to tell that from a row of NULLs.
+    /// </summary>
+    private Expression NullWhenMissing(ShapedQuery pushed)
+    {
+        if (pushed.Projection is not (NewExpression or MemberInitExpression) || pushed.Projection.Type.IsValueType
+            || HasCollections(pushed.Projection) || pushed.Select.Tables is not [SelectExpression derived])
+        {
+            return pushed.Projection;
+        }
+
+        var marker = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+        var name = UniqueName(derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.Ordinal), "m");
+        pushed.Select = pushed.Select.WithTables([derived.WithProjections([.. derived.Projections, new ProjectionExpression(marker, name)])]);
+        var exists = Sql.IsNotNull(new ColumnExpression(name, derived.Alias!, typeof(int), marker.TypeMapping, isNullable: true));
+        return Expression.Condition(new ScalarBinding(exists, typeof(bool)), pushed.Projection, Expression.Constant(null, pushed.Projection.Type));
+    }
+
+    /// <summary>
+    /// The element of an optional join's inner sequence. A missing value of a non-nullable type is its default, as in
+    /// LINQ (<c>Select(o => o.Quantity).DefaultIfEmpty()</c> gives 0).
+    /// </summary>
+    private Expression DefaultWhenMissing(Expression projection)
+        => projection is ScalarBinding scalar && scalar.Type.IsValueType && Nullable.GetUnderlyingType(scalar.Type) is null
+            ? new ScalarBinding(OrDefaultValue(scalar.Sql, projection), scalar.Type)
+            : projection;
 
     private ShapedQuery TranslateGroupJoin(ShapedQuery outer, MethodCallExpression call)
     {
@@ -680,9 +835,15 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(call, "the collection selector of SelectMany must return a sequence.");
         }
 
+        if (defaultIfEmpty)
+        {
+            ProjectConstant(inner);
+        }
+
         Expression innerProjection;
         var simple = inner.Select.Tables.Count == 1 && inner.Select.Tables[0] is TableExpression
-                     && inner.Select.Limit is null && inner.Select.Offset is null && !inner.Select.IsDistinct && inner.Select.GroupBy.Count == 0;
+                     && inner.Select.Limit is null && inner.Select.Offset is null && !inner.Select.IsDistinct && inner.Select.GroupBy.Count == 0
+                     && (!defaultIfEmpty || IsNullWithoutMatch(inner.Projection, inner.Select.Tables[0]));
         if (simple)
         {
             // The inner predicate (correlation, filters, Where) becomes the join condition.
@@ -694,6 +855,11 @@ internal sealed partial class QueryTranslator
         else
         {
             var pushed = Pushdown(inner, keepOrderings: false);
+            if (defaultIfEmpty)
+            {
+                pushed.Projection = NullWhenMissing(pushed);
+            }
+
             var joinType = defaultIfEmpty ? JoinType.OuterApply : JoinType.CrossApply;
             outer.Select = outer.Select.WithTables([.. outer.Select.Tables, new JoinExpression(joinType, pushed.Select.Tables[0], null)]);
             innerProjection = ReplaceOwner(pushed.Projection, outer);
@@ -702,7 +868,7 @@ internal sealed partial class QueryTranslator
 
         if (defaultIfEmpty)
         {
-            innerProjection = MakeNullable(innerProjection);
+            innerProjection = DefaultWhenMissing(MakeNullable(innerProjection));
         }
 
         outer.Identifier = outer.Identifier is null || inner.Identifier is null ? null : [.. outer.Identifier, .. inner.Identifier];
@@ -724,7 +890,20 @@ internal sealed partial class QueryTranslator
         var keySelector = GetLambda(call, 1);
         var key = TranslateProjection(Bind(keySelector, source.Projection));
         var groupBy = new List<SqlExpression>();
-        foreach (var (sql, _) in Flatten(key, keySelector))
+        var keyParts = Flatten(key, keySelector);
+        if (!_context.Provider.SupportsSubqueriesInAggregates && keyParts.Any(p => SubqueryFinder.Contains(p.Sql)))
+        {
+            // SQL Server cannot group by a subquery (Msg 144): a derived table computes the key first.
+            var values = Flatten(key, keySelector, forDistinct: true).Select(p => Sql.ApplyDefaultTypeMapping(p.Sql)).ToList();
+            if (values.All(v => v.TypeMapping is not null))
+            {
+                source = PushdownWith(source, values, out var keyColumns);
+                key = RemapFlattened(key, keyColumns, source);
+                keyParts = Flatten(key, keySelector);
+            }
+        }
+
+        foreach (var (sql, _) in keyParts)
         {
             if (sql is SqlConstantExpression or SqlParameterExpression)
             {
@@ -816,6 +995,14 @@ internal sealed partial class QueryTranslator
             _ => SetOperationType.Except,
         };
 
+        if (source1.Projection is EntityBinding { Includes: var includes1 } && source2.Projection is EntityBinding { Includes: var includes2 } && !SameIncludes(includes1, includes2))
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                "both sides of a set operation must include the same navigations.",
+                "Apply Include to the result, e.g. a.Union(b).Include(...).");
+        }
+
         var operand1 = PrepareSetOperand(source1);
         var operand2 = PrepareSetOperand(source2);
         var parts1 = Flatten(operand1.Projection, call, forDistinct: true);
@@ -855,6 +1042,10 @@ internal sealed partial class QueryTranslator
         result.Identifier = type == SetOperationType.Concat ? null : columns;
         return result;
     }
+
+    private static bool SameIncludes(IncludeNode a, IncludeNode b)
+        => a.FilterKey == b.FilterKey && a.Children.Count == b.Children.Count
+           && a.Children.All(child => b.Children.Find(other => ReferenceEquals(other.Navigation, child.Navigation)) is { } match && SameIncludes(child, match));
 
     private ShapedQuery PrepareSetOperand(ShapedQuery operand)
     {
@@ -917,6 +1108,13 @@ internal sealed partial class QueryTranslator
 
             return node;
         }
+
+        /// <summary><c>Expression.Invoke(lambda, arguments)</c> is the lambda's body for the arguments.</summary>
+        protected override Expression VisitInvocation(InvocationExpression node)
+            => base.VisitInvocation(node) is var visited && visited is InvocationExpression { Expression: var target, Arguments: var arguments }
+               && Unquote(target) is LambdaExpression invoked
+                ? Bind(invoked, [.. arguments])
+                : visited;
 
         protected override Expression VisitExtension(Expression node) => node;
     }

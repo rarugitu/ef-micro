@@ -115,7 +115,7 @@ On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue`
 | `g.All(pred)` | `COUNT(CASE WHEN pred THEN NULL ELSE 1 END) = 0` | same |
 | Aggregate over a subquery value (`db.X.Sum(x => x.Items.Count)`) | direct | computed from a derived table |
 
-Rejected with a translation error: `Min`/`Max` of `Guid` and `byte[]` (the database order differs from .NET's), `Min`/`Max`/`OrderBy` over enums stored as text (they would order by name), and on SQL Server a subquery in a `GroupBy` key or in an aggregate over group rows.
+Rejected with a translation error: `Min`/`Max` of `Guid` and `byte[]` (the database order differs from .NET's), `Min`/`Max`/`OrderBy` over enums stored as text (they would order by name), and on SQL Server a subquery in an aggregate over group rows.
 
 ## Store types
 
@@ -221,7 +221,10 @@ Both providers:
 
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
 - Bitwise operators (`&`, `|`, `^`, `~`) on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected. In the final projection `~` runs on the client.
-- A subquery that uses no lambda parameter of the query (`db.Customers.Count()` or `db.Docs.First().Title` inside a `Select`) is evaluated on the client like a captured value: it runs as a separate query each time the query runs (and for `ToQueryString`). EF Core translates it as a scalar subquery. Run it once before the query and capture its result.
+- The elements of a group can only be used through aggregates (`g.Count()`, `g.Sum(...)`), not read with `g.First()`, `g.OrderBy(...)` or `g.ToList()`.
+- `ExecuteUpdateAsync` on a query that projects several entities (`select new { c, o }`) is a translation error. Update the entity's own query, and read the other table in the setter value.
+- A list in memory can be used with `Contains`, `Any(x => x == value)` and `All(x => x != value)`, but not joined or queried further.
+- An unmapped property read in the final projection has its default value, as the entity is created from its columns only.
 
 PostgreSQL:
 
@@ -237,7 +240,7 @@ SQL Server:
 - In a `TransactionScope`, a failed statement usually doesn't abort the transaction, so single-row writes get no savepoint. `InsertRangeAsync` sends `SAVE TRANSACTION` first (one extra round trip), so a failed range leaves none of its rows in the scope. SQL Server allows no savepoint in a distributed (promoted) transaction and cannot promote a transaction that has one, so when the application enables `TransactionManager.ImplicitDistributedTransactions` (Windows) or the transaction is already distributed, no savepoint is made and a failed range rolls the scope back. Errors that roll back the whole transaction (a failed conversion, any error under `XACT_ABORT ON`) make EF Micro roll the scope back, so later operations in it fail instead of running without a transaction, and completing it throws `TransactionAbortedException`.
 - No interval type: date/time arithmetic with `TimeSpan` values is rejected outside the final projection.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
-- No subqueries in `GROUP BY` keys or in aggregates over group rows (Msg 130/144); EF Core pushes such keys into a subquery, EF Micro rejects them.
+- No subqueries in aggregates over group rows (Msg 130). A subquery in a `GroupBy` key is computed in a derived table first, as in EF Core.
 - `TrimStart(char)`/`TrimEnd(char)` (one or several characters) are not translated; `Trim(char)` and `Trim('a', 'b')` need SQL Server 2017.
 - Lists of more than 2,000 values use `OPENJSON`, which needs database compatibility level 130 or higher. Their JSON values use ISO 8601 formats and keep every digit.
 - Concurrency and row counts: `UpdateAsync`, `DeleteAsync`, inserts without read-back and `ExecuteUpdateAsync`/`ExecuteDeleteAsync` append `SELECT @@ROWCOUNT;`, so `SET NOCOUNT ON` and triggers do not change the counts EF Micro checks or returns.

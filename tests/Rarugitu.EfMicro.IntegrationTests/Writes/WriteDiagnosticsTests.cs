@@ -135,11 +135,12 @@ public abstract class WriteDiagnosticsTests(IDatabaseFixture fixture)
             await Assert.ThrowsAsync<MicroUpdateException>(() => shop.Products.InsertAsync(NewProduct("SKU-001"), Ct));
         }
 
-        var notes = measurements.Where(m => Equals(m.Tags.GetValueOrDefault("db.collection.name"), "AuditedNotes")).ToList();
+        // The meter is shared by the process: the other provider's tests run at the same time and record to it too.
+        var own = measurements.Where(m => Equals(m.Tags.GetValueOrDefault("db.system.name"), DbSystem)).ToList();
+        var notes = own.Where(m => Equals(m.Tags.GetValueOrDefault("db.collection.name"), "AuditedNotes")).ToList();
         Assert.Contains(notes, m => m.Instrument == MicroDiagnosticNames.OperationDuration && Equals(m.Tags["db.operation.name"], "INSERT") && m.Value > 0);
         Assert.Contains(notes, m => m.Instrument == MicroDiagnosticNames.AffectedRows && Equals(m.Tags["db.operation.name"], "UPDATE") && m.Value == 1);
-        Assert.All(notes, m => Assert.Equal(DbSystem, m.Tags["db.system.name"]));
-        Assert.Contains(measurements, m => m.Instrument == MicroDiagnosticNames.Errors && Equals(m.Tags.GetValueOrDefault("db.collection.name"), "Products") && m.Tags.ContainsKey("error.type"));
+        Assert.Contains(own, m => m.Instrument == MicroDiagnosticNames.Errors && Equals(m.Tags.GetValueOrDefault("db.collection.name"), "Products") && m.Tags.ContainsKey("error.type"));
 
         static Dictionary<string, object?> ToDictionary(ReadOnlySpan<KeyValuePair<string, object?>> tags)
         {

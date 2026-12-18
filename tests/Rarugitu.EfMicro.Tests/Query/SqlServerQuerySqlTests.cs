@@ -1251,10 +1251,8 @@ public sealed class SqlServerQuerySqlTests
                     WHEN [b].[Pages] > 3 THEN CAST(1 AS bit)
                     ELSE CAST(0 AS bit)
                 END
-                ELSE CASE
-                    WHEN [b].[IsAvailable] = CAST(1 AS bit) THEN CAST(1 AS bit)
-                    ELSE CAST(0 AS bit)
-                END
+                WHEN [b].[IsAvailable] = CAST(1 AS bit) THEN CAST(1 AS bit)
+                ELSE CAST(0 AS bit)
             END
             FROM [Books] AS [b]
             WHERE [b].[IsDeleted] = CAST(0 AS bit) AND [b].[TenantId] = @__ef_filter_TenantId_0

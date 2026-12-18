@@ -226,7 +226,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         {
             if (analysis is { } shape)
             {
-                if (shapes.Find(query, shape) is { } entry && TryEvaluate(entry, shape.Slots, context) is { } cached)
+                if (shapes.Find(query, shape) is { } entry && TryEvaluate(entry, query, shape.Slots, context) is { } cached)
                 {
                     var hit = new QueryContext(context, cached);
                     ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
@@ -264,14 +264,14 @@ internal sealed class QueryPipeline : IQueryPipeline
     /// when a captured query no longer has the cached root, which changes the shape, or belongs to another context
     /// instance (the regular path runs then, and rejects that, A-5).
     /// </summary>
-    private static ParameterValues? TryEvaluate(QueryShapeCache.Entry entry, List<Expression> slots, MicroContext context)
+    private static ParameterValues? TryEvaluate(QueryShapeCache.Entry entry, Expression query, List<Expression> slots, MicroContext context)
     {
         var values = new object?[entry.Names.Length];
         var next = 0;
         for (var i = 0; i < slots.Count; i++)
         {
             var slot = slots[i];
-            var value = ParameterExtractor.EvaluateValue(slot, context);
+            var value = ParameterExtractor.EvaluateValue(slot, context, query);
             var inlines = value is IQueryable && typeof(IQueryable).IsAssignableFrom(slot.Type);
             if (entry.Kinds[i] == QueryShapeCache.SlotKind.InlinedRoot)
             {

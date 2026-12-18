@@ -93,6 +93,29 @@ internal sealed partial class QueryTranslator
         return query;
     }
 
+    /// <summary>
+    /// The elements of a collection navigation the query itself reads (<c>Select(c => c.Orders)</c>), with what an Include
+    /// before it loads below them (<c>Include(c => c.Orders).ThenInclude(o => o.Lines)</c>).
+    /// </summary>
+    internal ShapedQuery CreateNavigationQuery(CollectionNavigationBinding collection)
+    {
+        var query = CreateNavigationQuery(collection.Parent, collection.Navigation);
+        query.Projection = WithIncludesOf(collection.Parent, collection.Navigation, (EntityBinding)query.Projection);
+        return query;
+    }
+
+    private static EntityBinding WithIncludesOf(EntityBinding parent, INavigation navigation, EntityBinding target)
+    {
+        if (parent.Includes.Children.Find(c => ReferenceEquals(c.Navigation, navigation)) is not { Children.Count: > 0 } include)
+        {
+            return target;
+        }
+
+        var includes = new IncludeNode(null);
+        includes.Children.AddRange(include.Children);
+        return new EntityBinding(target.EntityType, target.Columns, target.IsNullable, target.Owner) { Includes = includes, JoinedReferences = target.JoinedReferences };
+    }
+
     private SqlExpression NavigationPredicate(EntityBinding source, EntityBinding target, INavigation navigation)
     {
         var foreignKey = navigation.ForeignKey;
@@ -123,7 +146,7 @@ internal sealed partial class QueryTranslator
     {
         if (source.JoinedReferences.TryGetValue(navigation, out var joined))
         {
-            return joined.WithOwner(source.Owner);
+            return WithIncludesOf(source, navigation, joined.WithOwner(source.Owner));
         }
 
         var targetType = navigation.TargetEntityType;
@@ -154,7 +177,7 @@ internal sealed partial class QueryTranslator
         var owner = source.Owner;
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
         source.JoinedReferences[navigation] = target;
-        return target;
+        return WithIncludesOf(source, navigation, target);
     }
 
     /// <summary>Whether binding <paramref name="navigation"/> joins a filtered target with an INNER JOIN (which removes rows).</summary>
@@ -420,7 +443,7 @@ internal sealed partial class QueryTranslator
             LastInclude = query.LastInclude,
         };
 
-        var remapper = new PushdownRemapper(this, alias, AliasesOf(select), outer);
+        var remapper = new PushdownRemapper(this, alias, AliasesOf(select), outer, select.GroupBy);
         outer.Projection = remapper.Visit(query.Projection)!;
         if (includedReferences is not null && query.Projection is EntityBinding source && outer.Projection is EntityBinding pushed)
         {
@@ -480,7 +503,7 @@ internal sealed partial class QueryTranslator
     }
 
     /// <summary>Remaps a projection into a derived table and collects the projected SQL values.</summary>
-    private sealed class PushdownRemapper(QueryTranslator translator, string alias, HashSet<string> innerAliases, ShapedQuery owner) : ExpressionVisitor
+    private sealed class PushdownRemapper(QueryTranslator translator, string alias, HashSet<string> innerAliases, ShapedQuery owner, IReadOnlyList<SqlExpression> groupBy) : ExpressionVisitor
     {
         private readonly Dictionary<SqlExpression, ColumnExpression> _map = new(SqlExpressionKeyComparer.Instance);
         private readonly HashSet<string> _names = new(StringComparer.Ordinal);
@@ -534,7 +557,7 @@ internal sealed partial class QueryTranslator
 
                 case CollectionBinding collection:
                 {
-                    var outerReferences = new OuterReferenceRemapper(this, innerAliases);
+                    var outerReferences = new OuterReferenceRemapper(this, innerAliases, groupBy);
                     var inner = collection.Inner;
                     inner.Select = (SelectExpression)outerReferences.Visit(inner.Select)!;
                     inner.Projection = outerReferences.VisitProjection(inner.Projection);
@@ -579,12 +602,76 @@ internal sealed partial class QueryTranslator
     }
 
     /// <summary>Remaps the columns a correlated inner query reads from the outer query into the outer derived table.</summary>
-    private sealed class OuterReferenceRemapper(PushdownRemapper remapper, HashSet<string> outerAliases) : SqlExpressionVisitor
+    private sealed class OuterReferenceRemapper(PushdownRemapper remapper, HashSet<string> outerAliases, IReadOnlyList<SqlExpression> groupBy) : SqlExpressionVisitor
     {
+        private readonly Dictionary<string, ColumnExpression> _grouped = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// A grouped query has no values of single rows: its group keys and aggregates are read from the derived table as
+        /// a whole, not the columns inside them.
+        /// </summary>
+        public override SqlExpression? Visit(SqlExpression? node)
+        {
+            if (groupBy.Count == 0 || node is null or ColumnExpression || !(IsGroupKey(node) || IsOuterAggregate(node)))
+            {
+                return base.Visit(node);
+            }
+
+            var text = node.ToString()!;
+            if (text == node.GetType().Name)
+            {
+                return remapper.Remap(node, null);
+            }
+
+            if (!_grouped.TryGetValue(text, out var column))
+            {
+                _grouped[text] = column = remapper.Remap(node, null);
+            }
+
+            return column;
+        }
+
+        private bool IsGroupKey(SqlExpression node)
+            => groupBy.Any(key => ReferenceEquals(key, node) || (key.GetType() == node.GetType() && key.Type == node.Type && SameSql(key, node)));
+
+        private static bool SameSql(SqlExpression a, SqlExpression b)
+        {
+            // A node that cannot be printed prints as its type name, which says nothing about its content.
+            var text = a.ToString();
+            return text != a.GetType().Name && text == b.ToString();
+        }
+
+        private bool IsOuterAggregate(SqlExpression node)
+        {
+            if (node is not SqlFunctionExpression { Name: "COUNT" or "SUM" or "AVG" or "MIN" or "MAX" or "bool_and" or "bool_or" } function)
+            {
+                return false;
+            }
+
+            var finder = new OuterColumnFinder(outerAliases);
+            foreach (var argument in function.Arguments ?? [])
+            {
+                finder.Visit(argument);
+            }
+
+            return finder.Found;
+        }
+
         protected internal override SqlExpression VisitColumn(ColumnExpression node)
             => outerAliases.Contains(node.TableAlias) ? remapper.Remap(node, null) : node;
 
         public Expression VisitProjection(Expression projection) => new ProjectionSqlVisitor(this).Visit(projection)!;
+    }
+
+    private sealed class OuterColumnFinder(HashSet<string> outerAliases) : SqlExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+        {
+            Found |= outerAliases.Contains(node.TableAlias);
+            return node;
+        }
     }
 
     /// <summary>Applies a SQL visitor to every SQL value inside a projection.</summary>
@@ -649,6 +736,37 @@ internal sealed partial class QueryTranslator
                 GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
                 _ => base.Visit(node),
             };
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+    }
+
+    /// <summary>Copies a projection for a copy of its query: later joins to one of them do not show up in the other.</summary>
+    internal static Expression CopyForOwner(Expression projection, ShapedQuery owner) => new ProjectionCopier(owner).Visit(projection)!;
+
+    private sealed class ProjectionCopier(ShapedQuery owner) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+            => node switch
+            {
+                EntityBinding entity => Copy(entity),
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type),
+                GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
+                CollectionBinding collection => new CollectionBinding(collection.Inner.Clone(), collection.Type, collection.ElementType, collection.Terminal),
+                _ => base.Visit(node),
+            };
+
+        private EntityBinding Copy(EntityBinding entity)
+        {
+            var copy = new EntityBinding(entity.EntityType, entity.Columns, entity.IsNullable, owner) { Includes = entity.Includes };
+            foreach (var (navigation, joined) in entity.JoinedReferences)
+            {
+                copy.JoinedReferences[navigation] = Copy(joined);
+            }
+
+            return copy;
+        }
 
         protected override Expression VisitExtension(Expression node) => node;
 
@@ -765,6 +883,10 @@ internal sealed partial class QueryTranslator
                 case UnaryExpression { NodeType: ExpressionType.Convert } convert:
                     Collect(convert.Operand, name);
                     break;
+                case ConditionalExpression optional when IsOptionalElement(optional, out _):
+                    Collect(optional.Test, "m");
+                    Collect(optional.IfTrue, name);
+                    break;
                 case ConstantExpression or QueryParameterExpression when !forDistinct:
                     break;
                 case ConstantExpression or QueryParameterExpression:
@@ -823,6 +945,8 @@ internal sealed partial class QueryTranslator
 
                 case UnaryExpression { NodeType: ExpressionType.Convert } convert:
                     return convert.Update(Rebuild(convert.Operand));
+                case ConditionalExpression optional:
+                    return optional.Update(Rebuild(optional.Test), Rebuild(optional.IfTrue), optional.IfFalse);
                 case ConstantExpression or QueryParameterExpression:
                     // Flatten(forDistinct: true) made the value a column: each branch of a set operation has its own.
                     return new ScalarBinding(columns[index++], node.Type);
@@ -838,6 +962,11 @@ internal sealed partial class QueryTranslator
         if (key is ScalarBinding scalar)
         {
             return [scalar.Sql];
+        }
+
+        if (key is EntityBinding { EntityType.IsKeyless: false } entity)
+        {
+            return entity.KeyColumns;
         }
 
         if (key is EntityBinding or GroupingBinding or CollectionBinding)
