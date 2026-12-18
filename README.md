@@ -186,4 +186,4 @@ EFMICRO_SQLSERVER_CONNECTION="Server=...;Database=...;User ID=...;Password=...;T
 
 ## License and affiliation
 
-[MIT](LICENSE). EF Micro is an independent project. It is not affiliated with, endorsed by, or sponsored by Microsoft or the Entity Framework team.
+[MIT](LICENSE). The tests in `tests/Rarugitu.EfMicro.NorthwindTests/Ported` come from [EF Core](https://github.com/dotnet/efcore) (MIT, © .NET Foundation and Contributors). EF Micro is an independent project. It is not affiliated with, endorsed by, or sponsored by Microsoft or the Entity Framework team.
