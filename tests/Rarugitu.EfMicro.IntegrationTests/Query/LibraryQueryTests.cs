@@ -563,8 +563,8 @@ public abstract partial class LibraryQueryTests(ILibraryFixture fixture)
     {
         await using var db = Db();
 
-        var shouted = await db.Authors.OrderBy(a => a.Id).Select(a => Shout(a.Name)).FirstAsync(Ct);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.Authors.Where(a => Shout(a.Name) == "ALICE!").ToListAsync(Ct));
+        var shouted = await db.Authors.AllowClientEvaluation().OrderBy(a => a.Id).Select(a => Shout(a.Name)).FirstAsync(Ct);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.Authors.AllowClientEvaluation().Where(a => Shout(a.Name) == "ALICE!").ToListAsync(Ct));
 
         Assert.Equal("ALICE!", shouted);
         Assert.Contains("could not be translated to SQL", error.Message);

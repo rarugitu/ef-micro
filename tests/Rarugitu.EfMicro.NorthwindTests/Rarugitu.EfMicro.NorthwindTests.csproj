@@ -5,7 +5,12 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>Rarugitu.EfMicro.NorthwindTests</RootNamespace>
+    <!-- EF Core runs client code in the final projection without being asked, and its tests expect the results. -->
+    <EfMicroAllowClientEvaluation>true</EfMicroAllowClientEvaluation>
   </PropertyGroup>
+  <!-- The package brings these; a project reference does not. -->
+  <Import Project="..\..\src\Rarugitu.EfMicro\buildTransitive\Rarugitu.EfMicro.props" />
+  <Import Project="..\..\src\Rarugitu.EfMicro\buildTransitive\Rarugitu.EfMicro.targets" />
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />

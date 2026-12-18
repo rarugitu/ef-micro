@@ -199,7 +199,7 @@ namespace Rarugitu.EfMicro.Generator
                     : null;
             }
 
-            var setter = FindSetter(property);
+            var setter = SymbolHelpers.FindSetter(property);
             if (setter is null)
             {
                 return new SetModel(property.Name, entityName, setTypeName, SetInitKind.None, declaringName, null, AccessKind.None, string.Empty, AccessKind.None, null);
@@ -647,7 +647,7 @@ namespace Rarugitu.EfMicro.Generator
             string? setterName = null;
             GenericAccessorModel? setterGeneric = null;
             var setterDeclaring = declaring;
-            var setter = FindSetter(property);
+            var setter = SymbolHelpers.FindSetter(property);
             if (setter is not null)
             {
                 setterDeclaring = setter.ContainingType;
@@ -809,19 +809,6 @@ namespace Rarugitu.EfMicro.Generator
             }
 
             return false;
-        }
-
-        private static IMethodSymbol? FindSetter(IPropertySymbol property)
-        {
-            for (var current = property; current is not null; current = current.OverriddenProperty)
-            {
-                if (current.SetMethod is { } setter)
-                {
-                    return setter;
-                }
-            }
-
-            return null;
         }
 
         /// <summary>The compiler-generated backing field of an auto-property (or a property using <c>field</c>), by name.</summary>

@@ -116,6 +116,28 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             helpLinkUri: HelpBase + "efm1011",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+        private const string ClientEvaluationTitle = "Query runs code on the client";
+
+        public static readonly DiagnosticDescriptor ClientEvaluation = new(
+            "EFM1012",
+            ClientEvaluationTitle,
+            "'{0}' has no SQL translation, so it could only run on the client, for every row the query returns. Compute it from the loaded rows (ToListAsync(), then LINQ to Objects), or call AllowClientEvaluation() on the query to allow it (QRY-8).",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            description: "A query computes its results in the database. Code without a SQL translation would need every row the query returns, and everything the code reads, to be loaded first. EF Micro runs it only where that is allowed: for one query with AllowClientEvaluation(), or for the project with the property EfMicroAllowClientEvaluation, which makes this a warning (QRY-8). A query that is not allowed throws at run time.",
+            helpLinkUri: HelpBase + "efm1012");
+
+        public static readonly DiagnosticDescriptor DelegateInQuery = new(
+            "EFM1012",
+            ClientEvaluationTitle,
+            "'{0}' runs on the client, over all the rows of the query: its argument is a delegate, so this is LINQ to Objects. Pass a lambda or an Expression<Func<...>> to run it in the database, or call AsEnumerable() first to run it on the client on purpose (QRY-8).",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            description: "The query operators that translate to SQL take expressions. With a delegate (a Func<...> variable or a method group) C# chooses the LINQ to Objects operator of the same name, which loads all the rows of the query so far (QRY-8).",
+            helpLinkUri: HelpBase + "efm1012");
+
         public static readonly DiagnosticDescriptor ManyToManyNotSupported = new(
             "EFM1008",
             "Many-to-many relationship without a join entity",

@@ -25,10 +25,16 @@ public class TranslationErrorTests
 
     [Fact]
     [Trait("Requirement", "QRY-8")]
-    public void Client_evaluation_in_the_final_projection_is_allowed()
+    public void Client_evaluation_in_the_final_projection_must_be_allowed()
     {
-        var sql = _db.Products.Select(p => Describe(p.Name)).ToQueryString();
+        var error = Assert.Throws<InvalidOperationException>(() => _db.Products.Select(p => Describe(p.Name)).ToQueryString());
+        var sql = _db.Products.AllowClientEvaluation().Select(p => Describe(p.Name)).ToQueryString();
 
+        Assert.Equal(
+            "The LINQ expression 'Describe(p.product_name)' could not be translated to SQL by EF Micro: the method 'TranslationErrorTests.Describe' has no SQL translation. "
+            + "It could only run on the client, for every row the query returns, and nothing allows that here. "
+            + "Compute it from the loaded rows (ToListAsync(), then LINQ to Objects), or call AllowClientEvaluation() on the query or on the context's options.",
+            error.Message);
         Assert.Equal("SELECT \"p\".\"product_name\"\nFROM \"Products\" AS \"p\"", sql);
     }
 

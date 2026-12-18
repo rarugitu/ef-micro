@@ -19,6 +19,16 @@ internal static class TranslationErrors
                 $"The LINQ expression '{Print(expression)}' could not be translated to SQL by EF Micro: {reason} "
                 + (hint ?? "Rewrite the query in a translatable form, or evaluate on the client explicitly by calling AsEnumerable() or ToListAsync() before this part of the query."));
 
+    /// <summary>
+    /// The message for a final projection with client code in a query that may not run any (QRY-8). It is thrown per
+    /// execution, because contexts that allow client evaluation share the plan.
+    /// </summary>
+    public static string ClientEvaluationNotAllowed(IReadOnlyList<string> code, string reason)
+        => $"The LINQ expression '{code[0]}' could not be translated to SQL by EF Micro: {reason} "
+           + "It could only run on the client, for every row the query returns, and nothing allows that here. "
+           + "Compute it from the loaded rows (ToListAsync(), then LINQ to Objects), or call AllowClientEvaluation() on the query or on the context's options."
+           + (code.Count == 1 ? string.Empty : $" The same applies to {string.Join(", ", code.Skip(1).Select(c => $"'{c}'"))}.");
+
     public static string Print(Expression expression) => ExpressionPrinter.Print(expression);
 
     /// <summary>

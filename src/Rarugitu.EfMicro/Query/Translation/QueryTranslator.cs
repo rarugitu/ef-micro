@@ -529,7 +529,10 @@ internal sealed partial class QueryTranslator
 
         if (source.Projection is not ScalarBinding scalar)
         {
-            throw TranslationErrors.Untranslatable(call, $"'{call.Method.Name}' needs a scalar value to aggregate.", "Select the value to aggregate, e.g. Sum(o => o.Total).");
+            throw TranslationErrors.Untranslatable(
+                call,
+                FindUntranslatableReason(source.Projection) ?? $"'{call.Method.Name}' needs a scalar value to aggregate.",
+                "Select the value to aggregate, e.g. Sum(o => o.Total).");
         }
 
         // SQL Server cannot aggregate a subquery (Msg 130): compute it in a derived table first.

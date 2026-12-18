@@ -60,9 +60,12 @@ internal sealed class ProjectionSection : ISampleSection
         var tuple = await db.Orders.Where(o => o.Id == largeId).Select(o => ValueTuple.Create(o.Id, o.CustomerId)).SingleAsync();
         runner.Equal((largeId, bob), tuple, "value tuple with a strongly typed id");
 
-        var shouted = await db.Customers.Where(c => c.Id == bob).Select(c => Shout(c.Name)).SingleAsync();
-        runner.Equal("BOB!", shouted, "client evaluation in the final projection");
+        var shouted = await db.Customers.AllowClientEvaluation().Where(c => c.Id == bob).Select(c => Shout(c.Name)).SingleAsync();
+        runner.Equal("BOB!", shouted, "client evaluation in the final projection of a query that allows it");
 
+#pragma warning disable EFM1012 // the build rejects this query; here the run time does
+        _ = await runner.ThrowsAsync<InvalidOperationException>(() => db.Customers.Select(c => Shout(c.Name)).ToListAsync(), "client evaluation that is not allowed throws");
+#pragma warning restore EFM1012
         var error = await runner.ThrowsAsync<InvalidOperationException>(() => db.Customers.Where(c => Shout(c.Name) == "BOB!").ToListAsync(), "client evaluation in Where throws");
         runner.Check(error?.Message.Contains("Shout", StringComparison.Ordinal) == true, "the translation error names the failing expression");
     }

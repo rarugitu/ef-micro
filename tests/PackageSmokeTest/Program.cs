@@ -26,8 +26,22 @@ if (titles is not ["Long"])
     return 1;
 }
 
+// The core package brings the EfMicroAllowClientEvaluation property: EFM1012 is a warning, also where warnings are errors,
+// and the published app allows the query.
+var shouted = await db.Books.Where(b => b.Pages > 100).Select(b => Text.Shout(b.Title)).ToListAsync();
+if (shouted is not ["LONG!"])
+{
+    Console.Error.WriteLine($"Unexpected result of client evaluation: [{string.Join(", ", shouted)}]");
+    return 1;
+}
+
 Console.WriteLine("Package smoke test passed.");
 return 0;
+
+public static class Text
+{
+    public static string Shout(string value) => value.ToUpperInvariant() + "!";
+}
 
 public sealed class SmokeDb(MicroContextOptions<SmokeDb> options) : MicroContext(options)
 {

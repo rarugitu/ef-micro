@@ -121,7 +121,7 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
         if (arguments[0] is SqlConstantExpression { Value: double outOfRange } && Math.Abs(outOfRange) > int.MaxValue)
         {
-            // DATEADD takes an int. As in EF Core, the final projection computes it on the client.
+            // DATEADD takes an int.
             return null;
         }
 

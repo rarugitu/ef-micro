@@ -398,6 +398,17 @@ public static class MicroQueryableExtensions
         return Provider(source).CreateQuery<T>(Expression.Call(null, method, source.Expression, Expression.Constant(tag)));
     }
 
+    /// <summary>
+    /// Lets this query run code in its final <c>Select</c> on the client when the code has no SQL translation, such as a
+    /// call to a C# method (QRY-8). The query loads the rows and everything the code reads, runs the code for each row and
+    /// logs a warning. Without this call the query throws, unless the context's options allow client evaluation
+    /// (<see cref="MicroContextOptionsBuilder.AllowClientEvaluation"/>), and the build reports the code as an error
+    /// (EFM1012). It applies to the whole query, wherever in the query it is called; for the build check, call it in the
+    /// same expression as the <c>Select</c>.
+    /// </summary>
+    public static IQueryable<T> AllowClientEvaluation<T>(this IQueryable<T> source)
+        => Modify(new Func<IQueryable<T>, IQueryable<T>>(AllowClientEvaluation).Method, source);
+
     /// <summary>Returns the SQL the query would run, with parameter declarations (QRY-11).</summary>
     public static string ToQueryString(this IQueryable source)
     {

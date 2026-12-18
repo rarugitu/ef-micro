@@ -155,8 +155,14 @@ jobs:
           version=$(basename "$(ls "$pkgs"/Rarugitu.EfMicro.PostgreSql.*.nupkg)" .nupkg | sed 's/^Rarugitu\.EfMicro\.PostgreSql\.//')
           echo "Package version: $version"
           echo "### Package version: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
-          dotnet publish tests/PackageSmokeTest -c Release -r linux-x64 -o "${{ runner.temp }}/smoke" \
-            -p:EfMicroVersion="$version" -p:RestoreAdditionalProjectSources="$pkgs"
+          package=(-p:EfMicroVersion="$version" -p:RestoreAdditionalProjectSources="$pkgs")
+          # The app has client code in a query: the build must fail unless the project allows it.
+          if dotnet build tests/PackageSmokeTest -c Release -r linux-x64 "${package[@]}" -p:EfMicroAllowClientEvaluation=false > "${{ runner.temp }}/smoke.log"; then
+            echo "::error::Client code in a query did not fail the build."
+            exit 1
+          fi
+          grep "error EFM1012" "${{ runner.temp }}/smoke.log"
+          dotnet publish tests/PackageSmokeTest -c Release -r linux-x64 -o "${{ runner.temp }}/smoke" "${package[@]}"
           ls tests/PackageSmokeTest/obj/Release/net10.0/linux-x64/generated/Rarugitu.EfMicro.Generator/*/EfMicro.Context.SmokeDb_*.g.cs
           EFMICRO_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres" \
             "${{ runner.temp }}/smoke/PackageSmokeTest"

@@ -174,13 +174,18 @@ public abstract partial class QrySpecTests
 
     [Fact]
     [Trait("Requirement", "QRY-8")]
-    public async Task Client_evaluation_is_allowed_in_the_final_projection()
+    public async Task Client_evaluation_in_the_final_projection_must_be_allowed()
     {
         await using var db = Fixture.Shop();
 
-        var labels = await db.Customers.OrderBy(c => c.Id).Select(c => new { c.Id, Label = Shout(c.Name) }).ToListAsync(Ct);
-        var described = await db.Orders.Where(o => o.Id == 6).Select(o => Describe(o.Customer.Name, o.Total)).SingleAsync(Ct);
+#pragma warning disable EFM1012 // the build would reject this query; here the run time does
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => db.Customers.Select(c => Shout(c.Name)).ToListAsync(Ct));
+#pragma warning restore EFM1012
+        var labels = await db.Customers.AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, Label = Shout(c.Name) }).ToListAsync(Ct);
+        var described = await db.Orders.Where(o => o.Id == 6).Select(o => Describe(o.Customer.Name, o.Total)).AllowClientEvaluation().SingleAsync(Ct);
 
+        Assert.Contains("Shout", error.Message);
+        Assert.Contains("AllowClientEvaluation()", error.Message);
         AssertSeq(["ALICE!", "BOB!", "CAROL!", "DAVE!", "EVE!"], labels.Select(l => l.Label));
         Assert.Equal("Carol:250.00", described);
     }
@@ -192,6 +197,7 @@ public abstract partial class QrySpecTests
         await using var db = Fixture.Shop();
 
         var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => db.Customers
+            .AllowClientEvaluation()
             .Select(c => new { c.Id, Label = Shout(c.Name) })
             .Where(x => x.Label == "BOB!")
             .ToListAsync(Ct));

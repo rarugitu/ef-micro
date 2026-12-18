@@ -57,8 +57,9 @@ public sealed class MissingTranslationSqlTests
         }
         else
         {
-            // LTRIM(x, chars) needs SQL Server 2022: evaluated on the client in a projection, an error in a filter.
-            Assert.DoesNotContain("LTRIM", query.ToQueryString());
+            // LTRIM(x, chars) needs SQL Server 2022: an error, or evaluated on the client in a projection that allows it.
+            Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => query.ToQueryString()).Message);
+            Assert.DoesNotContain("LTRIM", query.AllowClientEvaluation().ToQueryString());
             var error = Assert.Throws<InvalidOperationException>(() => db.Nums.Where(n => n.Name.TrimStart('A') == "x").ToQueryString());
             Assert.Contains("could not be translated", error.Message);
         }
@@ -95,10 +96,10 @@ public sealed class MissingTranslationSqlTests
         }
         else
         {
-            // LTRIM/RTRIM(x, chars) need SQL Server 2022: an error in a filter, evaluated on the client in a projection.
+            // LTRIM/RTRIM(x, chars) need SQL Server 2022: an error, or evaluated on the client in a projection that allows it.
             Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => start.ToQueryString()).Message);
             Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => end.ToQueryString()).Message);
-            Assert.DoesNotContain("TRIM", db.Nums.Select(n => n.Name.TrimEnd('A', 'b')).ToQueryString());
+            Assert.DoesNotContain("TRIM", db.Nums.AllowClientEvaluation().Select(n => n.Name.TrimEnd('A', 'b')).ToQueryString());
         }
     }
 
@@ -154,6 +155,40 @@ public sealed class MissingTranslationSqlTests
 
         Assert.Contains(join, sql);
         Assert.DoesNotContain("this single-result subquery", sql);
+    }
+
+    [Theory]
+    [InlineData("PostgreSql", "SELECT @__start_0 + make_interval(months => \"q\".\"I\") AS \"A\", CAST(@__day_1 + make_interval(days => \"q\".\"I\") AS date) AS \"B\"")]
+    [InlineData("SqlServer", "SELECT DATEADD(month, [q].[I], @__start_0) AS [A], DATEADD(day, [q].[I], @__day_1) AS [B]")]
+    public void Date_functions_take_values_from_outside_the_query(string provider, string expected)
+    {
+        using var db = QxuContext.Create(provider);
+        var start = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var day = new DateOnly(2024, 1, 1);
+
+        Assert.Contains(expected, db.Nums.Select(n => new { A = start.AddMonths(n.I), B = day.AddDays(n.I) }).ToQueryString());
+        Assert.Contains("SELECT DISTINCT", db.Nums.Select(n => new { D = start.AddDays(n.I) }).Distinct().Select(x => 1).ToQueryString());
+        Assert.Contains("JOIN", db.Docs.Select(d => d.Refs.Select(r => day.AddDays(r.Id)).ToList()).ToQueryString());
+    }
+
+    [Theory]
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    public void A_conditional_is_null_where_the_branch_it_selects_is(string provider)
+    {
+        using var db = QxuContext.Create(provider);
+
+        // Written by mappers: an entity or null. A created object is never null.
+        var entity = db.Docs.Select(d => (d.Refs.Any() ? d.Refs.FirstOrDefault() : null) == null ? null : d.Title).ToQueryString();
+        var member = db.DocRefs.Select(r => new { r.Id, Doc = r.Id > 5 ? r.Doc : null }).Where(x => x.Doc == null).Select(x => x.Id).ToQueryString();
+        var created = db.DocRefs.Where(r => (r.Id > 5 ? new { r.DocId } : null) != null).Select(r => r.Id).ToQueryString();
+        var branches = db.Nums.Where(n => (n.N > 5 ? null : n.I > 5 ? new { n.J } : null) == null).Select(n => n.Id).ToQueryString();
+
+        Assert.Contains("WHEN NOT (EXISTS (", entity);
+        Assert.Contains(provider == "SqlServer" ? "OR [q2].[Id] IS NULL THEN NULL" : "OR \"q2\".\"Id\" IS NULL THEN NULL", entity);
+        Assert.EndsWith(provider == "SqlServer" ? "WHERE [q].[Id] <= 5 OR [q1].[Id] IS NULL" : "WHERE \"q\".\"Id\" <= 5 OR \"q1\".\"Id\" IS NULL", member);
+        Assert.EndsWith(provider == "SqlServer" ? "WHERE [q].[Id] > 5" : "WHERE \"q\".\"Id\" > 5", created);
+        Assert.EndsWith(provider == "SqlServer" ? "WHERE [q].[N] > 5 OR [q].[I] <= 5" : "WHERE \"q\".\"N\" > 5 OR \"q\".\"I\" <= 5", branches);
     }
 
     [Theory]

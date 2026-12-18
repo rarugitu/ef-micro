@@ -46,6 +46,9 @@ internal sealed class QueryCompilationContext(ContextServices services)
     /// <summary>Set by <c>AsSplitQuery()</c>/<c>AsSingleQuery()</c>; <see langword="null"/> means the default (single).</summary>
     public bool? SplitQuery { get; set; }
 
+    /// <summary>Set by <c>AllowClientEvaluation()</c> (QRY-8).</summary>
+    public bool AllowClientEvaluation { get; set; }
+
     /// <summary>Literal <c>TagWith</c> texts, rendered into the plan's SQL.</summary>
     public List<string> Tags { get; } = [];
 

@@ -11,7 +11,7 @@ Status as of 2026-12-17, after the fix run, an independent review of its fixes (
 | ID | Status | Commits | Note |
 |---|---|---|---|
 | Q-1 | fixed | 0f22429 Q-1: Wrap paged, distinct, grouped and set-operation queries before joins | Also covers `Select` after `Distinct` and `SelectMany` forms. |
-| Q-2 | fixed | 886060f Q-2: Run client projection code after the result's collections are read | Client code runs when the result's collections are complete (decided during the fix run). |
+| Q-2 | fixed | 886060f Q-2: Run client projection code after the result's collections are read | Client code runs when the result's collections are complete (decided during the fix run), and since the owner's review only where it is allowed (QRY-8). |
 | Q-3 | fixed | acb2a01 Q-3: Treat NULL as a value in row identifiers; 65d8646 Q-3: Test DefaultIfEmpty elements of a plain-table collection | |
 | Q-4 | fixed | aca6d08 Q-4: Parenthesize binary operands from each dialect's precedence | |
 | Q-5 | fixed | b0ac38b Q-5: Emit # for integer XOR on PostgreSQL | |
@@ -20,7 +20,7 @@ Status as of 2026-12-17, after the fix run, an independent review of its fixes (
 | Q-8 | fixed | dec1c92 Q-8: Join required navigations to filtered entities with INNER JOIN; b385b4d Q-8: Page before joining a filtered required navigation; ed322ac Q-8: Join an included collection's filtered principal once | INNER JOIN applied to the result rows (after paging, as in EF Core; pages can be short); included elements dropped in single and split queries. No model warning. |
 | Q-9 | fixed | 297a74f Q-9: Group by a derived-table column when the GroupBy key is constant; 08dede2 Q-9: Test constant GroupBy in correlated subqueries | |
 | Q-10 | fixed | 33f0dda Q-10: Join collections as a derived table when their filter reads a join | Derived/lateral table. |
-| Q-11 | fixed | 763abac Q-11: Translate or reject expressions that failed in the database; 47af301 | SQL Server: interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates are translation errors. |
+| Q-11 | fixed | 763abac Q-11: Translate or reject expressions that failed in the database; 47af301 | SQL Server: interval arithmetic and subqueries in GROUP BY keys or group aggregates are translation errors. |
 | Q-12 | partially fixed, rest documented | 449c429 Q-12: Give C#'s results for enum and bool text, char codes, casts and counts; 47af301 | Documented in PRD §11: `Trim()` removes spaces only, SQL Server `LEN` ignores trailing spaces, null members of composite join keys never match, `Math.Round` midpoint rounding. |
 | Q-13 | fixed | 9dc3490 Q-13: Keep the values of SQL Server OPENJSON lists | |
 | Q-14 | fixed; rest by owner decision | 52b8822 Q-14: Translate missing string members, group All and correlated First; df72123; 85ee15b Q-14: Expect the SQL Server collation's IndexOf result in the char test; f3495a9 Q-14: Translate Trim with several characters; 13f3c7d Q-14: Translate ToArray in collection projections | `.ToArray()` in projections and `Trim` with several chars (both providers; `TrimStart`/`TrimEnd` with several chars on PostgreSQL) are translated. Not translated: `TrimStart/TrimEnd(char)` on SQL Server (needs SQL Server 2022; owner: leave untranslated), `Compare` overloads with culture or `ignoreCase` (EF Core doesn't translate them either). |
@@ -155,15 +155,17 @@ Found while fixing #8, not by a reviewer: a failed query, `ExecuteUpdate` or `Ex
 
 The owner decided five items in the follow-up round (see [Follow-up round](#follow-up-round)); the rows they changed are marked "Owner:". Every other decision below was taken during the fix run, while the owners were away, by the orchestrating agent or the fix agents (the rows marked "Docs" by the docs agent). Owners to review each one; the alternative is what they can choose instead.
 
+The owner went through the list on 2026-12-18 and kept the decisions, except that client code no longer runs unless it is allowed (Q-2, Q-11; PRD QRY-8).
+
 | Item | Chosen | Alternative |
 |---|---|---|
-| Q-2 client code over collections | Run the client code once the result's collections are complete (buffering per result, PRD QRY-8). | A translation error for client code over collections. |
+| Q-2 client code over collections | Run the client code once the result's collections are complete (buffering per result, PRD QRY-8). Owner: only where client evaluation is allowed. | A translation error for client code over collections. |
 | M-2 collection shapes | Replace arrays and read-only collections through the setter or backing field; model error when there is neither; `List<T>` for interface types. | Fill only collections that can be added to, and reject the others at model validation. |
 | M-8 `bool` stored as text | Keep `"true"`/`"false"`, reject unknown text. | Switch to EF Core's `"1"`/`"0"` for compatibility. |
 | Q-7 string enums | Reject `OrderBy`, `Min`/`Max` and `<`/`>` on enums stored as text. | Allow ordering by name and document it. |
 | Q-8 filtered required navigation | INNER JOIN, applied to the result rows after paging, as in EF Core (a first version joined before paging, see the independent review); no model warning, because model building has no logger. | Keep LEFT JOIN, document in §11, add a model warning; or join before paging so pages stay full. |
 | Q-10 filtered Include with a navigation | Join the collection as a derived/lateral table. | Reorder joins, or reject. |
-| Q-11 SQL Server limits | Reject interval arithmetic outside the final projection and subqueries in GROUP BY keys or group aggregates. | Emulate with `DATEADD`/`DATEDIFF` chains or derived tables (EF Core pushes GROUP BY subqueries down). |
+| Q-11 SQL Server limits | Reject interval arithmetic and subqueries in GROUP BY keys or group aggregates. Owner: also in the final projection, unless client evaluation is allowed. | Emulate with `DATEADD`/`DATEDIFF` chains or derived tables (EF Core pushes GROUP BY subqueries down). |
 | Q-12 per item | Fix enum/bool text, char codes, casts, distinct counts, `Convert` rounding, SQL Server `IndexOf`; document `Trim`, `LEN`, composite-key nulls, `Math.Round`. | Fix the documented ones too (costly; EF Core behaves the same). |
 | Q-14 `.ToArray()` in projections | Owner: translate it (13f3c7d; elements read into a list, the array built once the result's collections are complete, as Q-2). | Keep the clear error. |
 | Q-14 unknown `IgnoreQueryFilters` names | Throw. | Ignore silently, as EF Core does. |
@@ -184,7 +186,7 @@ The owner decided five items in the follow-up round (see [Follow-up round](#foll
 | G-7 EFM1010 message | Ask for a context in the domain project; a bare package reference generates nothing. | Make a package reference enough (new feature). |
 | G-7 module initializer order | Not changed. | Call `RuntimeHelpers.RunModuleConstructor` per module before falling back to reflection. |
 | G-8 `InternalsVisibleTo` | Owner: keep, stay unsigned for now. | Sign now, or drop IVT in packed builds. |
-| G-8 analyzer release header | `## Release 10.0.0` covers the alpha prereleases; at 10.0.0, add the unshipped rules (EFM1009–EFM1011) to that section (RELEASING.md). | A separate header per prerelease (the format rejects prerelease suffixes). |
+| G-8 analyzer release header | `## Release 10.0.0` covers the alpha prereleases; at 10.0.0, add the unshipped rules (EFM1009–EFM1012) to that section (RELEASING.md). | A separate header per prerelease (the format rejects prerelease suffixes). |
 | A-2 cache bounds | 10,000 entries per cache (not configurable), clock (second-chance LRU) eviction with lock-free hits, warning 20520 once per cache and logger factory, `TagWith` text out of the key. | A configurable size or `MemoryCache`; exact LRU; no warning; keep tags in the key. |
 | A-5 query timing | Log and `db.client.operation.duration` use the execution time; the log line adds rows and total time, written when the reader closes. The interceptor's executed hook keeps the total time (A-3 contract). | Report total time only, or log two lines. |
 | A-5 non-generic `IQueryProvider` | Keep `NotSupportedException`, with a message naming the generic methods. | Support it through runtime generic instantiation (not NativeAOT-safe). |
@@ -213,7 +215,7 @@ The owner decided five items in the follow-up round (see [Follow-up round](#foll
 - **Fixed with the Northwind tests (SQL Server):** a subquery in a `GroupBy` key is computed in a derived table (Q-11 rejected it); sums of `float` values, `long`/`byte`/`short` literals, constant or repeated orderings and more than 10 nested conditions no longer fail.
 - **Fixed with the Northwind tests:** an uncorrelated subquery over a set inside a query (`db.Customers.Count()` in a `Select`) is now part of the statement; it used to run as a separate query.
 - **Not fixed, noted:** `TrimStart/TrimEnd(char)` on SQL Server (owner decision).
-- **After 10.0.0:** set `PackageValidationBaselineVersion` (G-8); move EFM1009–EFM1011 to `AnalyzerReleases.Shipped.md` at the release.
+- **After 10.0.0:** set `PackageValidationBaselineVersion` (G-8); move EFM1009–EFM1012 to `AnalyzerReleases.Shipped.md` at the release.
 - **R-2:** Dependabot can't update action SHAs in a SHA-256 repository; per-commit concurrency for `main` was left by the owner (a queued `main` run can still replace an older queued one, skipping its prerelease).
 
 ## Follow-up round

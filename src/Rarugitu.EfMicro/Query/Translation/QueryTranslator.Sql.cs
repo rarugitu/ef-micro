@@ -176,17 +176,22 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    internal bool TryTranslateSql(Expression expression, out SqlExpression? sql)
+    internal bool TryTranslateSql(Expression expression, out SqlExpression? sql) => TryTranslateSql(expression, out sql, out _);
+
+    /// <summary>Translates <paramref name="expression"/>, or returns <see langword="false"/> and the reason it has no translation.</summary>
+    private bool TryTranslateSql(Expression expression, out SqlExpression? sql, out string? reason)
     {
         using var attempt = TranslationErrors.Attempt();
         try
         {
             sql = TranslateSql(expression);
+            reason = null;
             return true;
         }
         catch (InvalidOperationException e) when (e is not QueryInternalException)
         {
             sql = null;
+            reason = e.Message;
             return false;
         }
     }
@@ -364,7 +369,7 @@ internal sealed partial class QueryTranslator
         throw TranslationErrors.Untranslatable(
             origin,
             $"'{entityType.DisplayName}.{name}' is not a mapped property.",
-            "Only mapped properties can be used in queries; unmapped ([NotMapped]/Ignore) and computed C# properties are evaluated on the client only in the final projection.");
+            "Only mapped properties can be used in queries; read unmapped ([NotMapped]/Ignore) and computed C# properties from the loaded rows (after ToListAsync()).");
     }
 
     // ------------------------------------------------------------------ members
@@ -419,24 +424,17 @@ internal sealed partial class QueryTranslator
         throw TranslationErrors.Untranslatable(
             member,
             $"the member '{member.Member.DeclaringType?.Name}.{member.Member.Name}' has no SQL translation.",
-            "Use it on a value computed before the query (it is sent as a parameter), or move it to the final Select projection.");
+            "Use it on a value computed before the query (it is sent as a parameter), or on the loaded rows (after ToListAsync()).");
     }
 
-    /// <summary>A collection of the query whose <c>Count</c>/<c>Length</c> is a subquery: <c>c.Orders</c>, <c>c.Orders.ToList()</c>.</summary>
+    /// <summary>
+    /// A collection of the query whose <c>Count</c>/<c>Length</c> is a subquery: <c>c.Orders</c>, <c>c.Orders.ToList()</c>,
+    /// <c>c.Orders.Where(...).ToList()</c>.
+    /// </summary>
     private bool IsCountableCollection(Expression expression)
-    {
-        while (expression is MethodCallExpression { Method.Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray), Arguments.Count: 1 } call
-               && IsSequenceOperator(call.Method))
-        {
-            expression = call.Arguments[0];
-            if (IsQueryExpression(expression))
-            {
-                return true;
-            }
-        }
-
-        return Resolve(expression) is CollectionNavigationBinding or GroupJoinBinding or CollectionBinding { Terminal: null };
-    }
+        => expression is MethodCallExpression { Method.Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray), Arguments.Count: 1 } call && IsSequenceOperator(call.Method)
+            ? IsCollectionChain(call)
+            : Resolve(expression) is CollectionNavigationBinding or GroupJoinBinding or CollectionBinding { Terminal: null };
 
     private SqlExpression? TranslateMemberCall(SqlExpression? instance, MemberInfo member, Type returnType)
     {
@@ -542,6 +540,16 @@ internal sealed partial class QueryTranslator
                 "Compare with == or Contains (e.g. new[] { Status.Paid, Status.Shipped }.Contains(o.Status)), or store the enum as a number.");
         }
 
+        if (binary.NodeType is ExpressionType.Multiply or ExpressionType.Divide && (Is<TimeSpan>(binary.Left) || Is<TimeSpan>(binary.Right)))
+        {
+            throw TranslationErrors.Untranslatable(binary, "a TimeSpan cannot be multiplied or divided in SQL.", "Compute with span.TotalSeconds or another unit instead.");
+        }
+
+        if (binary.NodeType is ExpressionType.Subtract && Is<TimeOnly>(binary.Left))
+        {
+            throw TranslationErrors.Untranslatable(binary, "the difference of two TimeOnly values counts forward across midnight in C#, but not in SQL.");
+        }
+
         return binary.NodeType switch
         {
             ExpressionType.GreaterThan => Sql.GreaterThan(leftSql, rightSql),
@@ -561,6 +569,10 @@ internal sealed partial class QueryTranslator
             _ => throw TranslationErrors.Untranslatable(binary, $"the operator '{binary.NodeType}' is not supported."),
         };
     }
+
+    private static bool Is<T>(Expression expression)
+        where T : struct
+        => (Nullable.GetUnderlyingType(expression.Type) ?? expression.Type) == typeof(T);
 
     /// <summary><c>DateTime ± TimeSpan</c>, <c>DateTime - DateTime</c>, <c>TimeSpan ± TimeSpan</c> (and the DateTimeOffset forms).</summary>
     private static bool IsDateArithmetic(BinaryExpression binary)
@@ -753,7 +765,7 @@ internal sealed partial class QueryTranslator
                     enumType.IsDefined(typeof(FlagsAttribute), inherit: false)
                         ? $"the [Flags] enum '{enumType.Name}' cannot be converted to its name in SQL."
                         : $"the enum '{enumType.Name}' has a value converter, so its name cannot be computed in SQL.",
-                    "Compare enum values instead of their names, or convert to text after loading (in the final Select).");
+                    "Compare enum values instead of their names, or convert to text after loading the rows.");
         }
     }
 
@@ -1061,6 +1073,11 @@ internal sealed partial class QueryTranslator
             return CollectionEquality(leftResolved, rightResolved, origin);
         }
 
+        if ((IsNullConstant(rightResolved) ? leftResolved : IsNullConstant(leftResolved) ? rightResolved : null) is ConditionalExpression conditional && !IsScalarType(conditional.Type))
+        {
+            return ConditionalIsNull(conditional, origin);
+        }
+
         if (IsStructural(leftResolved) || IsStructural(rightResolved))
         {
             return StructuralEquality(leftResolved, rightResolved, origin);
@@ -1108,6 +1125,26 @@ internal sealed partial class QueryTranslator
 
         missing = Sql.Not(Sql.Exists(AsExistsSubquery(query)));
         return true;
+    }
+
+    /// <summary><c>(test ? a : b) == null</c> for entities and other values that are not scalars: whether the branch the test selects is null.</summary>
+    private SqlExpression ConditionalIsNull(ConditionalExpression conditional, Expression origin)
+    {
+        var test = AsCondition(TranslateSql(conditional.Test));
+        var ifTrue = BranchIsNull(conditional.IfTrue);
+        var ifFalse = BranchIsNull(conditional.IfFalse);
+        return (ifTrue, ifFalse) switch
+        {
+            (_, SqlConstantExpression { Value: true }) => Simplify(Sql.OrElse(Negate(test), ifTrue)),
+            (SqlConstantExpression { Value: true }, _) => Simplify(Sql.OrElse(test, ifFalse)),
+            _ => Simplify(Sql.OrElse(Simplify(Sql.AndAlso(test, ifTrue)), Simplify(Sql.AndAlso(Negate(test), ifFalse)))),
+        };
+
+        // A constructed object is never null.
+        SqlExpression BranchIsNull(Expression branch)
+            => StripConvert(branch) is NewExpression or MemberInitExpression
+                ? Sql.Constant(false, typeof(bool), Sql.BoolTypeMapping)
+                : TranslateEquality(branch, Expression.Constant(null, conditional.Type), origin);
     }
 
     /// <summary>
@@ -1685,6 +1722,12 @@ internal sealed partial class QueryTranslator
             return Sql.Function("COALESCE", [value, TypedLiteral(Sql.ApplyTypeMapping(fallback, value.TypeMapping)!)], call.Type, value.TypeMapping, isNullable: false);
         }
 
+        // text.ToString() is the text.
+        if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is { } receiver && UnwrapObjectConversion(receiver) is var ownText && ownText.Type == typeof(string))
+        {
+            return TranslateSql(ownText);
+        }
+
         // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
         if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is not null
             && UnwrapObjectConversion(call.Object) is var target
@@ -1740,9 +1783,11 @@ internal sealed partial class QueryTranslator
 
         throw TranslationErrors.Untranslatable(
             call,
-            $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.",
-            "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+            NoTranslation(method),
+            "Call it on values computed before the query (they are sent as parameters), or on the loaded rows (after ToListAsync()).");
     }
+
+    private static string NoTranslation(MethodInfo method) => $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.";
 
     private static readonly MethodInfo SubstringMethod = typeof(string).GetMethod(nameof(string.Substring), [typeof(int), typeof(int)])!;
 
@@ -1783,7 +1828,7 @@ internal sealed partial class QueryTranslator
         throw TranslationErrors.Untranslatable(
             call,
             $"the method 'String.{call.Method.Name}' with these characters has no SQL translation for this database.",
-            "Call it on values computed before the query (they are sent as parameters), or move it to the final Select projection.");
+            "Call it on values computed before the query (they are sent as parameters), or on the loaded rows (after ToListAsync()).");
     }
 
     /// <summary>A char argument as a one-character string.</summary>
@@ -1843,31 +1888,40 @@ internal sealed partial class QueryTranslator
         var mapping = value.TypeMapping
                       ?? throw TranslationErrors.Untranslatable(call, $"there is no store type for values of type '{call.Type.Name}'.");
 
-        // A default DateTime is sent as UTC (equal in C#, and the only kind PostgreSQL's timestamptz accepts).
+        // A default DateTime is written with the kind its store type takes: UTC for PostgreSQL's timestamptz, unspecified
+        // for its timestamp (SQL Server takes both). They are equal in C#.
         var defaultValue = DefaultOf(call.Type);
-        if (defaultValue is DateTime dateTime)
+        var error = LiteralError(mapping, defaultValue is DateTime utc ? defaultValue = DateTime.SpecifyKind(utc, DateTimeKind.Utc) : defaultValue);
+        if (error is not null && defaultValue is DateTime unspecified)
         {
-            defaultValue = DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
+            error = LiteralError(mapping, defaultValue = DateTime.SpecifyKind(unspecified, DateTimeKind.Unspecified));
         }
 
+        return error is null
+            ? new SqlConstantExpression(defaultValue, call.Type, mapping) { IsInline = true }
+            : throw TranslationErrors.Untranslatable(
+                call,
+                $"the default value of '{call.Type.Name}' cannot be written in SQL for the store type '{mapping.StoreType}' ({error.TrimEnd('.')}).",
+                "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
+    }
+
+    /// <summary>Why <paramref name="mapping"/> cannot write <paramref name="value"/> as a SQL literal, or <see langword="null"/> when it can.</summary>
+    private static string? LiteralError(Storage.TypeMapping mapping, object? value)
+    {
         try
         {
-            if (mapping.ToProviderValue(defaultValue) is string text && text.Contains('\0', StringComparison.Ordinal))
+            if (mapping.ToProviderValue(value) is string text && text.Contains('\0', StringComparison.Ordinal))
             {
-                throw new InvalidOperationException("the default value contains a NUL character.");
+                return "the default value contains a NUL character";
             }
 
-            _ = mapping.GenerateSqlLiteral(defaultValue);
+            _ = mapping.GenerateSqlLiteral(value);
+            return null;
         }
         catch (Exception e) when (e is InvalidOperationException or InvalidCastException or FormatException or OverflowException or ArgumentException or NotSupportedException)
         {
-            throw TranslationErrors.Untranslatable(
-                call,
-                $"the default value of '{call.Type.Name}' cannot be written in SQL for the store type '{mapping.StoreType}' ({e.Message.TrimEnd('.')}).",
-                "Pass the value to use instead of null: x.GetValueOrDefault(value), or x ?? value.");
+            return e.Message;
         }
-
-        return new SqlConstantExpression(defaultValue, call.Type, mapping) { IsInline = true };
     }
 
     /// <summary>

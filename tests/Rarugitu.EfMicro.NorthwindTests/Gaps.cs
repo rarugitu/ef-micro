@@ -76,8 +76,6 @@ public abstract partial class MiscellaneousTests<TFixture>
 
     public override Task ToList_over_string(bool async) => Gap.Open("a string as a sequence of characters", () => base.ToList_over_string(async));
 
-    public override Task Add_minutes_on_constant_value(bool async) => Gap.Open("date arithmetic on a constant", () => base.Add_minutes_on_constant_value(async));
-
     public override Task Cast_results_to_object(bool async) => Gap.Open("values typed as object", () => base.Cast_results_to_object(async));
 
     public override Task Take_with_single_select_many(bool async) => Gap.Open("values typed as object", () => base.Take_with_single_select_many(async));
@@ -92,16 +90,7 @@ public abstract partial class SelectTests<TFixture>
 {
     public override Task List_from_result_of_single_result_3(bool async) => Gap.Open("a collection of a single result", () => base.List_from_result_of_single_result_3(async));
 
-    public override Task Projecting_nullable_struct(bool async) => Gap.Open("a constructed object inside an expression", () => base.Projecting_nullable_struct(async));
-
-    public override Task Projection_custom_type_in_both_sides_of_ternary(bool async) => Gap.Open("a constructed object inside an expression", () => base.Projection_custom_type_in_both_sides_of_ternary(async));
-
     public override Task SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(bool async) => Gap.Unmapped("an unmapped property in the final projection reads as its default, where EF Core rejects it or loads it", () => base.SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(async));
-}
-
-public abstract partial class SetOperationsTests<TFixture>
-{
-    public override Task Union_Select_scalar(bool async) => Gap.Open("values typed as object", () => base.Union_Select_scalar(async));
 }
 
 public abstract partial class WhereTests<TFixture>

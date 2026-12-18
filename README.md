@@ -64,7 +64,7 @@ await db.Orders
 
 ## Features
 
-- LINQ translated to parameterized SQL, with C# null semantics, and clear errors for anything that can't be translated (no silent client-side evaluation).
+- LINQ translated to parameterized SQL, with C# null semantics. Code that can't be translated fails the build where the analyzer can see it, and throws otherwise. It runs on the client only where you [allow it](https://github.com/rarugitu/ef-micro/blob/main/docs/diagnostics.md#efm1012), with a warning.
 - Mapping through conventions, standard DataAnnotations (`[Key]`, `[Table]`, `[Column]`, …) and an EF-style Fluent API.
 - Navigations, `Include`/`ThenInclude`, and identity resolution within each query.
 - Immediate `InsertAsync`/`UpdateAsync`/`DeleteAsync`, plus set-based `ExecuteUpdateAsync`/`ExecuteDeleteAsync`.

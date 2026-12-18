@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations.Schema;
+
 namespace Rarugitu.EfMicro.Tests.Fixes.Qexpr;
 
 /// <summary>Q-6: <c>GetValueOrDefault()</c> renders a typed default literal through the column's mapping, never NULL.</summary>
@@ -97,5 +99,26 @@ public sealed class GetValueOrDefaultSqlTests
 
         Assert.Contains("could not be translated", error.Message);
         Assert.Contains("GetValueOrDefault(value)", error.Message);
+    }
+
+    [Fact]
+    public void A_timestamp_column_that_takes_no_utc_value_has_a_default_too()
+    {
+        using var db = new StampDb(new MicroContextOptionsBuilder().UseNpgsql("Host=unused").Options);
+
+        Assert.Contains("COALESCE(\"s\".\"At\", TIMESTAMP '-infinity')", db.Stamps.Select(s => s.At.GetValueOrDefault()).ToQueryString());
+    }
+
+    private sealed class StampDb(MicroContextOptions options) : MicroContext(options)
+    {
+        public MicroSet<Stamp> Stamps { get; set; } = null!;
+    }
+
+    public sealed class Stamp
+    {
+        public int Id { get; set; }
+
+        [Column(TypeName = "timestamp without time zone")]
+        public DateTime? At { get; set; }
     }
 }

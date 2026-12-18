@@ -23,6 +23,13 @@ public static class MicroEventId
     public static readonly EventId TransactionStarted = new(20200, "Rarugitu.EfMicro.Database.Transaction.TransactionStarted");
     public static readonly EventId TransactionCommitted = new(20202, "Rarugitu.EfMicro.Database.Transaction.TransactionCommitted");
     public static readonly EventId TransactionRolledBack = new(20204, "Rarugitu.EfMicro.Database.Transaction.TransactionRolledBack");
+
+    /// <summary>
+    /// A query ran code on the client for the rows it returned, as <c>AllowClientEvaluation()</c> lets it (QRY-8). Logged
+    /// once per query shape and logger factory, and again each time the number of rows grew tenfold.
+    /// </summary>
+    public static readonly EventId ClientEvaluationWarning = new(20500, "Rarugitu.EfMicro.Query.ClientEvaluationWarning");
+
     public static readonly EventId MultipleCollectionIncludeWarning = new(20504, "Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning");
 
     /// <summary>A query cache reached its capacity and evicts entries (A-2). Logged once per cache and logger factory.</summary>
@@ -56,6 +63,13 @@ internal sealed partial class MicroLogger
     private static readonly Action<ILogger, Exception?> TransactionRolledBackMessage =
         LoggerMessage.Define(LogLevel.Debug, MicroEventId.TransactionRolledBack, "Rolled back transaction.");
 
+    private static readonly Action<ILogger, int, string, Exception?> ClientEvaluationWarningMessage =
+        LoggerMessage.Define<int, string>(
+            LogLevel.Warning,
+            MicroEventId.ClientEvaluationWarning,
+            "Client evaluation: the database returned {Rows} row(s), and this code ran on the client for them because it has no SQL translation: {ClientCode}. "
+            + "Everything the code reads was loaded first. To avoid that, use members that have a translation (QRY-8).");
+
     private static readonly Action<ILogger, string, Exception?> MultipleCollectionIncludeWarningMessage =
         LoggerMessage.Define<string>(
             LogLevel.Warning,
@@ -87,6 +101,15 @@ internal sealed partial class MicroLogger
     }
 
     public bool SensitiveDataLogging { get; }
+
+    /// <summary>QRY-8: client code ran for the <paramref name="rows"/> rows of a query (see <see cref="Query.Execution.ClientEvaluation.ShouldWarn"/>).</summary>
+    public void ClientEvaluationWarning(Query.Execution.ClientEvaluation clientEvaluation, int rows)
+    {
+        if (_query.IsEnabled(LogLevel.Warning) && clientEvaluation.ShouldWarn(_query, rows))
+        {
+            ClientEvaluationWarningMessage(_query, rows, clientEvaluation.Code, null);
+        }
+    }
 
     /// <summary>
     /// REL-5: a single query includes two or more collection navigations. Logged once per <paramref name="loggedBy"/>

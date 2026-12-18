@@ -28,7 +28,7 @@ internal sealed class ScalarBinding(SqlExpression sql, Type type) : BindingExpre
 
     public override Type Type { get; } = type;
 
-    public override string ToString() => Sql.ToString();
+    public override string ToString() => Sql is ColumnExpression column ? $"{column.TableAlias}.{column.Name}" : Sql.ToString();
 }
 
 /// <summary>An entity read from columns of the query (a table, a join or a derived table).</summary>
@@ -140,6 +140,8 @@ internal sealed class CollectionBinding(ShapedQuery inner, Type type, Type eleme
 
     /// <summary>A terminal operator applied to the list (e.g. <c>ToArray</c>), or <see langword="null"/>.</summary>
     public System.Reflection.MethodInfo? Terminal { get; } = terminal;
+
+    public override string ToString() => $"Collection<{ElementType.Name}>";
 }
 
 /// <summary>A navigation to load with an entity (REL-3), with optional filter operators (REL-6) and children.</summary>

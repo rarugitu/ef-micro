@@ -1,6 +1,6 @@
 # EF Micro providers
 
-What each provider translates and how it maps .NET types to store types. This is the per-provider list that [PRD](PRD.md) QRY-4 and MAP-9 refer to. Anything not listed here has no SQL translation: in a `Where`, `OrderBy`, join key or aggregate it throws a translation error (QRY-8); in the final `Select` it runs on the client.
+What each provider translates and how it maps .NET types to store types. This is the per-provider list that [PRD](PRD.md) QRY-4 and MAP-9 refer to. Anything not listed here has no SQL translation and is an error (QRY-8). In the final `Select` it can run on the client where that is allowed ([EFM1012](diagnostics.md#efm1012)).
 
 | | PostgreSQL | SQL Server |
 |---|---|---|
@@ -32,7 +32,8 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `(decimal)x` | `CAST(x AS numeric)` | integers: `decimal(3\|5\|10\|19\|20, 0)` by type; `float`/`double`: `decimal(38,18)` | No digits lost to a default scale. On SQL Server a double keeps its exact binary digits (`0.1` becomes `0.100000000000000006`). |
 | `(char)n` | `chr(n)` | `NCHAR(n)` | |
 | `(int)c` on a `char` column | `ascii(c)` | `UNICODE(c)` | |
-| `DateTime ± TimeSpan`, `DateTime - DateTime`, `TimeSpan ± TimeSpan` (and the `DateTimeOffset` forms) | `interval` arithmetic | not translated | SQL Server has no interval type: use `AddDays`… or `(a - b).TotalDays`…; in the final projection these run on the client. |
+| `DateTime ± TimeSpan`, `DateTime - DateTime`, `TimeSpan ± TimeSpan` (and the `DateTimeOffset` forms) | `interval` arithmetic | not translated | SQL Server has no interval type: use `AddDays`… or `(a - b).TotalDays`… |
+| `TimeSpan * n`, `TimeSpan / n`, `TimeOnly - TimeOnly` | not translated | not translated | Compute with `TotalSeconds`…. A `TimeOnly` difference counts forward across midnight in C#, but not in SQL. |
 
 ## Strings
 
@@ -51,11 +52,11 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `string.IsNullOrEmpty(x)` | `x IS NULL OR x = ''` | same |
 | `string.IsNullOrWhiteSpace(x)` | `x IS NULL OR btrim(x, E' \t\n\r') = ''` | `x IS NULL OR LTRIM(RTRIM(x)) = ''` |
 | `string.Compare(a, b)`, `a.CompareTo(b)` | `CASE WHEN a = b THEN 0 WHEN a < b THEN -1 ELSE 1 END`, nulls first as in C# | same |
-| `x.ToString()` (numbers, dates, `Guid`) | `CAST(x AS text)` | `CAST(x AS nvarchar(max))` |
+| `x.ToString()` (numbers, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`; not `DateTime`) | `CAST(x AS text)` | `CAST(x AS nvarchar(max))` |
 | `e.ToString()` (enum), `b.ToString()` (`bool`), `c.ToString()` (`char`) | enum name (`CASE` over the names when stored as a number, the column when stored as text), `'True'`/`'False'`, the character | same |
 | `MicroFunctions.Like(x, pattern[, escape])` | `x LIKE pattern` | same |
 
-Not translated: overloads with `StringComparison` (a translation error: the database compares with the column's collation), `ignoreCase`/culture overloads of `Compare`, `Trim`/`TrimStart`/`TrimEnd` with a captured `char[]` (write the characters in the query), and `[Flags]` enums or enums with other value converters in `ToString()` and concatenation (they work in the final projection).
+Not translated: overloads with `StringComparison` (a translation error: the database compares with the column's collation), `ignoreCase`/culture overloads of `Compare`, `Trim`/`TrimStart`/`TrimEnd` with a captured `char[]` (write the characters in the query), and `[Flags]` enums or enums with other value converters in `ToString()` and concatenation.
 
 `Trim()` removes spaces only on both databases, while C# removes all Unicode white space. EF Core behaves the same. An empty `char[]` (`Trim(new char[] { })`) is `Trim()`, as in C#.
 
@@ -90,7 +91,7 @@ The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`
 
 On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue` are stored and compared as `-infinity`/`infinity`, in parameters (Npgsql's behavior) and in literals alike, unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set.
 
-`DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.UtcNow` and other expressions that do not depend on a row are evaluated on the client each time the query runs and sent as parameters. EF Core translates `DateTime.Now`/`UtcNow` to the database clock (`now()`, `GETDATE()`); EF Micro uses the application's clock.
+`DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.UtcNow` and other expressions that do not depend on a row are evaluated once each time the query runs, before it, and sent as parameters (this is not the client evaluation of EFM1012). EF Core translates `DateTime.Now`/`UtcNow` to the database clock (`now()`, `GETDATE()`); EF Micro uses the application's clock.
 
 ## Other members
 
@@ -220,11 +221,11 @@ PostgreSQL literals that are still rendered (enum names, `LIKE` escape character
 Both providers:
 
 - Casts of properties stored through a value converter are translated only for the built-in widening converters (small integer types, `char`). Properties with other converters (strongly typed ids, enums stored as text, custom converters) can be compared and used in `Contains`, but a cast such as `(int)o.Status` is a translation error.
-- Bitwise operators (`&`, `|`, `^`, `~`) on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected. In the final projection `~` runs on the client.
+- Bitwise operators (`&`, `|`, `^`, `~`) on a value stored through a converter into a non-integer column (flags stored as text, `ulong` stored as `decimal`) are rejected.
 - The elements of a group can only be used through aggregates (`g.Count()`, `g.Sum(...)`), not read with `g.First()`, `g.OrderBy(...)` or `g.ToList()`.
 - `ExecuteUpdateAsync` on a query that projects several entities (`select new { c, o }`) is a translation error. Update the entity's own query, and read the other table in the setter value.
 - A list in memory can be used with `Contains`, `Any(x => x == value)` and `All(x => x != value)`, but not joined or queried further.
-- An unmapped property read in the final projection has its default value, as the entity is created from its columns only.
+- Reading an unmapped property (`[NotMapped]`, `Ignore()`, computed) is client evaluation ([EFM1012](diagnostics.md#efm1012)). Where that is allowed, the entity is created from its columns only, so a property that nothing computes has its default value.
 
 PostgreSQL:
 
@@ -238,7 +239,7 @@ SQL Server:
 
 - On a `DbConnection` passed to `UseSqlServer`, a transaction begun outside EF Micro must be passed to `UseTransaction`: SqlClient rejects every command without it, and EF Micro then throws an `InvalidOperationException` that says so (PostgreSQL runs the commands in that transaction; only `InsertRangeAsync` needs `UseTransaction` there).
 - In a `TransactionScope`, a failed statement usually doesn't abort the transaction, so single-row writes get no savepoint. `InsertRangeAsync` sends `SAVE TRANSACTION` first (one extra round trip), so a failed range leaves none of its rows in the scope. SQL Server allows no savepoint in a distributed (promoted) transaction and cannot promote a transaction that has one, so when the application enables `TransactionManager.ImplicitDistributedTransactions` (Windows) or the transaction is already distributed, no savepoint is made and a failed range rolls the scope back. Errors that roll back the whole transaction (a failed conversion, any error under `XACT_ABORT ON`) make EF Micro roll the scope back, so later operations in it fail instead of running without a transaction, and completing it throws `TransactionAbortedException`.
-- No interval type: date/time arithmetic with `TimeSpan` values is rejected outside the final projection.
+- No interval type: date/time arithmetic with `TimeSpan` values is not translated.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
 - No subqueries in aggregates over group rows (Msg 130). A subquery in a `GroupBy` key is computed in a derived table first, as in EF Core.
 - `TrimStart(char)`/`TrimEnd(char)` (one or several characters) are not translated; `Trim(char)` and `Trim('a', 'b')` need SQL Server 2017.

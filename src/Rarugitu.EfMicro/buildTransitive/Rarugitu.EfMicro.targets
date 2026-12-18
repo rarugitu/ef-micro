@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    EfMicroAllowClientEvaluation=true lets queries run code on the client when it has no SQL translation (QRY-8). EFM1012 is
+    then a warning, also where warnings are errors, and the application allows it at run time: the value goes into its
+    runtimeconfig.json (or the native executable) as a switch. Libraries have no such file, so set the property for the
+    application too, for example in Directory.Build.props.
+  -->
+  <PropertyGroup Condition="'$(EfMicroAllowClientEvaluation)' == 'true'">
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);EFM1012</WarningsNotAsErrors>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EfMicroAllowClientEvaluation)' != ''">
+    <RuntimeHostConfigurationOption Include="Rarugitu.EfMicro.AllowClientEvaluation" Value="$(EfMicroAllowClientEvaluation)" />
+  </ItemGroup>
+</Project>

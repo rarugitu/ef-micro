@@ -429,6 +429,20 @@ namespace Rarugitu.EfMicro.Generator
             }
         }
 
+        /// <summary>The property's setter or init accessor; for an override that redeclares only the getter, the overridden declaration's.</summary>
+        public static IMethodSymbol? FindSetter(IPropertySymbol property)
+        {
+            for (var current = property; current is not null; current = current.OverriddenProperty)
+            {
+                if (current.SetMethod is { } setter)
+                {
+                    return setter;
+                }
+            }
+
+            return null;
+        }
+
         public static bool HasAttribute(ISymbol symbol, string ns, string name)
         {
             foreach (var attribute in symbol.GetAttributes())
