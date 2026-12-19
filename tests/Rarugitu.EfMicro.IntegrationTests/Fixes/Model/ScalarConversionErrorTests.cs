@@ -93,13 +93,16 @@ public abstract class ScalarConversionErrorTests(ModelFixture fixture)
     }
 
     [Fact]
-    public async Task Bitwise_complement_of_flags_stored_as_text_runs_on_the_client_in_the_projection()
+    public async Task Bitwise_complement_of_flags_stored_as_text_runs_on_the_client_where_that_is_allowed()
     {
         var marker = await InsertRawAsync(perms: "Read");
         await using var db = new MfFlagsDb(fixture.Options<MfFlagsDb>());
 
-        var result = await db.Rows.Where(r => r.Marker == marker).Select(r => ~r.Perms).SingleAsync(Ct);
+        var query = db.Rows.Where(r => r.Marker == marker).Select(r => ~r.Perms);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => query.SingleAsync(Ct));
+        var result = await query.AllowClientEvaluation().SingleAsync(Ct);
 
+        Assert.Contains("the bitwise complement operator (~)", error.Message, StringComparison.Ordinal);
         Assert.Equal(~MfPerms.Read, result);
     }
 }

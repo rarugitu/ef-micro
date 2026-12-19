@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Linq.Expressions;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Rarugitu.EfMicro.Metadata;
 using Rarugitu.EfMicro.Query.Execution;
@@ -10,7 +11,8 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// <summary>
 /// Turns a translated <see cref="ShapedQuery"/> into a <see cref="QueryPlan"/>: applies Include (REL-3), joins
 /// collections (single query, or one statement each with AsSplitQuery, REL-5a), assigns column ordinals, and compiles
-/// the shapers once per plan (expression trees compiled, or interpreted where dynamic code is unavailable).
+/// the shapers once per plan (expression trees compiled, or interpreted where dynamic code is unavailable). The shapers
+/// hold the final projection, so this is where the plan learns which code it runs on the client (QRY-8).
 /// </summary>
 internal sealed class PlanCompiler
 {
@@ -22,6 +24,7 @@ internal sealed class PlanCompiler
     private readonly bool _split;
     private readonly List<Statement> _statements = [];
     private readonly List<CollectionNode?> _nodes = [];
+    private readonly List<Expression> _clientCode = [];
     private int _includeCollections;
 
     public PlanCompiler(QueryTranslator translator)
@@ -141,8 +144,40 @@ internal sealed class PlanCompiler
             RuntimeParameters = _context.RuntimeParameters.Values.ToArray(),
             WarnMultipleCollections = warn,
             WarningQuery = warn ? root.Projection : null,
+            ClientEvaluation = _clientCode.Count == 0 ? null : CreateClientEvaluation(),
         };
     }
+
+    private ClientEvaluation CreateClientEvaluation()
+    {
+        var logged = _clientCode.Select(ExpressionPrinter.PrintForLog).Distinct(StringComparer.Ordinal).Select(c => $"'{c}'");
+        var code = _clientCode.Select(TranslationErrors.Print).Distinct(StringComparer.Ordinal).ToList();
+        return new ClientEvaluation(
+            string.Join(", ", logged),
+            TranslationErrors.ClientEvaluationNotAllowed(code, _translator.UntranslatableReason(_clientCode[0])),
+            _context.AllowClientEvaluation);
+    }
+
+    /// <summary>
+    /// Whether a node of the final projection computes a value on the client (QRY-8). Nodes that only give the loaded
+    /// values their shape do not: creating objects, tuples and collections, copying a collection (<c>ToList()</c>),
+    /// choosing between values (<c>?:</c>, <c>??</c>) and casts.
+    /// </summary>
+    private static bool IsClientCode(Expression node)
+        => node switch
+        {
+            BindingExpression or QueryParameterExpression or ConstantExpression or DefaultExpression or ParameterExpression or LambdaExpression => false,
+            NewExpression or MemberInitExpression or ListInitExpression or NewArrayExpression or ConditionalExpression => false,
+            BinaryExpression { NodeType: ExpressionType.Coalesce, Conversion: null } => false,
+            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs or ExpressionType.Quote, Method: null } => false,
+            MethodCallExpression call => !QueryTranslator.CopiesCollection(call) && !CreatesTuple(call.Method),
+            _ => true,
+        };
+
+    /// <summary>An expression tree cannot contain <c>(a, b)</c>, so queries call <c>ValueTuple.Create(a, b)</c>.</summary>
+    private static bool CreatesTuple(MethodInfo method)
+        => method.Name == nameof(ValueTuple.Create)
+           && (method.DeclaringType == typeof(ValueTuple) || method.DeclaringType == typeof(Tuple) || method.DeclaringType == typeof(KeyValuePair));
 
     // ------------------------------------------------------------------ shaper building
 
@@ -217,8 +252,25 @@ internal sealed class PlanCompiler
     private sealed class ShaperBuilder(PlanCompiler compiler, Level level, Capture? capture) : ExpressionVisitor
     {
         private string? _nameHint;
+        private bool _inLambda;
 
+        /// <summary>
+        /// Visits a node and notes it when it is client code (QRY-8): the innermost node, since that one has no
+        /// translation, while the code around it may have one. A lambda belongs to the call it is passed to.
+        /// </summary>
         public override Expression? Visit(Expression? node)
+        {
+            var noted = compiler._clientCode.Count;
+            var result = VisitNode(node);
+            if (node is not null && !_inLambda && compiler._clientCode.Count == noted && IsClientCode(node))
+            {
+                compiler._clientCode.Add(node);
+            }
+
+            return result;
+        }
+
+        private Expression? VisitNode(Expression? node)
         {
             switch (node)
             {
@@ -303,6 +355,15 @@ internal sealed class PlanCompiler
             return result;
         }
 
+        protected override Expression VisitLambda<T>(Expression<T> node)
+        {
+            var outer = _inLambda;
+            _inLambda = true;
+            var result = base.VisitLambda(node);
+            _inLambda = outer;
+            return result;
+        }
+
         protected override Expression VisitExtension(Expression node) => node;
 
         /// <summary>A value read from the current row, or from the captured values when the client code is deferred.</summary>
@@ -319,7 +380,10 @@ internal sealed class PlanCompiler
         }
 
         var ordinal = level.Statement.Ordinal(sql, nameHint);
+
+        // SQL made from parameters only tells no store type (start.AddDays(o.Days)): the value is read as its C# type.
         var mapping = sql.TypeMapping
+                      ?? Sql.TypeMappingSource.FindMapping(scalar.Type)
                       ?? throw TranslationErrors.Untranslatable(scalar, $"there is no store type for values of type '{scalar.Type.Name}'.");
         var type = scalar.Type;
         var target = Nullable.GetUnderlyingType(type) ?? type;

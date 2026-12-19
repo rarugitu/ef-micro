@@ -17,6 +17,7 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1009](#efm1009) | Info | Type is mapped by reflection |
 | [EFM1010](#efm1010) | Info | Type from another assembly is mapped partly by reflection |
 | [EFM1011](#efm1011) | Warning | Configuration classes are not applied to entity types bound to a context's type parameter |
+| [EFM1012](#efm1012) | Error | Query runs code on the client |
 
 Errors and warnings that appear only at run time are listed in [Runtime errors and warnings](#runtime-errors-and-warnings).
 
@@ -141,6 +142,47 @@ To get complete generated code, reference `Rarugitu.EfMicro` in the project that
 
 A generic context such as `class TenantDb<TEntity> : MicroContext { public MicroSet<TEntity> Items { get; set; } }` maps entity types through its type parameter. The generator can't know which types the type argument binds at run time, so it can't apply configuration classes to them automatically. The warning names the context, the type parameters and the configuration classes that are therefore not applied (classes in the context's assembly whose entity type satisfies the parameter's constraints and is not otherwise reached or applied by hand). Apply the ones the context needs in `OnModelCreating` with `modelBuilder.ApplyConfiguration(...)`. Entity types the generic context names itself still get their classes.
 
+## EFM1012
+
+**Query runs code on the client** (Error, QRY-8).
+
+A query computes its results in the database. Code that has no SQL translation would need every row the query returns, and everything the code reads, to be loaded first, so it is an error unless you allow it:
+
+```csharp
+var labels = await db.Orders.Select(o => new { o.Id, Label = Format(o) }).ToListAsync();   // EFM1012: 'Format(o)'
+var large = db.Orders.Where(isLarge).ToList();   // EFM1012: isLarge is a Func<Order, bool>
+```
+
+The second query compiles because C# turns `db.Orders` into an `IEnumerable<Order>` when the argument is a delegate: it loads the whole table and filters it in memory.
+
+To fix the code, use members that have a translation ([providers.md](providers.md)) and pass an `Expression<Func<…>>` instead of a delegate. Or load what you need and compute from it: `(await db.Orders.Select(o => new { o.Id, o.Total }).ToListAsync()).Select(…)`. `AsEnumerable()` in front of the operator also says that the rest runs in memory.
+
+To allow it instead:
+
+| For | Write | Build | Run time |
+|---|---|---|---|
+| One query | `db.Orders.AllowClientEvaluation().Select(…)`, anywhere in the query | Not reported | Runs and logs a warning |
+| A context | `options.AllowClientEvaluation()` | Still an error: the build can't see the options | Runs and logs a warning |
+| A project or solution | `<EfMicroAllowClientEvaluation>true</EfMicroAllowClientEvaluation>` in the project file or `Directory.Build.props` | A warning, also with `TreatWarningsAsErrors` | Runs and logs a warning |
+
+At run time the project property is the switch `Rarugitu.EfMicro.AllowClientEvaluation` in the application's `runtimeconfig.json`, so the application's project decides, also for queries in its libraries. `options.AllowClientEvaluation(false)` turns it off for one context.
+
+The build must see the call of `AllowClientEvaluation()`: in the query itself or on the local variable that holds it. It doesn't look into a helper method that calls it.
+
+`#pragma warning disable EFM1012`, `NoWarn` and `.editorconfig` silence only the build. They leave no trace in the compiled code, so the query still throws unless one of the three above allows it.
+
+Not reported, because nothing is computed for each row on the client:
+
+- code that only gives the result its shape: constructors and initializers, tuples (`ValueTuple.Create(a, b)`), arrays, `?:`, `??`, casts, `ToList()`;
+- code that does not depend on a row (`Format(5)`, `DateTime.Now`): it runs once, before the query, and its value is sent as a parameter;
+- code whose value the rest of the query does not read.
+
+**The run time checks every query**, before any SQL is sent, because the build can't see everything: expressions held in variables, methods that return an `IQueryable`, `Ignore()` and value converters, computed properties of types from other assemblies, and members that only one provider translates (such as `TrimStart('a')`, which SQL Server lacks). Delegates are the exception: `Where(isLarge)` is LINQ to Objects, which EF Micro never sees, so only the build reports it. A condition, sort key or group aggregate without a translation always throws, whatever is allowed.
+
+When allowed client code runs, warning 20500 (`Rarugitu.EfMicro.Query.ClientEvaluationWarning`) gives the code and the number of rows the database returned for it. Text, date, `Guid` and `decimal` literals in the code show as `'?'`, like parameter values. The warning is logged once per query shape and logger factory, and again each time the number of rows has grown tenfold, so a query that runs often does not flood the log.
+
+A third-party provider (PRV-3) may translate more members than PostgreSQL and SQL Server do. Turn the build check off for it with `dotnet_diagnostic.EFM1012.severity = none`; the run-time check stays.
+
 ## Runtime errors and warnings
 
 These come from the model builder, the translator and the write pipeline at run time. They are `InvalidOperationException` unless noted; messages start with `EF Micro:` and name what to change.
@@ -165,11 +207,12 @@ These come from the model builder, the translator and the write pipeline at run 
 
 | Cause | Notes |
 |---|---|
+| Code in the final `Select` has no translation, and nothing allows client evaluation. | The message names the code. How to fix or allow it: [EFM1012](#efm1012). |
 | Ordering, `Min`/`Max` or `<`/`>` on an enum stored as text. | Store the enum as a number, or compare for equality. |
 | A string method with a `StringComparison` argument. | The database compares with the column's collation. |
 | `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
-| A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | In the final projection, `~` runs on the client. |
-| `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values outside the final projection. | See [providers.md](providers.md). |
+| A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | Store the flags as a number, or compare whole values. |
+| `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
 | Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |
 | `FindAsync(null)` throws `ArgumentNullException`; `FindAsync(new object?[] { null })` throws `ArgumentException` naming the key part. | |
@@ -213,6 +256,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | 20101 | `Rarugitu.EfMicro.Database.Command.CommandExecuted` | Information |
 | 20102 | `Rarugitu.EfMicro.Database.Command.CommandError` | Error |
 | 20200, 20202, 20204 | `Rarugitu.EfMicro.Database.Transaction.TransactionStarted`, `TransactionCommitted`, `TransactionRolledBack` | Debug |
+| 20500 | `Rarugitu.EfMicro.Query.ClientEvaluationWarning` (see [EFM1012](#efm1012)) | Warning |
 | 20504 | `Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning` | Warning |
 | 20520 | `Rarugitu.EfMicro.Query.QueryCacheFullWarning` | Warning |
 

@@ -228,6 +228,7 @@ internal sealed class QueryPipeline : IQueryPipeline
             {
                 if (shapes.Find(query, shape) is { } entry && TryEvaluate(entry, query, shape.Slots, context) is { } cached)
                 {
+                    entry.Plan.ClientEvaluation?.EnsureAllowed(context.Options);
                     var hit = new QueryContext(context, cached);
                     ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
                     return (entry.Plan, hit);
@@ -249,6 +250,7 @@ internal sealed class QueryPipeline : IQueryPipeline
                 _useShapes = true;
             }
 
+            plan.ClientEvaluation?.EnsureAllowed(context.Options);
             var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
             ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
             return (plan, queryContext);

@@ -115,7 +115,7 @@ public abstract class IncludeCollectionShapeTests(QexecFixture fixture)
     public async Task Client_projection_over_an_included_array()
     {
         await using var db = fixture.Shapes();
-        var counts = await db.QxArrParents.Include(p => p.Kids).OrderBy(p => p.Id).Select(p => new { p.Id, N = Count(p) }).ToListAsync(Ct);
+        var counts = await db.QxArrParents.AllowClientEvaluation().Include(p => p.Kids).OrderBy(p => p.Id).Select(p => new { p.Id, N = Count(p) }).ToListAsync(Ct);
         Assert.Equal(QxSeed.Shapes.Select(s => new { Id = s.Parent, N = s.Kids.Length }), counts);
     }
 

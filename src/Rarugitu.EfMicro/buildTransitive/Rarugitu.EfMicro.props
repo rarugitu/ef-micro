@@ -1,0 +1,6 @@
+<Project>
+  <!-- The EFM1012 analyzer reads this project property (docs/diagnostics.md#efm1012). -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="EfMicroAllowClientEvaluation" />
+  </ItemGroup>
+</Project>

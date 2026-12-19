@@ -80,8 +80,7 @@ internal sealed class ConstantParameterizer(QueryCompilationContext context, boo
             return false;
         }
 
-        var valueType = value.GetType();
-        if (valueType.IsEnum || IsInlineType(valueType) || IsInlineType(Nullable.GetUnderlyingType(mapping.ClrType) ?? mapping.ClrType) || value is "")
+        if (!CanCarryUserData(value) || IsInlineType(Nullable.GetUnderlyingType(mapping.ClrType) ?? mapping.ClrType))
         {
             return false;
         }
@@ -91,6 +90,9 @@ internal sealed class ConstantParameterizer(QueryCompilationContext context, boo
                || provider == typeof(DateTime) || provider == typeof(DateTimeOffset) || provider == typeof(DateOnly)
                || provider == typeof(TimeOnly) || provider == typeof(TimeSpan) || provider == typeof(Guid) || provider == typeof(decimal);
     }
+
+    /// <summary>Whether <paramref name="value"/>, a constant of a query, could be user data: anything but null, the empty string and the values of <see cref="IsInlineType"/>.</summary>
+    internal static bool CanCarryUserData(object? value) => value is not (null or "") && !IsInlineType(value.GetType());
 
     /// <summary>Booleans, integers and floating-point numbers (and enums): values that come from code and are safe as literals.</summary>
     private static bool IsInlineType(Type type)

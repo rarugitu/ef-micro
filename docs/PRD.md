@@ -101,7 +101,7 @@ Many teams already use EF Core as "LINQ-to-SQL with `AsNoTracking()` everywhere"
 ## 6. Product principles
 
 1. **What you call is what runs.** Each awaited data call maps to one predictable SQL statement, or to a documented fixed set (for example, a split query).
-2. **Fail at translation, never silently.** LINQ that can't be translated throws, naming the failing expression. Client-side evaluation is allowed only in the final projection (EF Core 3+ behavior).
+2. **Fail at translation, never silently.** LINQ that can't be translated throws, naming the failing expression. Code runs on the client only in the final projection, only where the application allows it, and with a warning (QRY-8).
 3. **EF where it fits, different where tracking leaked in.** Keep EF's names and concepts. Change them only where EF's behavior depends on the tracker.
 4. **AOT by construction.** Generated code instead of reflection wherever the generator can see the types (reflection is only a fallback): no runtime assembly scanning, no dynamic proxies, no IL emitted by EF Micro itself.
 5. **Pay only for what you use.** An unconfigured feature (filters, converters, concurrency tokens) adds no runtime work.
@@ -264,7 +264,7 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 | QRY-5 | Async terminal operators with EF's names and a `CancellationToken`: `ToListAsync`, `ToArrayAsync`, `ToDictionaryAsync`, `First(OrDefault)Async`, `Single(OrDefault)Async`, `AnyAsync`, `AllAsync`, `CountAsync`, `LongCountAsync`, `SumAsync`, `MinAsync`, `MaxAsync`, `AverageAsync`. Results can stream through `await foreach`/`AsAsyncEnumerable`, and sync LINQ enumeration works too. | Must |
 | QRY-6 | `FindAsync(key)` looks up by primary key and always queries the database (there is no cache to check). | Must |
 | QRY-7 | C# null semantics: `==`/`!=` between nullable operands behave like C#, not like SQL three-valued logic. | Must |
-| QRY-8 | Untranslatable expressions throw an exception with the failing sub-expression, the reason and a hint. Client evaluation happens only in the final projection. Client code in the final projection sees complete collections: it runs once all rows of the result (and of its collections) are read; single queries still stream one result at a time. | Must |
+| QRY-8 | Untranslatable expressions throw an exception with the failing sub-expression, the reason and a hint. Client evaluation is off by default: code in the final projection that has no translation is a build error where an analyzer can see it (EFM1012, DIA-3), and throws at run time before any SQL is sent. It can be allowed for one query (`AllowClientEvaluation()`), for a context (`MicroContextOptionsBuilder.AllowClientEvaluation()`) or for a project (the MSBuild property `EfMicroAllowClientEvaluation`, which makes EFM1012 a warning). Allowed client code logs a warning with the code and the number of rows it ran for (event 20500). What only gives the result its shape (constructors, initializers, tuples, `?:`, `??`, casts, `ToList()`) is not client evaluation, and neither is code that does not depend on a row, which is evaluated once, before the query (QRY-9). Allowed client code sees complete collections: it runs once all rows of the result (and of its collections) are read; single queries still stream one result at a time. | Must |
 | QRY-9 | Captured variables always become parameters. Constants that can carry user data (`string`, `char`, `byte[]`, date/time types, `Guid`, `decimal`), whether written in the lambda, built with `Expression.Constant` or folded by the compiler, are sent as parameters too; `null`, `bool`, numbers, enums and the empty string stay literals. Constants remain part of the query shape (one plan per distinct value). Local collections in `Contains`, and literal lists, are parameterized in a way that keeps the plan cache effective. Details: [providers.md](providers.md#constants-and-parameters). | Must |
 | QRY-10 | Translated plans are cached by expression shape, so repeated execution does no translation work. The caches (query plans, query shapes, `ExecuteUpdate`/`ExecuteDelete` plans) hold at most 10,000 entries each per context type and evict the least recently used entries beyond that; the first eviction logs warning 20520, and metrics report the entries and misses ([diagnostics.md](diagnostics.md#query-caches)). Constants are part of the shape: capture changing values in variables instead of building `Expression.Constant` nodes. | Must |
 | QRY-11 | `ToQueryString()` shows the SQL for a query, with each parameter declared with the type it is sent with. | Must |
@@ -357,7 +357,7 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 |---|---|---|
 | DIA-1 | `ILogger` logging of the executed SQL, duration and row count. For a query, the duration is the execution time (until the reader opened); the line is written when the reader is closed and also gives the rows read and the total time (`Executed DbCommand (12ms, 30 rows read in 1215ms)`). Parameter values are logged only with `EnableSensitiveDataLogging()`. The SQL text never contains user data, whether captured or written as a constant (QRY-9). | Must |
 | DIA-2 | `ActivitySource` spans and `Meter` metrics that follow the OpenTelemetry database semantic conventions. A command's span is current while the command executes, so the driver's span is its child; a query's span lasts until its reader is closed. `db.client.operation.duration` is the execution time. `error.type` is the database's error code (SQLSTATE, SQL Server error number). | Should |
-| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (warning), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004), configuration classes (EFM1007, EFM1011) and informational checks (EFM1005, EFM1009, EFM1010) exist; precompilation status and untranslatable-expression checks don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
+| DIA-3 | Roslyn analyzers: report whether each call site is precompiled (info), detect untranslatable expressions at build time where possible (an error in the final projection, QRY-8), surface model errors at build time (warning), and flag 2+ collection Includes in one query (warning, REL-5). *Partial: model errors (EFM1001–1003, 1006, 1008), REL-5 (EFM1004), client evaluation (EFM1012), configuration classes (EFM1007, EFM1011) and informational checks (EFM1005, EFM1009, EFM1010) exist; precompilation status and a check of conditions and sort keys don't. Planned: a warning for query expressions that aren't AOT-clean in NativeAOT apps.* | Should |
 | DIA-4 | A command interceptor hook. It runs for every command: queries (each statement of a split query), `FindAsync`, `ExecuteUpdateAsync`/`ExecuteDeleteAsync` and the entity writes. An exception from an executed hook doesn't undo a single-row write (`InsertAsync`, `UpdateAsync`, `DeleteAsync`); for `InsertRangeAsync` it undoes the whole range. | Could |
 
 ## 9. Non-functional requirements
@@ -399,7 +399,7 @@ The targets below are initial values. BenchmarkDotNet measures them against real
 ### Quality
 
 - The translation test suite runs on both providers against real databases (Testcontainers).
-- The in-scope cases from EF Core's Northwind query tests (MIT-licensed, with attribution) are ported. At least 90% of them must pass on both providers for 1.0. *Done (2026-12-18): 3,454 of 3,580 cases pass (96.5%) on each provider; the 126 others are listed with their reasons in `Gaps.cs`.* Tests that need something this document leaves out are excluded in `import.py`, and tests where EF Micro differs on purpose check its own behavior (`Overrides.cs`); both give the reason.
+- The in-scope cases from EF Core's Northwind query tests (MIT-licensed, with attribution) are ported. At least 90% of them must pass on both providers for 1.0. *Done (2026-12-18): 3,462 of 3,580 cases pass (96.7%) on each provider; the 118 others are listed with their reasons in `Gaps.cs`.* Tests that need something this document leaves out are excluded in `import.py`, and tests where EF Micro differs on purpose check its own behavior (`Overrides.cs`); both give the reason. The test project allows client evaluation, which EF Core's tests expect (QRY-8).
 
 ## 10. Architecture principles
 
@@ -457,13 +457,14 @@ The [migration guide](migrating-from-ef-core.md) maps EF Core's API to EF Micro'
 | EF Core | EF Micro | Why |
 |---|---|---|
 | Constants in the query are inlined into the SQL | Constants that can carry user data (`string`, date/time types, `Guid`, `decimal`, …) are sent as parameters (`@__0`); `null`, booleans, numbers and enums stay literals (QRY-9). | No value ever becomes SQL text, and values stay out of logs and traces. |
+| The final `Select` runs code without a translation on the client, without saying so; `db.Orders.Where(func)` with a delegate loads the whole table | Both are errors, at build time (EFM1012) and for the `Select` also at run time, unless client evaluation is allowed; then a warning says for how many rows the code ran (QRY-8). | Loading rows to compute in memory should be a decision, not a side effect of how a query is written. |
 | `DateTime.Now`/`UtcNow` are translated to the database clock | They are evaluated on the client each time the query runs and sent as parameters. | Row-independent expressions are evaluated on the client, like captured values (QRY-9). |
 | Ordering comparisons, `OrderBy` and `Min`/`Max` on enums stored as strings compare names | Rejected with a translation error: store the enum as a number, or compare for equality. | Ordering by name is rarely what the code means. |
 | `IgnoreQueryFilters` with an unknown filter name is ignored | It throws. | A typo would otherwise keep the filter silently. |
 | A required navigation to an entity with a query filter logs a model warning | No model warning. Rows are selected as in EF Core: the INNER JOIN drops dependents whose principal is filtered out, after paging, so a page can come back short (REL-2). | Model building has no logger. |
 | `AsNoTracking()`, `AsTracking()` | `AsNoTracking()` is a no-op, so EF Core code compiles; `AsTracking()` doesn't exist. | No query can track; a compile error is the honest answer for `AsTracking()`. |
 | `TagWith` text is part of the compiled-query cache key | Tags are not part of the query shape; the comment is rendered per execution. | Dynamic tag texts (request ids) would otherwise fill the plan cache. |
-| `TrimStart(char)`/`TrimEnd(char)` translate on SQL Server 2022 | Not translated on SQL Server (one or several characters); they run on the client in the final projection. | SQL Server 2019 is supported and has no `LTRIM(x, chars)`. |
+| `TrimStart(char)`/`TrimEnd(char)` translate on SQL Server 2022 | Not translated on SQL Server (one or several characters). | SQL Server 2019 is supported and has no `LTRIM(x, chars)`. |
 | Context is not thread-safe: a second operation, also while a query streams, throws | Outside a transaction, concurrent operations on one context are safe, each on its own pooled connection; an operation started while a query streams opens another connection. Inside a transaction (explicit, external, or an ambient `TransactionScope` on enlisted connections) they throw (TX-3). | An EF Micro context holds no per-query state (CTX-4). |
 | `Find` may return a tracked instance | `FindAsync` always queries the database. | There is no cache. |
 | Identity map across the context's lifetime | Identity resolution within a single query only. | No tracker. |
@@ -530,6 +531,7 @@ These behave as in EF Core, but are easy to miss without a change tracker:
 | **M4: PostgreSQL** | Npgsql provider, naming conventions, `xmin`. | Full suite green on both providers. |
 | **M5: Filters, value objects, converters** | FLT and VAL items. | FLT and VAL Must items pass. |
 | **M6: AOT hardening and 1.0** | Full precompilation coverage, analyzers, NativeAOT reference app, published benchmarks, documentation and EF migration guide. | §9 targets met; zero AOT warnings. |
+| **M7: Follow-ups after 1.0** | SQL translation for interpolated strings (`$"{c.FirstName} {c.LastName}"`), which are client evaluation until then (EFM1012, QRY-8); `a + " " + b` is translated already. | Interpolated strings without a format or alignment are translated on both providers, with the same result as in C#, and EFM1012 no longer reports them. |
 
 **Status (2026-12-16):** M1–M5 are done. M0 wasn't run as a separate spike: the runtime translator was built first, and interceptor precompilation is still open. M6 is partly done: the analyzers (in part), the NativeAOT sample, published benchmarks (re-run after the review fixes, see [benchmarks.md](benchmarks.md); still local runs, not on CI hardware) and the [EF Core migration guide](migrating-from-ef-core.md) exist; precompilation, the Northwind port and CI benchmarks don't.
 
@@ -543,7 +545,7 @@ These behave as in EF Core, but are easy to miss without a change tracker:
 | AOT | The reference API publishes with NativeAOT and zero warnings. |
 | Familiarity | A reference app written for EF Core 10 (catalog/orders API) is ported by an EF-experienced developer in under 1 hour, and at least 80% of its query code is unchanged apart from usings and type names. |
 | Translation coverage | At least 90% of the in-scope EF Core Northwind query tests pass on both providers. |
-| Predictability | Zero silent client evaluations: every unsupported construct throws or produces an analyzer warning. |
+| Predictability | Zero silent client evaluations: every unsupported construct fails the build or throws, and allowed client code logs a warning. |
 
 ## 14. Risks
 
@@ -617,7 +619,7 @@ Key: ✅ V1 · 🟡 V1 Should/Could · ⏭ later · ❌ dropped by design · ↻
 | Query | `AutoInclude` | ⏭ | |
 | Query | Lazy loading (proxies), explicit loading | ❌ | |
 | Query | Tracking / NoTracking / identity resolution | ↻ | Always no-tracking; per-query identity resolution; `AsNoTracking()` is a no-op, there is no `AsTracking()` |
-| Query | Client evaluation in the final projection | ✅ | |
+| Query | Client evaluation in the final projection | ↻ | Off by default: an error unless a query, context or project allows it, then a warning (QRY-8) |
 | Query | Compiled queries (`EF.CompileAsyncQuery`) | ↻ | A plan cache keyed by expression shape; automatic build-time precompilation is planned, not built |
 | Query | Precompiled queries for NativeAOT (experimental in EF) | ⏭ | Planned core feature, not built yet. Queries already work under NativeAOT through the runtime translator |
 | Query | Global query filters (named, EF 10) | ✅ | |

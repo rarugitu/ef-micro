@@ -13,7 +13,7 @@ internal static class GeneratorHarness
 {
     private static readonly Lazy<ImmutableArray<MetadataReference>> References = new(() =>
     {
-        // Every assembly the test host runs with: the BCL, Rarugitu.EfMicro and the PostgreSQL provider.
+        // Every assembly the test host runs with: the BCL, Rarugitu.EfMicro and the providers.
         var paths = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         return [.. paths.Where(p => !Path.GetFileName(p).StartsWith("Rarugitu.EfMicro.Generator", StringComparison.Ordinal)).Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))];
     });
@@ -61,12 +61,33 @@ internal static class GeneratorHarness
         return assembly;
     }
 
-    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, params DiagnosticAnalyzer[] analyzers)
+    public static Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, params DiagnosticAnalyzer[] analyzers) => AnalyzeAsync(source, [], analyzers);
+
+    /// <param name="source">The source to analyze.</param>
+    /// <param name="properties">MSBuild properties the analyzers can see (<c>CompilerVisibleProperty</c>).</param>
+    /// <param name="analyzers">The analyzers to run.</param>
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, Dictionary<string, string> properties, params DiagnosticAnalyzer[] analyzers)
     {
         var compilation = CreateCompilation(source);
         var errors = compilation.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
-        var diagnostics = await compilation.WithAnalyzers([.. analyzers]).GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+        var options = new AnalyzerOptions([], new BuildProperties(properties));
+        var diagnostics = await compilation.WithAnalyzers([.. analyzers], options).GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "AD0001"); // an analyzer threw
         return [.. diagnostics.Where(d => d.Id.StartsWith("EFM", StringComparison.Ordinal)).OrderBy(d => d.Location.SourceSpan.Start)];
+    }
+
+    private sealed class BuildProperties(Dictionary<string, string> properties) : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(properties.ToDictionary(p => "build_property." + p.Key, p => p.Value, AnalyzerConfigOptions.KeyComparer));
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options([]);
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options([]);
+
+        private sealed class Options(Dictionary<string, string> values) : AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) => values.TryGetValue(key, out value);
+        }
     }
 }

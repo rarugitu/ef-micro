@@ -1,8 +1,8 @@
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Qexec;
 
 /// <summary>
-/// Q-2: client code in the final projection runs only after every row of a root, including its collections, was read
-/// (QRY-8). Each result is compared with LINQ to Objects over the same data, in single and split mode, for sync, async,
+/// Q-2: allowed client code in the final projection runs only after every row of a root, including its collections, was
+/// read (QRY-8). Each result is compared with LINQ to Objects over the same data, in single and split mode, for sync, async,
 /// streaming and single-result execution.
 /// </summary>
 public abstract class ClientProjectionTests(QexecFixture fixture)
@@ -30,7 +30,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task Client_method_over_an_included_collection(bool split)
     {
         await using var db = fixture.Shop();
-        var actual = await Mode(db.QxCustomers.Include(c => c.Orders), split).OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c) }).ToListAsync(Ct);
+        var actual = await Mode(db.QxCustomers.Include(c => c.Orders), split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c) }).ToListAsync(Ct);
         var expected = Memory.OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c) }).ToList();
         Assert.Equal(expected, actual);
     }
@@ -40,7 +40,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task String_join_over_a_collection_projection(bool split)
     {
         await using var db = fixture.Shop();
-        var actual = await Mode(db.QxCustomers, split).OrderBy(c => c.Id).Select(c => new { c.Id, S = string.Join(",", c.Orders.Select(o => o.Id)) }).ToListAsync(Ct);
+        var actual = await Mode(db.QxCustomers, split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, S = string.Join(",", c.Orders.Select(o => o.Id)) }).ToListAsync(Ct);
         var expected = Memory.OrderBy(c => c.Id).Select(c => new { c.Id, S = string.Join(",", c.Orders.Select(o => o.Id)) }).ToList();
         Assert.Equal(expected, actual);
         Assert.Contains(actual, r => r.S.Length > 0);
@@ -71,7 +71,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task Client_aggregate_with_a_local_function(bool split)
     {
         await using var db = fixture.Shop();
-        var actual = await Mode(db.QxCustomers, split).Where(c => c.Orders.Any()).OrderBy(c => c.Id).Select(c => new { c.Id, M = c.Orders.Max(o => Double(o.Qty)) }).ToListAsync(Ct);
+        var actual = await Mode(db.QxCustomers, split).AllowClientEvaluation().Where(c => c.Orders.Any()).OrderBy(c => c.Id).Select(c => new { c.Id, M = c.Orders.Max(o => Double(o.Qty)) }).ToListAsync(Ct);
         var expected = Memory.Where(c => c.Orders.Any()).OrderBy(c => c.Id).Select(c => new { c.Id, M = c.Orders.Max(o => Double(o.Qty)) }).ToList();
         Assert.Equal(expected, actual);
     }
@@ -82,6 +82,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     {
         await using var db = fixture.Shop();
         var actual = await Mode(db.QxCustomers, split)
+            .AllowClientEvaluation()
             .OrderBy(c => c.Id)
             .Select(c => new { c.Id, Orders = c.Orders.OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.OrderBy(l => l.Id).Select(l => l.Sku)) }).ToList() })
             .ToListAsync(Ct);
@@ -98,6 +99,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     {
         await using var db = fixture.Shop();
         var actual = await Mode(db.QxCustomers, split)
+            .AllowClientEvaluation()
             .OrderBy(c => c.Id)
             .Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Lines.Count).ToList()) + "|" + Join(c.Notes.Select(n => n.Id).ToList()) })
             .ToListAsync(Ct);
@@ -113,7 +115,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public void Synchronous_and_streaming_enumeration(bool split)
     {
         using var db = fixture.Shop();
-        var query = Mode(db.QxCustomers.Include(c => c.Orders), split).OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c), S = Join(c.Orders.Select(o => o.Qty).ToList()) });
+        var query = Mode(db.QxCustomers.Include(c => c.Orders), split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c), S = Join(c.Orders.Select(o => o.Qty).ToList()) });
         var expected = Memory.OrderBy(c => c.Id).Select(c => new { c.Id, N = CountOrders(c), S = Join(c.Orders.Select(o => o.Qty).ToList()) }).ToList();
 
         Assert.Equal(expected, query.ToList());
@@ -131,7 +133,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task Async_streaming(bool split)
     {
         await using var db = fixture.Shop();
-        var query = Mode(db.QxCustomers, split).OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
+        var query = Mode(db.QxCustomers, split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
         var expected = Memory.OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) }).ToList();
         var actual = new List<object>();
         await foreach (var row in query.AsAsyncEnumerable().WithCancellation(Ct))
@@ -147,7 +149,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task First_and_single(bool split)
     {
         await using var db = fixture.Shop();
-        var query = Mode(db.QxCustomers, split).Where(c => c.Id == 3).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
+        var query = Mode(db.QxCustomers, split).AllowClientEvaluation().Where(c => c.Id == 3).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
         var expected = Memory.Where(c => c.Id == 3).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) }).Single();
 
         Assert.Equal(expected, await query.FirstAsync(Ct));
@@ -156,7 +158,7 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
         Assert.Equal(expected, query.First());
         Assert.Equal(expected, query.Single());
 
-        var ordered = Mode(db.QxCustomers, split).OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
+        var ordered = Mode(db.QxCustomers, split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) });
         var first = Memory.OrderBy(c => c.Id).Select(c => new { c.Id, S = Join(c.Orders.Select(o => o.Qty).ToList()) }).First();
         Assert.Equal(first, await ordered.FirstAsync(Ct));
         Assert.Equal(first, ordered.First());
@@ -168,8 +170,8 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     {
         await using var db = fixture.Shop();
         var prefix = "n=";
-        var actual = await Mode(db.QxCustomers.Include(c => c.Orders), split).OrderBy(c => c.Id).Select(c => prefix + CountOrders(c)).ToListAsync(Ct);
-        var counts = await Mode(db.QxCustomers.Include(c => c.Orders), split).OrderBy(c => c.Id).Select(c => CountOrders(c)).ToListAsync(Ct);
+        var actual = await Mode(db.QxCustomers.Include(c => c.Orders), split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => prefix + CountOrders(c)).ToListAsync(Ct);
+        var counts = await Mode(db.QxCustomers.Include(c => c.Orders), split).AllowClientEvaluation().OrderBy(c => c.Id).Select(c => CountOrders(c)).ToListAsync(Ct);
         Assert.Equal(Memory.OrderBy(c => c.Id).Select(c => prefix + CountOrders(c)), actual);
         Assert.Equal(Memory.OrderBy(c => c.Id).Select(c => CountOrders(c)), counts);
     }
@@ -179,13 +181,13 @@ public abstract class ClientProjectionTests(QexecFixture fixture)
     public async Task Deferred_client_code_still_rejects_null_for_a_non_nullable_value(bool split)
     {
         await using var db = fixture.Shop();
-        var withValues = await Mode(db.QxOrders, split).Where(o => o.Big != null).OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.Select(l => l.Sku)), Big = (long)o.Big! }).ToListAsync(Ct);
+        var withValues = await Mode(db.QxOrders, split).AllowClientEvaluation().Where(o => o.Big != null).OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.Select(l => l.Sku)), Big = (long)o.Big! }).ToListAsync(Ct);
         Assert.Equal(
             QxSeed.Orders.Where(o => o.Big != null).OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.Select(l => l.Sku)), Big = (long)o.Big! }),
             withValues);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Mode(db.QxOrders, split).OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.Select(l => l.Sku)), Big = (long)o.Big! }).ToListAsync(Ct));
+            Mode(db.QxOrders, split).AllowClientEvaluation().OrderBy(o => o.Id).Select(o => new { o.Id, Skus = JoinSkus(o.Lines.Select(l => l.Sku)), Big = (long)o.Big! }).ToListAsync(Ct));
         Assert.Contains("NULL", error.Message, StringComparison.Ordinal);
     }
 

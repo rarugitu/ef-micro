@@ -22,6 +22,26 @@ public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestB
     }
 
     [Fact]
+    public async Task Date_functions_on_values_from_outside_the_query()
+    {
+        await using var db = Db();
+        var start = new DateTime(2024, 1, 31, 12, 0, 0, DateTimeKind.Utc);
+        var offset = new DateTimeOffset(start);
+        var day = new DateOnly(2024, 1, 31);
+        var time = new TimeOnly(8, 30);
+
+        var actual = await db.Nums.OrderBy(n => n.Id)
+            .Select(n => new { A = start.AddDays(n.I), B = new DateTime(2024, 1, 31, 0, 0, 0, DateTimeKind.Utc).AddMonths(n.I), C = offset.AddMinutes(n.I), D = day.AddDays(n.I), E = time.AddHours(n.I) })
+            .ToListAsync(Ct);
+        var expected = ExpectedNums.OrderBy(n => n.Id)
+            .Select(n => new { A = start.AddDays(n.I), B = new DateTime(2024, 1, 31, 0, 0, 0, DateTimeKind.Utc).AddMonths(n.I), C = offset.AddMinutes(n.I), D = day.AddDays(n.I), E = time.AddHours(n.I) })
+            .ToList();
+
+        Assert.Equal(expected, actual);
+        Assert.Equal(expected.Select(e => e.D).Distinct().Order(), (await db.Nums.Select(n => new { D = day.AddDays(n.I) }).Distinct().ToListAsync(Ct)).Select(r => r.D).Order());
+    }
+
+    [Fact]
     public async Task Char_overloads_and_the_indexer()
     {
         await using var db = Db();
@@ -106,12 +126,12 @@ public abstract class MissingTranslationTests(QexprFixture fixture) : QexprTestB
             return;
         }
 
-        // SQL Server 2019 has no LTRIM/RTRIM(x, chars): a translation error in a filter, client evaluation in the projection.
+        // SQL Server 2019 has no LTRIM/RTRIM(x, chars): a translation error, or client evaluation where that is allowed.
         Assert.Contains("could not be translated", (await Assert.ThrowsAsync<InvalidOperationException>(() => start.ToListAsync(Ct))).Message);
         Assert.Contains("could not be translated", (await Assert.ThrowsAsync<InvalidOperationException>(() => end.ToListAsync(Ct))).Message);
         Assert.Equal(
             ExpectedNums.OrderBy(n => n.Id).Select(n => n.Name.TrimEnd('e', 'y', 'c')).ToList(),
-            await db.Nums.OrderBy(n => n.Id).Select(n => n.Name.TrimEnd('e', 'y', 'c')).ToListAsync(Ct));
+            await db.Nums.AllowClientEvaluation().OrderBy(n => n.Id).Select(n => n.Name.TrimEnd('e', 'y', 'c')).ToListAsync(Ct));
     }
 
     [Fact]

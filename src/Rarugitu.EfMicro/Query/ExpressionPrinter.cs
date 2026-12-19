@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.Query.Translation;
 
 namespace Rarugitu.EfMicro.Query;
 
@@ -13,8 +15,14 @@ namespace Rarugitu.EfMicro.Query;
 /// </remarks>
 internal static class ExpressionPrinter
 {
+    /// <summary>
+    /// The text of <paramref name="expression"/> for logs: constants that could be user data print as <c>'?'</c>, like the
+    /// values of parameters (DIA-1, QRY-9).
+    /// </summary>
+    public static string PrintForLog(Expression? expression) => Print(expression, hideValues: true);
+
     /// <summary>The text of <paramref name="expression"/>, shortened to <paramref name="maxLength"/> characters.</summary>
-    public static string Print(Expression? expression, int maxLength = 400)
+    public static string Print(Expression? expression, int maxLength = 400, bool hideValues = false)
     {
         if (expression is null)
         {
@@ -24,6 +32,7 @@ internal static class ExpressionPrinter
         string text;
         try
         {
+            expression = hideValues ? new ValueHider().Visit(expression)! : expression;
             text = expression.NodeType == ExpressionType.Extension
                 ? PrintExtension(expression)
                 : new ExtensionReplacer().Visit(expression)!.ToString();
@@ -43,6 +52,23 @@ internal static class ExpressionPrinter
     /// </summary>
     private static string PrintExtension(Expression node)
         => node.GetType().Assembly == typeof(ExpressionPrinter).Assembly ? node.ToString() : "[" + node.GetType().Name + "]";
+
+    private sealed class ValueHider : ExpressionVisitor
+    {
+        private const string Hidden = "'?'";
+
+        protected override Expression VisitConstant(ConstantExpression node)
+            => ConstantParameterizer.CanCarryUserData(node.Value) ? Expression.Parameter(node.Type, Hidden) : node;
+
+        protected override Expression VisitExtension(Expression node)
+            => node is ScalarBinding scalar ? new ScalarBinding(new SqlValueHider().Visit(scalar.Sql), scalar.Type) : node;
+
+        private sealed class SqlValueHider : SqlExpressionVisitor
+        {
+            protected internal override SqlExpression VisitConstant(SqlConstantExpression node)
+                => !node.IsInline && ConstantParameterizer.CanCarryUserData(node.Value) ? new SqlFragmentExpression(Hidden) : node;
+        }
+    }
 
     private sealed class ExtensionReplacer : ExpressionVisitor
     {

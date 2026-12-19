@@ -97,6 +97,7 @@ internal static class QueryExecutor
         finally
         {
             diagnostics.Close(reader, rows);
+            WarnClientEvaluation(plan, context, rows);
             interception?.Executed(rows);
             if (finished || suspended)
             {
@@ -196,6 +197,7 @@ internal static class QueryExecutor
         {
             await reader.DisposeAsync().ConfigureAwait(false);
             diagnostics.Completed(rows);
+            WarnClientEvaluation(plan, context, rows);
             if (interception is not null)
             {
                 await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
@@ -216,11 +218,21 @@ internal static class QueryExecutor
         }
     }
 
+    /// <summary>QRY-8: warns that client code ran for the <paramref name="rows"/> rows that were read.</summary>
+    private static void WarnClientEvaluation(QueryPlan plan, MicroContext context, int rows)
+    {
+        if (plan.ClientEvaluation is { } clientEvaluation)
+        {
+            context.Options.Logger.ClientEvaluationWarning(clientEvaluation, rows);
+        }
+    }
+
     // ------------------------------------------------------------------ split queries (REL-5a)
 
     private static List<object?> RunSplit(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper)
     {
         var results = new List<object?>();
+        var totalRows = 0;
         for (var i = 0; i < plan.Statements.Length; i++)
         {
             var context = queryContext.Context;
@@ -267,12 +279,14 @@ internal static class QueryExecutor
                 interception?.Executed(rows);
             }
 
+            totalRows += rows;
             if (i == 0 && results.Count == 0)
             {
                 break;
             }
         }
 
+        WarnClientEvaluation(plan, queryContext.Context, totalRows);
         plan.CompleteAll(shaper, results);
         return results;
     }
@@ -280,6 +294,7 @@ internal static class QueryExecutor
     private static async Task<List<object?>> RunSplitAsync(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper, CancellationToken cancellationToken)
     {
         var results = new List<object?>();
+        var totalRows = 0;
         for (var i = 0; i < plan.Statements.Length; i++)
         {
             var context = queryContext.Context;
@@ -334,12 +349,14 @@ internal static class QueryExecutor
                 }
             }
 
+            totalRows += rows;
             if (i == 0 && results.Count == 0)
             {
                 break;
             }
         }
 
+        WarnClientEvaluation(plan, queryContext.Context, totalRows);
         plan.CompleteAll(shaper, results);
         return results;
     }
@@ -477,6 +494,7 @@ internal static class QueryExecutor
             {
                 await reader.DisposeAsync().ConfigureAwait(false);
                 diagnostics.Completed(rows);
+                WarnClientEvaluation(plan, context, rows);
                 if (interception is not null)
                 {
                     await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);

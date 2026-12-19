@@ -53,8 +53,8 @@ public sealed class ExpressionPrinterTests
         var binding = new ScalarBinding(column, typeof(string));
         var call = Expression.Call(binding, typeof(string).GetMethod(nameof(string.ToUpperInvariant), Type.EmptyTypes)!);
 
-        Assert.Equal("\"a\".\"Name\".ToUpperInvariant()", ExpressionPrinter.Print(call));
-        Assert.Equal("\"a\".\"Name\"", ExpressionPrinter.Print(binding));
+        Assert.Equal("a.Name.ToUpperInvariant()", ExpressionPrinter.Print(call));
+        Assert.Equal("a.Name", ExpressionPrinter.Print(binding));
     }
 
     [Fact]
@@ -66,6 +66,20 @@ public sealed class ExpressionPrinterTests
         Assert.Equal("[UnprintableExtension]", ExpressionPrinter.Print(node));
         Assert.Equal("([UnprintableExtension] + 1)", ExpressionPrinter.Print(Expression.Add(node, Expression.Constant(1))));
         Assert.Equal("[UnprintableExtension]", ExpressionPrinter.Print(new UnprintableExtension(typeof(void))));
+    }
+
+    [Fact]
+    [Trait("Requirement", "DIA-1")]
+    public void Hides_values_that_could_be_user_data_in_logs()
+    {
+        var sql = new SqlExpressionFactory(PostgreSql.Storage.NpgsqlTypeMappingSource.Instance);
+        var text = new ScalarBinding(sql.Equal(sql.Constant("secret"), sql.Constant(5)), typeof(bool));
+        var join = typeof(string).GetMethod(nameof(string.Join), [typeof(string), typeof(object[])])!;
+        Expression Box(object value) => Expression.Convert(Expression.Constant(value), typeof(object));
+        var call = Expression.Call(join, Expression.Constant("secret"), Expression.NewArrayInit(typeof(object), Box(1.5m), Box(true), Box(7), Expression.Convert(text, typeof(object))));
+
+        Assert.Equal("Join('?', new [] {Convert('?', Object), Convert(True, Object), Convert(7, Object), Convert('?' = 5, Object)})", ExpressionPrinter.PrintForLog(call));
+        Assert.Contains("secret", ExpressionPrinter.Print(call));
     }
 
     [Fact]

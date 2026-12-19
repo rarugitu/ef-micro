@@ -58,7 +58,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             });
         }
 
-        private static bool IsQueryOperator(IInvocationOperation invocation, INamedTypeSymbol extensions, INamedTypeSymbol? queryable)
+        internal static bool IsQueryOperator(IInvocationOperation invocation, INamedTypeSymbol extensions, INamedTypeSymbol? queryable)
             => invocation.TargetMethod.IsExtensionMethod
                && (SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, extensions)
                    || SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, queryable));
@@ -102,7 +102,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             };
         }
 
-        private static bool IsQueryable(ITypeSymbol? type)
+        internal static bool IsQueryable(ITypeSymbol? type)
             => type is not null
                && (IsQueryableInterface(type) || type.AllInterfaces.Any(IsQueryableInterface));
 
@@ -259,7 +259,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             context.ReportDiagnostic(Diagnostic.Create(Diagnostics.DatabaseFunctionOutsideQuery, invocation.Syntax.GetLocation(), invocation.TargetMethod.Name));
         }
 
-        private static bool IsExpressionTree(ITypeSymbol? type, INamedTypeSymbol? expression)
+        internal static bool IsExpressionTree(ITypeSymbol? type, INamedTypeSymbol? expression)
             => type is INamedTypeSymbol named && expression is not null && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, expression);
     }
 }

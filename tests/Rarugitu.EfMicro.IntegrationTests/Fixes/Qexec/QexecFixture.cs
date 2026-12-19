@@ -25,11 +25,11 @@ public abstract class QexecFixture : IAsyncLifetime
     {
     }
 
-    public QxShopDb Shop(ILoggerFactory? loggerFactory = null) => new(Options<QxShopDb>(loggerFactory));
+    public QxShopDb Shop(ILoggerFactory? loggerFactory = null, Action<MicroContextOptionsBuilder>? configure = null) => new(Options<QxShopDb>(loggerFactory, configure));
 
     public QxShapesDb Shapes() => new(Options<QxShapesDb>(null));
 
-    private MicroContextOptions<TContext> Options<TContext>(ILoggerFactory? loggerFactory)
+    private MicroContextOptions<TContext> Options<TContext>(ILoggerFactory? loggerFactory, Action<MicroContextOptionsBuilder>? configure = null)
         where TContext : MicroContext
     {
         EnsureAvailable();
@@ -39,6 +39,7 @@ public abstract class QexecFixture : IAsyncLifetime
             builder.UseLoggerFactory(loggerFactory);
         }
 
+        configure?.Invoke(builder);
         return builder.Options;
     }
 

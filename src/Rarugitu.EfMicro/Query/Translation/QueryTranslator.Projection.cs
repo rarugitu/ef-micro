@@ -4,11 +4,15 @@ namespace Rarugitu.EfMicro.Query.Translation;
 
 /// <summary>
 /// Projection translation (QRY-2, QRY-3): the C# shape of each result element over bindings. Translatable parts become
-/// SQL values; collections become <see cref="CollectionBinding"/>s; everything else stays as C# and runs on the client
-/// in the final projection only (QRY-8).
+/// SQL values; collections become <see cref="CollectionBinding"/>s; everything else stays as C#. In the final projection
+/// that C# shapes the result or, where the query or its context allows it, computes values on the client (QRY-8, see
+/// <see cref="PlanCompiler"/>); anywhere else it is a translation error.
 /// </summary>
 internal sealed partial class QueryTranslator
 {
+    // Why C# that stayed in a projection has no translation, by what it calls or does (UntranslatableReason).
+    private readonly Dictionary<object, string> _untranslatable = [];
+
     internal Expression TranslateProjection(Expression expression)
     {
         switch (expression)
@@ -29,6 +33,10 @@ internal sealed partial class QueryTranslator
             }
 
             case ConstantExpression or QueryParameterExpression or ParameterExpression or LambdaExpression:
+                return expression;
+
+            // A literal passed as an object (string.Format("{0}", 5)) has no store type, and needs none.
+            case UnaryExpression { NodeType: ExpressionType.Convert, Operand: ConstantExpression } boxed when boxed.Type == typeof(object):
                 return expression;
 
             case NewExpression @new:
@@ -61,12 +69,13 @@ internal sealed partial class QueryTranslator
                 Expression resolved;
                 try
                 {
+                    using var attempt = TranslationErrors.Attempt();
                     resolved = Resolve(member);
                 }
                 catch (InvalidOperationException e) when (e is not QueryInternalException)
                 {
                     // An unmapped member (a computed C# property): read it from the materialized object on the client.
-                    return new ChildProjector(this).Project(member);
+                    return ProjectOnClient(member, e.Message);
                 }
 
                 if (!ReferenceEquals(resolved, member))
@@ -95,14 +104,48 @@ internal sealed partial class QueryTranslator
             return new ScalarBinding(AsValue(TranslateSql(expression)), expression.Type);
         }
 
-        if (TryTranslateSql(expression, out var sql))
+        if (TryTranslateSql(expression, out var sql, out var reason))
         {
-            return new ScalarBinding(AsValue(sql!), expression.Type);
+            if (sql!.TypeMapping is not null || Sql.TypeMappingSource.FindMapping(expression.Type) is not null)
+            {
+                return new ScalarBinding(AsValue(sql), expression.Type);
+            }
+
+            // An object is not a SQL value (c.Flag ? null : new Dto()), only its parts can be.
+            reason = $"there is no store type for values of type '{expression.Type.Name}'.";
         }
 
-        // Client evaluation, allowed only in the projection: translate the parts and keep the C# node.
-        return new ChildProjector(this).Project(expression);
+        return ProjectOnClient(expression, reason!);
     }
+
+    /// <summary>Keeps a C# node that has no translation and translates its parts.</summary>
+    private Expression ProjectOnClient(Expression expression, string reason)
+    {
+        var projected = new ChildProjector(this).Project(expression);
+        if (projected is MethodCallExpression call && !IsSequenceOperator(call.Method)
+            && (call.Object is EntityBinding or ComplexBinding or CollectionBinding || call.Arguments.Any(a => a is EntityBinding or ComplexBinding or CollectionBinding)))
+        {
+            // SQL has no value for an entity or a collection, but the client has: what is missing is the method.
+            reason = NoTranslation(call.Method);
+        }
+
+        _untranslatable.TryAdd(ReasonKey(expression), reason);
+        return projected;
+    }
+
+    /// <summary>Why <paramref name="clientCode"/>, a C# node of a translated projection, has no translation.</summary>
+    internal string UntranslatableReason(Expression clientCode) => FindUntranslatableReason(clientCode) ?? "it has no SQL translation.";
+
+    private string? FindUntranslatableReason(Expression projection) => _untranslatable.GetValueOrDefault(ReasonKey(projection));
+
+    /// <summary>What identifies a C# node after the projection around it was rewritten (its parts may have changed).</summary>
+    private static object ReasonKey(Expression expression)
+        => expression switch
+        {
+            MethodCallExpression call => call.Method,
+            MemberExpression member => member.Member,
+            _ => (expression.NodeType, expression.Type),
+        };
 
     /// <summary>A sequence inside a projection: <c>o.Lines.Select(…).ToList()</c>, <c>c.Orders</c>, <c>group</c>.</summary>
     private bool IsCollectionProjection(MethodCallExpression call)
@@ -112,19 +155,33 @@ internal sealed partial class QueryTranslator
             return false;
         }
 
-        if (call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable))
-        {
-            return true;
-        }
-
-        var root = call.Arguments[0];
-        while (root is MethodCallExpression inner && IsSequenceOperator(inner.Method))
-        {
-            root = inner.Arguments[0];
-        }
-
-        return Resolve(root) is CollectionNavigationBinding or GroupJoinBinding || IsQueryExpression(root) || root is EntityQueryRootExpression;
+        return call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable)
+               || IsCollectionChain(call.Arguments[0]);
     }
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> is LINQ over a sequence SQL can read: a query root, a collection navigation, a
+    /// GroupJoin group or a collection projected before.
+    /// </summary>
+    private bool IsCollectionChain(Expression expression)
+    {
+        while (expression is MethodCallExpression inner && IsSequenceOperator(inner.Method))
+        {
+            expression = inner.Arguments[0];
+        }
+
+        return IsQueryExpression(expression) || Resolve(expression) is CollectionNavigationBinding or GroupJoinBinding or CollectionBinding { Terminal: null };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="call"/> only copies a sequence into another collection type: <c>x.ToList()</c>,
+    /// <c>ToArray()</c> (<see cref="List{T}"/> has its own), <c>ToHashSet()</c>, <c>AsEnumerable()</c>.
+    /// </summary>
+    internal static bool CopiesCollection(MethodCallExpression call)
+        => call.Method.Name is nameof(Enumerable.ToList) or nameof(Enumerable.ToArray) or nameof(Enumerable.ToHashSet) or nameof(Enumerable.AsEnumerable)
+           && (call.Object is null
+               ? IsSequenceOperator(call.Method) && call.Arguments.Count == 1
+               : call.Arguments.Count == 0 && call.Object.Type is { IsGenericType: true } type && type.GetGenericTypeDefinition() == typeof(List<>));
 
     private CollectionBinding TranslateCollectionProjection(MethodCallExpression call)
     {

@@ -82,8 +82,8 @@ public abstract class DatabaseFailureTests(QexprFixture fixture) : QexprTestBase
         var day = TimeSpan.FromDays(1);
         var limit = new DateTime(2024, 1, 11, 0, 0, 0, DateTimeKind.Utc);
 
-        // In the final projection, SQL Server (which has no interval type) computes the arithmetic on the client.
-        var actual = await db.Nums.OrderBy(n => n.Id)
+        // SQL Server has no interval type: the arithmetic runs on the client, where that is allowed.
+        var actual = await db.Nums.AllowClientEvaluation().OrderBy(n => n.Id)
             .Select(n => new { A = n.At + TimeSpan.FromDays(1), B = n.At - n.Span, C = n.MaybeAt - n.At, D = limit - n.At, E = n.Span + day })
             .ToListAsync(Ct);
         var expected = ExpectedNums.OrderBy(n => n.Id)

@@ -93,6 +93,16 @@ public abstract partial class MiscellaneousTests<TFixture>(TFixture fixture) : N
             "the non-generic IQueryProvider.CreateQuery(Expression) is not supported",
             Assert.Throws<NotSupportedException>(base.Can_cast_CreateQuery_result_to_IQueryable_T_bug_1730).Message);
 
+    // A DateTime that no column types is a timestamptz on PostgreSQL, which takes only UTC values (as in Npgsql's provider for EF Core).
+    public override Task Add_minutes_on_constant_value(bool async)
+        => AssertQuery(
+            async,
+            ss => ss.Set<Order>().Where(c => c.OrderID < 10500)
+                .OrderBy(o => o.OrderID)
+                .Select(o => new { Test = new DateTime(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(o.OrderID % 25) }),
+            assertOrder: true,
+            elementAsserter: (e, a) => AssertEqual(e.Test, a.Test));
+
     // EF Core rejects the comparison; EF Micro compares the composite key, where LINQ to Objects compares references.
     public override Task Entity_equality_through_subquery_composite_key(bool async)
         => AssertQuery(
@@ -180,7 +190,7 @@ public abstract partial class SelectTests<TFixture>(TFixture fixture) : Northwin
     public override Task Reverse_without_explicit_ordering(bool async) => Rejected.With("Reverse needs an ordering", () => base.Reverse_without_explicit_ordering(async));
     public override Task Select_bool_closure_with_order_by_property_with_cast_to_nullable(bool async) => Rejected.With("has no SQL translation", () => base.Select_bool_closure_with_order_by_property_with_cast_to_nullable(async));
 
-    // EF Core rejects the local list; EF Micro evaluates it on the client, in the final projection (PRD QRY-8).
+    // EF Core rejects the local list; EF Micro evaluates it on the client, which these tests allow (PRD QRY-8).
     public override Task VisitLambda_should_not_be_visited_trivially(bool async)
         => AssertQuery(
             async,

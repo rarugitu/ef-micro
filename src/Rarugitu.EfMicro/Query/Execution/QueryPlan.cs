@@ -332,7 +332,10 @@ internal sealed class QueryPlan
     private string? _warningQueryText;
 
     /// <summary>The text of <see cref="WarningQuery"/>, printed once on first use.</summary>
-    public string WarningQueryText() => _warningQueryText ??= ExpressionPrinter.Print(WarningQuery);
+    public string WarningQueryText() => _warningQueryText ??= ExpressionPrinter.PrintForLog(WarningQuery);
+
+    /// <summary>The client code of the final projection (QRY-8), or <see langword="null"/> when SQL computes everything.</summary>
+    public ClientEvaluation? ClientEvaluation { get; init; }
 
     /// <summary>The SQL of the first statement (the plan's main SQL).</summary>
     public SelectExpression Select => Statements[0].Select;

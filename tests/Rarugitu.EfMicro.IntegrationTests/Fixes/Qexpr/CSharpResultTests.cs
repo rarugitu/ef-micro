@@ -48,7 +48,7 @@ public abstract class CSharpResultTests(QexprFixture fixture) : QexprTestBase(fi
     {
         await using var db = Db();
 
-        var projected = await db.Nums.OrderBy(n => n.Id).Select(n => n.Name + n.Flags).ToListAsync(Ct);
+        var projected = await db.Nums.AllowClientEvaluation().OrderBy(n => n.Id).Select(n => n.Name + n.Flags).ToListAsync(Ct);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.Nums.Where(n => n.Flags.ToString() == "Red").ToListAsync(Ct));
 
         Assert.Equal(ExpectedNums.OrderBy(n => n.Id).Select(n => n.Name + n.Flags).ToList(), projected);

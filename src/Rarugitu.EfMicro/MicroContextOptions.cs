@@ -8,7 +8,11 @@ namespace Rarugitu.EfMicro;
 /// <summary>Immutable options for a context (CTX-2, CTX-5). Build them with <see cref="MicroContextOptionsBuilder"/>.</summary>
 public class MicroContextOptions
 {
+    /// <summary>The <see cref="AppContext"/> switch behind the project property <c>EfMicroAllowClientEvaluation</c> (QRY-8).</summary>
+    internal const string AllowClientEvaluationSwitch = "Rarugitu.EfMicro.AllowClientEvaluation";
+
     private MicroLogger? _logger;
+    private bool? _allowClientEvaluation;
 
     public MicroContextOptions()
         : this(typeof(MicroContext))
@@ -29,6 +33,14 @@ public class MicroContextOptions
     /// <summary>Whether parameter values appear in logs and exception messages (DIA-1).</summary>
     public bool IsSensitiveDataLoggingEnabled { get; private set; }
 
+    /// <summary>
+    /// Whether queries may run code in their final <c>Select</c> on the client when it has no SQL translation (QRY-8):
+    /// as set with <see cref="MicroContextOptionsBuilder.AllowClientEvaluation"/>, otherwise as the application's project
+    /// property <c>EfMicroAllowClientEvaluation</c> says. <see langword="false"/> by default.
+    /// </summary>
+    public bool IsClientEvaluationAllowed
+        => _allowClientEvaluation ?? (AppContext.TryGetSwitch(AllowClientEvaluationSwitch, out var allowed) && allowed);
+
     public NamingConvention NamingConvention { get; private set; }
 
     /// <summary>Command interceptors, in registration order (DIA-4).</summary>
@@ -44,6 +56,8 @@ public class MicroContextOptions
     internal MicroContextOptions WithLoggerFactory(ILoggerFactory? loggerFactory) => Clone(o => o.LoggerFactory = loggerFactory);
 
     internal MicroContextOptions WithSensitiveDataLogging(bool enabled) => Clone(o => o.IsSensitiveDataLoggingEnabled = enabled);
+
+    internal MicroContextOptions WithClientEvaluation(bool allowed) => Clone(o => o._allowClientEvaluation = allowed);
 
     internal MicroContextOptions WithNamingConvention(NamingConvention convention) => Clone(o => o.NamingConvention = convention);
 
@@ -101,6 +115,18 @@ public class MicroContextOptionsBuilder
     public virtual MicroContextOptionsBuilder EnableSensitiveDataLogging(bool sensitiveDataLoggingEnabled = true)
     {
         _options = _options.WithSensitiveDataLogging(sensitiveDataLoggingEnabled);
+        return this;
+    }
+
+    /// <summary>
+    /// Lets the context's queries run code in their final <c>Select</c> on the client when it has no SQL translation, such
+    /// as a call to a C# method (QRY-8). Each such query logs a warning. By default these queries throw; to allow a single
+    /// one, call <see cref="MicroQueryableExtensions.AllowClientEvaluation{T}"/> on it. This setting does not change the
+    /// build check (EFM1012), which cannot see the options; the project property <c>EfMicroAllowClientEvaluation</c> sets both.
+    /// </summary>
+    public virtual MicroContextOptionsBuilder AllowClientEvaluation(bool clientEvaluationAllowed = true)
+    {
+        _options = _options.WithClientEvaluation(clientEvaluationAllowed);
         return this;
     }
 
@@ -162,6 +188,9 @@ public class MicroContextOptionsBuilder<TContext> : MicroContextOptionsBuilder
 
     public new virtual MicroContextOptionsBuilder<TContext> EnableSensitiveDataLogging(bool sensitiveDataLoggingEnabled = true)
         => (MicroContextOptionsBuilder<TContext>)base.EnableSensitiveDataLogging(sensitiveDataLoggingEnabled);
+
+    public new virtual MicroContextOptionsBuilder<TContext> AllowClientEvaluation(bool clientEvaluationAllowed = true)
+        => (MicroContextOptionsBuilder<TContext>)base.AllowClientEvaluation(clientEvaluationAllowed);
 
     public new virtual MicroContextOptionsBuilder<TContext> UseNamingConvention(NamingConvention namingConvention)
         => (MicroContextOptionsBuilder<TContext>)base.UseNamingConvention(namingConvention);

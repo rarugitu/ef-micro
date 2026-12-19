@@ -4,8 +4,8 @@ namespace Rarugitu.EfMicro.Query.Translation;
 
 /// <summary>
 /// Step 3 of the pipeline (ARCHITECTURE.md §6): normalizes the query before translation. Query-level markers
-/// (<c>IgnoreQueryFilters</c>, <c>TagWith</c>, <c>AsSplitQuery</c>/<c>AsSingleQuery</c>) are recorded on the
-/// <see cref="QueryCompilationContext"/> and removed from the tree.
+/// (<c>IgnoreQueryFilters</c>, <c>TagWith</c>, <c>AsSplitQuery</c>/<c>AsSingleQuery</c>, <c>AllowClientEvaluation</c>) are
+/// recorded on the <see cref="QueryCompilationContext"/> and removed from the tree.
 /// </summary>
 /// <remarks>Filter application, navigation expansion and Include collection belong here too (FLT-2, REL-2, REL-3).</remarks>
 internal sealed class QueryPreprocessor(QueryCompilationContext context) : ExpressionVisitor
@@ -55,6 +55,10 @@ internal sealed class QueryPreprocessor(QueryCompilationContext context) : Expre
 
             case nameof(MicroQueryableExtensions.AsSingleQuery):
                 context.SplitQuery ??= false;
+                return Visit(node.Arguments[0]);
+
+            case nameof(MicroQueryableExtensions.AllowClientEvaluation):
+                context.AllowClientEvaluation = true;
                 return Visit(node.Arguments[0]);
 
             default:
