@@ -1194,6 +1194,12 @@ internal sealed partial class QueryTranslator
             right = Sql.ApplyTypeMapping(right, mapping)!;
             left = Sql.ApplyDefaultTypeMapping(left);
             right = Sql.ApplyDefaultTypeMapping(right);
+            if (left is SqlConstantExpression { Value: null } && right is SqlConstantExpression { Value: null } && left.TypeMapping is not null)
+            {
+                // PostgreSQL gives a column of untyped NULLs the type text, which a further set operation cannot combine.
+                left = Sql.Convert(left, left.Type, left.TypeMapping);
+            }
+
             projections1.Add(new ProjectionExpression(left, name));
             projections2.Add(new ProjectionExpression(right, name));
             columns.Add(new ColumnExpression(name, alias, left.Type, left.TypeMapping, SqlNullability.IsNullable(left) || SqlNullability.IsNullable(right)));
