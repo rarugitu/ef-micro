@@ -60,12 +60,12 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
                 Append("(");
             }
 
-            Visit(node.Item);
+            VisitInItem(node.Item);
             Append(" = ANY (" + array + ")");
             if (nullable)
             {
                 Append(" OR (");
-                Visit(node.Item);
+                VisitInItem(node.Item);
                 Append(" IS NULL AND array_position(" + array + ", NULL) IS NOT NULL))");
             }
 
@@ -77,14 +77,14 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
             Append("((");
         }
 
-        Visit(node.Item);
+        VisitInItem(node.Item);
         Append(" <> ALL (array_remove(" + array + ", NULL))");
         if (nullable)
         {
             Append(" AND ");
-            Visit(node.Item);
+            VisitInItem(node.Item);
             Append(" IS NOT NULL) OR (");
-            Visit(node.Item);
+            VisitInItem(node.Item);
             Append(" IS NULL AND array_position(" + array + ", NULL) IS NULL))");
         }
     }
