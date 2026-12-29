@@ -795,7 +795,7 @@ internal sealed partial class QueryTranslator
         }
 
         var marker = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
-        var name = UniqueName(derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.Ordinal), "m");
+        var name = UniqueName(derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase), "m");
         pushed.Select = pushed.Select.WithTables([derived.WithProjections([.. derived.Projections, new ProjectionExpression(marker, name)])]);
         var exists = Sql.IsNotNull(new ColumnExpression(name, derived.Alias!, typeof(int), marker.TypeMapping, isNullable: true));
         return Expression.Condition(new ScalarBinding(exists, typeof(bool)), pushed.Projection, Expression.Constant(null, pushed.Projection.Type));
@@ -1042,7 +1042,7 @@ internal sealed partial class QueryTranslator
         }
 
         var alias = _context.CreateTableAlias(operand1.Select.Tables.Count > 0 && operand1.Select.Tables[0].Alias is { } a ? a : "u");
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var projections1 = new List<ProjectionExpression>(parts1.Count);
         var projections2 = new List<ProjectionExpression>(parts1.Count);
         var columns = new List<SqlExpression>(parts1.Count);

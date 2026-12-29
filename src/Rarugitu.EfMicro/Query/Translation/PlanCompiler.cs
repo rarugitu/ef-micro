@@ -767,7 +767,7 @@ internal sealed class PlanCompiler
             if (needsMarker)
             {
                 var constant = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
-                var names = derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.Ordinal);
+                var names = derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var name = "m";
                 for (var i = 0; !names.Add(name); i++)
                 {

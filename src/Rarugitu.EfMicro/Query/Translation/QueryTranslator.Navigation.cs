@@ -501,7 +501,9 @@ internal sealed partial class QueryTranslator
     private sealed class PushdownRemapper(QueryTranslator translator, string alias, HashSet<string> innerAliases, ShapedQuery owner, IReadOnlyList<SqlExpression> groupBy) : ExpressionVisitor
     {
         private readonly Dictionary<SqlExpression, ColumnExpression> _map = new(SqlExpressionKeyComparer.Instance);
-        private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+
+        /// <summary>The names used so far. SQL Server compares names with the database's collation, usually ignoring case.</summary>
+        private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
         private string? _nameHint;
 
         public List<ProjectionExpression> Projections { get; } = [];
