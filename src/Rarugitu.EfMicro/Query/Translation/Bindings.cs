@@ -113,6 +113,12 @@ internal sealed class GroupingBinding(Expression key, Expression element, Type t
     /// <summary>The elements are entities and each is in the group once, so Distinct changes nothing.</summary>
     public bool HasDistinctElements { get; init; }
 
+    /// <summary>
+    /// A value of the grouped rows that is never NULL. Inside a subquery <c>COUNT(*)</c> counts the subquery's own rows;
+    /// counting this value counts the group, as it names a column of the grouped query.
+    /// </summary>
+    public SqlExpression? RowMarker { get; init; }
+
     public override Type Type { get; } = type;
 }
 

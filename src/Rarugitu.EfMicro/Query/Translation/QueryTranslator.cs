@@ -18,6 +18,9 @@ internal sealed partial class QueryTranslator
     /// <summary>The query whose rows the lambda being translated reads (see <see cref="BindRow{T}"/>).</summary>
     private ShapedQuery? _rowOwner;
 
+    /// <summary>The query whose rows (or groups) the operator being translated reads: the innermost one.</summary>
+    private ShapedQuery? _rows;
+
     public QueryTranslator(QueryCompilationContext context) => _context = context;
 
     public QueryCompilationContext Context => _context;
@@ -116,6 +119,20 @@ internal sealed partial class QueryTranslator
                 "Follow GroupBy with Select(g => new { g.Key, ... aggregates ... }).");
         }
 
+        var outerRows = _rows;
+        _rows = source;
+        try
+        {
+            return ApplyOperator(source, call, name);
+        }
+        finally
+        {
+            _rows = outerRows;
+        }
+    }
+
+    private ShapedQuery ApplyOperator(ShapedQuery source, MethodCallExpression call, string name)
+    {
         switch (name)
         {
             case nameof(Queryable.Where) when IsLambda(call, 1, 1):
@@ -255,7 +272,7 @@ internal sealed partial class QueryTranslator
             return source;
         }
 
-        source = PrepareForProjection(source, UsesFilteredRequiredReference(selector.Body), SubqueryInLambdaFinder.Contains(selector.Body));
+        source = PrepareForProjection(source, UsesFilteredRequiredReference(selector.Body), HasSubquery(selector));
         source.Projection = BindRow(selector, source, TranslateProjection);
         if (source.Projection is GroupingBinding && !source.IsGrouping)
         {
@@ -279,9 +296,10 @@ internal sealed partial class QueryTranslator
             // set operation it applies to the result rows, so the page is taken first (as Join does, Q-1).
             source = Pushdown(source);
         }
-        else if (!source.IsGrouping && source.Select.GroupBy.Any(key => key is not ColumnExpression) && hasSubquery)
+        else if (!source.IsGrouping && source.Select.GroupBy.Count > 0 && hasSubquery)
         {
-            // Inside a subquery the database does not recognize a computed group key: it is read from a derived table.
+            // Inside a subquery the database does not recognize a computed group key, and COUNT(*) would count the
+            // subquery's rows: the groups are read from a derived table.
             source = Pushdown(source);
         }
 
@@ -294,27 +312,37 @@ internal sealed partial class QueryTranslator
     /// </summary>
     private T BindRow<T>(LambdaExpression lambda, ShapedQuery source, Func<Expression, T> translate)
     {
-        var outer = _rowOwner;
+        var (outer, outerRows) = (_rowOwner, _rows);
         _rowOwner = source.Select.GroupBy.Count == 0 ? source : null;
+        _rows = source;
         try
         {
             return translate(Bind(lambda, source.Projection));
         }
         finally
         {
-            _rowOwner = outer;
+            (_rowOwner, _rows) = (outer, outerRows);
         }
     }
 
-    private sealed class SubqueryInLambdaFinder : ExpressionVisitor
+    /// <summary>Whether <paramref name="lambda"/> reads another set or a collection navigation (<c>x.Key.Orders.Count()</c>).</summary>
+    private bool HasSubquery(LambdaExpression lambda)
+    {
+        var finder = new SubqueryInLambdaFinder(_context.Model);
+        finder.Visit(lambda.Body);
+        return finder.Found;
+    }
+
+    private sealed class SubqueryInLambdaFinder(IModel model) : ExpressionVisitor
     {
         private bool _found;
 
-        public static bool Contains(Expression body)
+        public bool Found => _found;
+
+        protected override Expression VisitMember(MemberExpression node)
         {
-            var finder = new SubqueryInLambdaFinder();
-            finder.Visit(body);
-            return finder._found;
+            _found |= node.Expression is not null && model.FindEntityType(node.Expression.Type)?.FindNavigation(node.Member.Name) is { IsCollection: true };
+            return base.VisitMember(node);
         }
 
         protected override Expression VisitExtension(Expression node)
@@ -333,6 +361,10 @@ internal sealed partial class QueryTranslator
             {
                 source.Select = source.Select.WithOrderings([]);
             }
+        }
+        else if (keySelector is not null)
+        {
+            source = PrepareForProjection(source, usesFilteredReference: false, HasSubquery(keySelector));
         }
 
         var orderings = new List<OrderingExpression>();
@@ -996,20 +1028,66 @@ internal sealed partial class QueryTranslator
         // The row identifier holds the keys of every joined row: only the element's own when nothing repeats it.
         var hasDistinctElements = element is EntityBinding { EntityType.IsKeyless: false } entity
                                   && source.Identifier is { Count: > 0 } identifier && identifier.All(i => entity.KeyColumns.Contains(i, SqlExpressionKeyComparer.Instance));
+        var rowMarker = CreateRowMarker(AliasesOf(source.Select), source.Identifier ?? [], element, key);
         source.Select = source.Select.WithGroupBy(groupBy, null).WithOrderings([]);
         source.Identifier = groupBy;
 
         if (resultSelector is not null)
         {
-            var group = new GroupingBinding(key, element, resultSelector.Parameters[1].Type) { HasDistinctElements = hasDistinctElements };
+            var group = new GroupingBinding(key, element, resultSelector.Parameters[1].Type) { HasDistinctElements = hasDistinctElements, RowMarker = rowMarker };
             source.Projection = group;
+            _rows = source;
             source.Projection = TranslateProjection(Bind(resultSelector, key, group));
             return source;
         }
 
         var groupingType = call.Type.GetGenericArguments()[0];
-        source.Projection = new GroupingBinding(key, element, groupingType) { HasDistinctElements = hasDistinctElements };
+        source.Projection = new GroupingBinding(key, element, groupingType) { HasDistinctElements = hasDistinctElements, RowMarker = rowMarker };
         return source;
+    }
+
+    /// <summary>
+    /// The <see cref="GroupingBinding.RowMarker"/> of the rows of the tables <paramref name="aliases"/>: a column that is
+    /// not nullable, or a constant computed from a nullable one.
+    /// </summary>
+    private SqlExpression? CreateRowMarker(HashSet<string> aliases, IEnumerable<SqlExpression> identifier, params Expression[] projections)
+    {
+        var finder = new RowColumnFinder(aliases);
+        foreach (var sql in identifier)
+        {
+            finder.Visit(sql);
+        }
+
+        foreach (var projection in projections)
+        {
+            new ProjectionSqlVisitor(finder).Visit(projection);
+        }
+
+        if (finder.Column is not { IsNullable: true } nullable)
+        {
+            return finder.Column;
+        }
+
+        var one = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
+        return Sql.Case([new CaseWhenClause(Sql.IsNull(nullable), one)], one);
+    }
+
+    /// <summary>Finds a column of the given tables, preferably one that is not nullable.</summary>
+    private sealed class RowColumnFinder(HashSet<string> aliases) : SqlExpressionVisitor
+    {
+        public ColumnExpression? Column { get; private set; }
+
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+        {
+            if (aliases.Contains(node.TableAlias) && (Column is null || (Column.IsNullable && !node.IsNullable)))
+            {
+                Column = node;
+            }
+
+            return node;
+        }
+
+        protected internal override SqlExpression VisitSelect(SelectExpression node) => node;
     }
 
     /// <summary>

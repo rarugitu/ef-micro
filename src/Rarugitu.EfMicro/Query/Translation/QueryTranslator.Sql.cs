@@ -2762,7 +2762,7 @@ internal sealed partial class QueryTranslator
     /// <summary>Aggregates over the rows of a group: <c>g.Count()</c>, <c>g.Count(pred)</c>, <c>g.Sum(x => …)</c>, <c>g.Where(…).Max(…)</c>.</summary>
     private SqlExpression TranslateGroupingAggregate(MethodCallExpression call)
     {
-        ParseGroupingChain(call.Arguments[0], out _, out var element, out var predicate, out var distinct, out var computed);
+        ParseGroupingChain(call.Arguments[0], out var group, out var element, out var predicate, out var distinct, out var computed);
         var name = call.Method.Name;
         if ((computed && name is nameof(Enumerable.Count) or nameof(Enumerable.LongCount))
             || (name is nameof(Enumerable.Sum) or nameof(Enumerable.Average) && (computed || (distinct && call.Arguments.Count == 2 && !IsIdentity(GetLambda(call, 1))))))
@@ -2798,8 +2798,10 @@ internal sealed partial class QueryTranslator
                 }
                 else
                 {
+                    // In a lambda over other rows than the groups, the count is written inside a subquery.
+                    var isNested = _rows is not null && !ReferenceEquals(_rows.Projection, group);
                     count = predicate is null
-                        ? Sql.Count(name == nameof(Enumerable.LongCount))
+                        ? Sql.Count(name == nameof(Enumerable.LongCount), isNested ? group.RowMarker : null)
                         : Sql.Count(name == nameof(Enumerable.LongCount), CaseWhen(predicate, Sql.ApplyDefaultTypeMapping(Sql.Constant(1))));
                 }
 

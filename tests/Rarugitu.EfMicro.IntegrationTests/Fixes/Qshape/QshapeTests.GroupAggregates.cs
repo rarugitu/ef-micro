@@ -38,4 +38,19 @@ public abstract partial class QshapeTests
         await AssertUntranslatableAsync(r => r.Parts.GroupBy(p => 1).Select(g => g.Select(p => p.Item).Distinct().Sum(i => i.H)), ComputedAfterDistinct);
         await AssertUntranslatableAsync(r => r.Parts.GroupBy(p => 1, p => p.Item).Select(g => g.Distinct().Sum(i => i.H)), ComputedAfterDistinct);
     }
+
+    [Fact]
+    public async Task Count_of_a_group_inside_a_subquery_counts_the_group()
+    {
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.G).Select(g => new { g.Key, C = g.Count() })
+            .Select(x => new { x.Key, V = r.Parts.Where(p => p.ItemId == x.Key).Select(p => x.C).FirstOrDefault() }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.G).Select(g => new { g.Key, C = g.LongCount() })
+            .OrderBy(x => r.Parts.Count(p => p.Q == x.C)).ThenBy(x => x.Key).Select(x => new { x.Key, N = r.Parts.Count(p => p.Q == x.C) }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.G).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.G).Select(g => new { g.Key, V = r.Parts.Where(p => p.ItemId == g.Key).Select(p => g.Count()).FirstOrDefault() }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.G).Select(g => new { g.Key, V = r.Parts.All(p => p.Q <= g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.N, i => i.S).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.LongCount()), A = r.Parts.Count(p => g.Any() && p.Q > 1) }));
+        await AssertSameAsLinqAsync(r => r.Parts.GroupBy(p => p.Item).Select(g => new { g.Key.Id, C = g.Count() })
+            .Select(x => new { x.Id, N = r.Parts.Count(p => p.Q == x.C) }));
+    }
 }

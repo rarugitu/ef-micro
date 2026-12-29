@@ -693,7 +693,7 @@ internal sealed partial class QueryTranslator
                 case GroupJoinBinding group:
                     return new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type);
                 case GroupingBinding grouping:
-                    return new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements };
+                    return new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = visitor.Visit(grouping.RowMarker) };
                 default:
                     return base.Visit(node);
             }
@@ -731,7 +731,7 @@ internal sealed partial class QueryTranslator
             => node switch
             {
                 EntityBinding entity => entity.WithOwner(owner),
-                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements },
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = grouping.RowMarker },
                 GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
                 _ => base.Visit(node),
             };
@@ -750,7 +750,7 @@ internal sealed partial class QueryTranslator
             => node switch
             {
                 EntityBinding entity => Copy(entity),
-                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements },
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = grouping.RowMarker },
                 GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
                 CollectionBinding collection => new CollectionBinding(collection.Inner.Clone(), collection.Type, collection.ElementType, collection.Terminal),
                 _ => base.Visit(node),
