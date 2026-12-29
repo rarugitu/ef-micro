@@ -65,6 +65,22 @@ public class ConversionConfigurationTests
         Assert.Equal(ValueGenerated.OnAdd, key.ValueGenerated);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_converter_may_return_null_when_its_provider_type_is_widened(bool postgres)
+    {
+        // uint is stored as bigint, through a second converter that never sees null.
+        var model = BuildModel(
+            b => b.Entity<MfConvTagged>().Property(t => t.Tag).HasConversion(new ValueConverter<int?, uint?>(v => v == 0 ? null : (uint)v!.Value, v => (int)v!.Value)),
+            postgres: postgres);
+
+        var mapping = Property<MfConvTagged>(model, "Tag").TypeMapping;
+        Assert.Equal(typeof(long), mapping.ProviderClrType);
+        Assert.Null(mapping.ToProviderValue(0));
+        Assert.Equal(5L, mapping.ToProviderValue(5));
+    }
+
     public static TheoryData<ValueConverter> NumberConverters =>
     [
         .. Numbers<byte>(), .. Numbers<sbyte>(), .. Numbers<short>(), .. Numbers<ushort>(), .. Numbers<int>(), .. Numbers<uint>(),
@@ -83,6 +99,25 @@ public class ConversionConfigurationTests
             new CastingConverter<decimal, TNumber>(),
             new BoolToZeroOneConverter<TNumber>(),
         ];
+
+    [Theory]
+    [MemberData(nameof(NumberConverters), DisableDiscoveryEnumeration = true)]
+    public void A_built_in_converter_reads_what_it_writes(ValueConverter converter)
+    {
+        object value = converter.ModelClrType switch
+        {
+            var t when t == typeof(MfConvColor) => MfConvColor.Blue,
+            var t when t == typeof(MfConvByteColor) => MfConvByteColor.Blue,
+            var t when t == typeof(int) => 7,
+            var t when t == typeof(decimal) => 7m,
+            _ => true,
+        };
+
+        var stored = converter.ConvertToProvider(value);
+
+        Assert.IsType(converter.ProviderClrType, stored);
+        Assert.Equal(value, converter.ConvertFromProvider(stored));
+    }
 
     private static IProperty Property<TEntity>(IModel model, string name) => model.GetEntityType(typeof(TEntity)).FindProperty(name)!;
 }

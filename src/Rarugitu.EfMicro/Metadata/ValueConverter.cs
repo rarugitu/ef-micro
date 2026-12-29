@@ -49,7 +49,7 @@ public abstract class ValueConverter
         public CompositeValueConverter(ValueConverter outer, ValueConverter inner)
             : base(outer.ModelClrType, inner.ProviderClrType)
         {
-            ConvertToProvider = v => v is null ? null : inner.ConvertToProvider(outer.ConvertToProvider(v));
+            ConvertToProvider = v => v is null || outer.ConvertToProvider(v) is not { } converted ? null : inner.ConvertToProvider(converted);
             ConvertFromProvider = v => v is null ? null : outer.ConvertFromProvider(inner.ConvertFromProvider(v));
             StoresEnumNumber = outer.StoresEnumNumber && inner is RuntimeConverters.CastingConverter && BuiltInConverterFactory.IsNumeric(inner.ProviderClrType);
         }

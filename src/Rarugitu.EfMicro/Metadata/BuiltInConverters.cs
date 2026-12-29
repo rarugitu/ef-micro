@@ -24,10 +24,24 @@ internal static class EnumNames
         => Enum.TryParse(enumType, value, ignoreCase: false, out var exact) ? exact : Enum.Parse(enumType, value, ignoreCase: true);
 }
 
+/// <summary>Reads enums stored as a number of any type, or as their name.</summary>
+internal static class EnumNumbers
+{
+    /// <summary>The number becomes the underlying type first: <see cref="Enum.ToObject(Type, object)"/> takes no decimal, double or float.</summary>
+    public static object ToEnum(Type enumType, object value)
+        => Enum.ToObject(enumType, Convert.ChangeType(value, Enum.GetUnderlyingType(enumType), CultureInfo.InvariantCulture));
+
+    /// <summary><see cref="Convert.ChangeType(object, Type, IFormatProvider)"/>, which cannot convert to an enum itself.</summary>
+    public static object ChangeType(object value, Type type)
+        => !type.IsEnum ? Convert.ChangeType(value, type, CultureInfo.InvariantCulture)
+            : value is string name ? EnumNames.Parse(type, name)
+            : ToEnum(type, value);
+}
+
 /// <summary>Stores an enum as a number (VAL-4). Enums are stored as their underlying number by default.</summary>
 public sealed class EnumToNumberConverter<TEnum, TNumber>() : ValueConverter<TEnum, TNumber>(
     v => (TNumber)Convert.ChangeType(v, typeof(TNumber), CultureInfo.InvariantCulture),
-    v => (TEnum)Enum.ToObject(typeof(TEnum), v!))
+    v => (TEnum)EnumNumbers.ToEnum(typeof(TEnum), v))
     where TEnum : struct, Enum
     where TNumber : struct
 {
@@ -70,4 +84,4 @@ public sealed class BoolToStringConverter(string falseValue, string trueValue) :
 /// <summary>Converts between two <see cref="IConvertible"/> types (for example <c>int</c> ↔ <c>long</c>).</summary>
 public sealed class CastingConverter<TModel, TProvider>() : ValueConverter<TModel, TProvider>(
     v => (TProvider)Convert.ChangeType(v, Nullable.GetUnderlyingType(typeof(TProvider)) ?? typeof(TProvider), CultureInfo.InvariantCulture)!,
-    v => (TModel)Convert.ChangeType(v, Nullable.GetUnderlyingType(typeof(TModel)) ?? typeof(TModel), CultureInfo.InvariantCulture)!);
+    v => (TModel)EnumNumbers.ChangeType(v!, Nullable.GetUnderlyingType(typeof(TModel)) ?? typeof(TModel)));
