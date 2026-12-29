@@ -53,6 +53,20 @@ public abstract class NullOperandTests(QexprFixture fixture) : CastTestBase(fixt
             c => (!c.NumFlag ?? true));
         await SameValuesAsync(q => q.Select(c => new { A = !c.NumFlag, B = !c.Flag, C = !(!c.NumFlag) }));
     }
+
+    [Fact]
+    public async Task ToString_of_a_null_value_is_empty()
+    {
+        await SameRowsAsync(
+            c => c.M.ToString() == "",
+            c => c.M.ToString() == "5",
+            c => c.OptDec.ToString() == "",
+            c => c.OptGuid.ToString() == "",
+            c => c.OptState.ToString() == "",
+            c => c.M.ToString() != "0",
+            c => ((int?)c.OptState).ToString() == "");
+        await SameValuesAsync(q => q.Select(c => new { A = c.M.ToString(), B = c.OptGuid == null ? c.OptGuid.ToString() : "x", C = c.OptState.ToString(), D = c.Rank.ToString() }));
+    }
 }
 
 [Collection(QexprPostgreSqlCollection.Name)]

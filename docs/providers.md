@@ -52,7 +52,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `string.IsNullOrEmpty(x)` | `x IS NULL OR x = ''` | same |
 | `string.IsNullOrWhiteSpace(x)` | `x IS NULL OR btrim(x, E' \t\n\r') = ''` | `x IS NULL OR LTRIM(RTRIM(x)) = ''` |
 | `string.Compare(a, b)`, `a.CompareTo(b)` | `CASE WHEN a = b THEN 0 WHEN a < b THEN -1 ELSE 1 END`, nulls first as in C# | same |
-| `x.ToString()` (numbers, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`; not `DateTime`) | `CAST(x AS text)` | `CAST(x AS nvarchar(max))` |
+| `x.ToString()` (numbers, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`; not `DateTime`) | `CAST(x AS text)`; on a nullable value type `COALESCE(…, '')`, as C# gives `""` for null | `CAST(x AS nvarchar(max))`, likewise |
 | `e.ToString()` (enum), `b.ToString()` (`bool`), `c.ToString()` (`char`) | enum name (`CASE` over the names when stored as a number, the column when stored as text), `'True'`/`'False'`, the character | same |
 | `MicroFunctions.Like(x, pattern[, escape])` | `x LIKE pattern` | same |
 

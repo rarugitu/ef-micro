@@ -1949,9 +1949,7 @@ internal sealed partial class QueryTranslator
             && (targetType.IsEnum || targetType == typeof(bool) || targetType == typeof(char)))
         {
             var text = ToDisplayText(TranslateSql(target), call);
-            return Nullable.GetUnderlyingType(target.Type) is null
-                ? text
-                : Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
+            return Nullable.GetUnderlyingType(target.Type) is null ? text : EmptyWhenNull(text);
         }
 
         // Trim/TrimStart/TrimEnd(params char[]) with characters written in the query (Q-14): the characters as one string,
@@ -1990,7 +1988,9 @@ internal sealed partial class QueryTranslator
             {
                 if (translator.Translate(instance, method, arguments, Sql) is { } translated)
                 {
-                    return translated;
+                    return method.Name == nameof(ToString) && call.Object is { } nullable && Nullable.GetUnderlyingType(nullable.Type) is not null
+                        ? EmptyWhenNull(translated)
+                        : translated;
                 }
             }
         }
@@ -2000,6 +2000,10 @@ internal sealed partial class QueryTranslator
             NoTranslation(method),
             "Call it on values computed before the query (they are sent as parameters), or on the loaded rows (after ToListAsync()).");
     }
+
+    /// <summary>The text of a <c>Nullable&lt;T&gt;</c>, whose <c>ToString()</c> of null is <c>""</c>.</summary>
+    private SqlFunctionExpression EmptyWhenNull(SqlExpression text)
+        => Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
 
     private static string NoTranslation(MethodInfo method) => $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.";
 
