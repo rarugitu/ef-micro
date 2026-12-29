@@ -58,6 +58,9 @@ internal sealed class Property : IProperty
 
     public ValueConverter? ConfiguredConverter { get; set; }
 
+    /// <summary>Whether <see cref="ConfiguredConverter"/> was configured; if so, <see langword="null"/> means no conversion, not even a model-wide one.</summary>
+    public bool IsConversionConfigured { get; set; }
+
     public string? ConversionError { get; set; }
 
     // ----- finalized -----

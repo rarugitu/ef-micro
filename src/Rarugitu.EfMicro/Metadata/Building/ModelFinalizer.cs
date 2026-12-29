@@ -934,8 +934,8 @@ internal sealed class ModelFinalizer
         }
 
         var typeConfiguration = _model.Configuration.Find(clrType);
-        var converter = property.ConfiguredConverter ?? typeConfiguration?.Converter;
-        var conversionError = property.ConversionError ?? (property.ConfiguredConverter is null ? typeConfiguration?.ConversionError : null);
+        var converter = property.IsConversionConfigured ? property.ConfiguredConverter : typeConfiguration?.Converter;
+        var conversionError = property.IsConversionConfigured ? property.ConversionError : typeConfiguration?.ConversionError;
         if (conversionError is not null)
         {
             _errors.Add($"The conversion configured for '{property.DisplayName}' is invalid: {conversionError}");
