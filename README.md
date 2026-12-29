@@ -93,6 +93,14 @@ public sealed class ShopDb(MicroContextOptions<ShopDb> options, ITenant tenant) 
 ```
 
 - **Values are per context instance.** The model is built once, but a filter that reads a context member (`TenantId` above) uses the value of the context that runs the query, sent as a parameter. This also holds when the filter is written in a configuration class that receives the context (`modelBuilder.ApplyConfiguration(new OrderConfig(this))`) or in a static helper that receives it. A filter that reaches the context through a method, property getter or delegate of another object (`config.CurrentTenant()`), however deep in a captured object, can't be rebound to each instance: building the model fails with an error that says so.
+- **Warning: read scoped values through the context.** Only what a filter reads through the context is per instance. Any other object it captures stays the one of the first context, so every later request would use the first request's tenant, without an error:
+
+  ```csharp
+  var tenant = _tenant; // a scoped service in a local variable
+  modelBuilder.Entity<Order>().HasQueryFilter(o => o.TenantId == tenant.Id);  // wrong: the first instance's tenant
+  modelBuilder.ApplyConfiguration(new OrderConfig(_tenant));                  // wrong in the same way
+  modelBuilder.Entity<Order>().HasQueryFilter(o => o.TenantId == _tenant.Id); // right: a field of the context
+  ```
 - **Filters can use queries.** A query captured in `OnModelCreating` or one of the context's sets, written as a property or as `Set<T>()` (`var allowed = Memberships.Where(m => m.UserId == UserId).Select(m => m.TenantId);` then `o => allowed.Contains(o.TenantId)`) becomes a subquery that runs with the executing context's values. Declare such a query as `IQueryable<T>`: one typed `IEnumerable<T>` is a model error.
 - **Filters apply to every query of the entity:** top level, navigation joins, `Include`, subqueries, `FindAsync`, `ExecuteUpdateAsync` and `ExecuteDeleteAsync`. A required navigation to a filtered entity is an inner join, so rows whose principal is filtered out are not returned. As in EF Core this happens after paging, so a page can come back short; make the relationship optional if that is not wanted.
 - **A filter that queries its own entity** (`o => Orders.Any(x => x.Id == o.ParentId && x.IsPublic)`, or the same through a navigation) is left out inside itself, and only there: the entity's other filters still apply to the inner query. Keep the tenant condition in a named filter of its own. Joined to such a condition with `&&` in one filter, it does not apply to the inner query, so another tenant's row can decide the result.

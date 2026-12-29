@@ -119,7 +119,7 @@ Not available now:
 - **Enums stored as text** can't be ordered or compared with `<`/`>`.
 - **`bool` stored as text** uses `"true"`/`"false"`, not EF Core's `"1"`/`"0"`. Use `HasConversion(new BoolToStringConverter("0", "1"))` for existing data.
 - **PostgreSQL `DateTime`**: `timestamp with time zone` takes `Utc` values (`Local` is converted, `Unspecified` throws); `timestamp without time zone` rejects `Utc` ([providers.md](providers.md#postgresql-datetime-rules)).
-- **The model is built once**, from the first context instance. Instance values read in `OnModelCreating` (other than in query filters) are the first instance's.
+- **The model is built once**, from the first context instance. Instance values read in `OnModelCreating` are the first instance's. In a query filter, only values read through the context (`_tenant.Id` with `_tenant` a field of the context) are read per instance; a scoped service captured in another way (a local variable, a constructor argument of a configuration class) stays the first instance's ([README](../README.md#query-filters)).
 - **Concurrent operations** on one context are allowed outside a transaction (each uses its own pooled connection) and throw inside one.
 - **Diagnostics:** the query log line gives the execution time like EF Core's, plus the rows read and the total time; single-table query spans are named `SELECT <table>`; `error.type` is the database's error code. Event IDs, metrics and the query cache warning are in [diagnostics.md](diagnostics.md#log-events).
 
