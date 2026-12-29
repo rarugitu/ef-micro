@@ -574,22 +574,35 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         if (IsEnlistedInAmbientTransaction())
         {
-            if (Provider.SupportsSavepointsInAmbientTransaction)
-            {
-                try
-                {
-                    return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
-                }
-                catch (DbException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the
-                    // transaction be unusable instead, the range fails at its first statement and the scope rolls back.
-                }
-            }
-
-            return new AtomicWrite(this, null, AtomicWriteKind.RollbackScopeOnFailure);
+            return await TryBeginAmbientSavepointAsync(cancellationToken).ConfigureAwait(false)
+                   ?? new AtomicWrite(this, null, AtomicWriteKind.RollbackScopeOnFailure);
         }
 
+        return await BeginImplicitAsync("InsertRangeAsync", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A savepoint in the ambient transaction the connection is enlisted in, or <see langword="null"/> where there can be none.</summary>
+    private async ValueTask<AtomicWrite?> TryBeginAmbientSavepointAsync(CancellationToken cancellationToken)
+    {
+        if (!Provider.SupportsSavepointsInAmbientTransaction)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the transaction be
+            // unusable instead, the write fails at its first statement and the scope rolls back.
+            return null;
+        }
+    }
+
+    private async ValueTask<AtomicWrite> BeginImplicitAsync(string operation, CancellationToken cancellationToken)
+    {
         DbTransaction implicitTransaction;
         try
         {
@@ -598,7 +611,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         catch (InvalidOperationException e) when (_kind != LeaseKind.Owned)
         {
             // Npgsql: "A transaction is already in progress"; SqlClient: "does not support parallel transactions".
-            throw UnregisteredTransaction("InsertRangeAsync could not start its transaction", e);
+            throw UnregisteredTransaction(operation + " could not start its transaction", e);
         }
 
         Transaction = implicitTransaction;
@@ -613,12 +626,19 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// enlisted in an ambient <see cref="System.Transactions.TransactionScope"/>; there, without a
     /// <see cref="DbTransaction"/>, only providers that send savepoint statements can protect the write (SQL Server does
     /// not need it: a failed statement does not abort its transaction). Outside a transaction nothing is needed: one
-    /// statement is atomic on its own.
+    /// statement is atomic on its own, unless the command of <paramref name="operation"/> has a second one that must see
+    /// the row as the first left it (<paramref name="needsTransaction"/>): that gets an implicit transaction, or a savepoint
+    /// in the ambient one where there can be one.
     /// </summary>
-    public ValueTask<AtomicWrite> BeginStatementSavepointAsync(CancellationToken cancellationToken)
+    public ValueTask<AtomicWrite> BeginStatementSavepointAsync(bool needsTransaction, string operation, CancellationToken cancellationToken)
     {
         if (Transaction is not { } transaction)
         {
+            if (needsTransaction)
+            {
+                return IsEnlistedInAmbientTransaction() ? BeginAmbientAsync() : BeginImplicitAsync(operation, cancellationToken);
+            }
+
             return new ValueTask<AtomicWrite>(
                 Provider.SupportsSavepointStatements && IsEnlistedInAmbientTransaction()
                     ? new AtomicWrite(this, null, AtomicWriteKind.SavepointInCommand)
@@ -628,6 +648,9 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         return Provider.SupportsSavepointStatements
             ? new ValueTask<AtomicWrite>(new AtomicWrite(this, transaction, AtomicWriteKind.SavepointInCommand))
             : BeginSavepointAsync(transaction, cancellationToken);
+
+        async ValueTask<AtomicWrite> BeginAmbientAsync()
+            => await TryBeginAmbientSavepointAsync(cancellationToken).ConfigureAwait(false) ?? AtomicWrite.None;
     }
 
     /// <summary>

@@ -2,13 +2,13 @@ namespace Rarugitu.EfMicro.Tests.Fixes.Writes;
 
 public class WritesUnitAudited
 {
-    public int Id { get; set; }
+    public string Code { get; set; } = "";
+
+    public int Number { get; set; }
 
     public string Title { get; set; } = "";
 
     public decimal Rate { get; set; }
-
-    public string Code { get; set; } = "";
 
     public DateTime Stamp { get; set; }
 }
@@ -22,12 +22,16 @@ public sealed class WritesUnitAuditedContext(MicroContextOptions options) : Micr
         var audited = modelBuilder.Entity<WritesUnitAudited>();
         audited.HasTrigger("audit");
         audited.Property(a => a.Rate).HasPrecision(10, 4).ValueGeneratedOnAdd();
+        audited.HasKey(a => new { a.Code, a.Number });
         audited.Property(a => a.Code).HasMaxLength(12).IsUnicode(false).ValueGeneratedOnAdd();
         audited.Property(a => a.Stamp).HasColumnType("datetime2(3)").ValueGeneratedOnAddOrUpdate();
     }
 }
 
-/// <summary>W-13: the table variables used to read back values from tables with triggers use the configured store types and facets.</summary>
+/// <summary>
+/// W-13: the table variable that holds a generated key of a table with triggers uses the configured store type and facets.
+/// The other values, and the key columns the caller assigned, are read from and compared with the table itself.
+/// </summary>
 public sealed class TriggerTableVariableTests
 {
     [Fact]
@@ -37,12 +41,12 @@ public sealed class TriggerTableVariableTests
 
         Assert.Equal(
             """
-            DECLARE @inserted0 TABLE ([Id] int, [Rate] decimal(10,4), [Code] varchar(12), [Stamp] datetime2(3));
-            INSERT INTO [Audited] ([Title])
-            OUTPUT INSERTED.[Id], INSERTED.[Rate], INSERTED.[Code], INSERTED.[Stamp]
+            DECLARE @inserted0 TABLE ([Code] varchar(12));
+            INSERT INTO [Audited] ([Number], [Title])
+            OUTPUT INSERTED.[Code]
             INTO @inserted0
-            VALUES (@p0);
-            SELECT [t].[Id], [t].[Rate], [t].[Code], [t].[Stamp] FROM @inserted0 AS [t];
+            VALUES (@p0, @p1);
+            SELECT [t].[Code], [t].[Rate], [t].[Stamp] FROM [Audited] AS [t] INNER JOIN @inserted0 AS [i] ON [t].[Code] = [i].[Code] WHERE @@ROWCOUNT = 1 AND [t].[Number] = @p0;
             """,
             db.InsertSql<WritesUnitAudited>());
     }

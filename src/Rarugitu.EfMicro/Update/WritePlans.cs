@@ -54,6 +54,7 @@ internal sealed class InsertPlan(
     IReadOnlyList<ColumnExpression> valueColumns,
     IReadOnlyList<IProperty> returning,
     IReadOnlyList<ColumnExpression> returningColumns,
+    IReadOnlyList<ColumnExpression> keyColumns,
     bool hasTriggers)
 {
     public GeneratedSql Sql { get; } = sql;
@@ -72,6 +73,8 @@ internal sealed class InsertPlan(
 
     public IReadOnlyList<ColumnExpression> ReturningColumns { get; } = returningColumns;
 
+    public IReadOnlyList<ColumnExpression> KeyColumns { get; } = keyColumns;
+
     public bool HasTriggers { get; } = hasTriggers;
 
     /// <summary>Whether some property gets a client-generated value (a version 7 Guid, MAP-10).</summary>
@@ -82,6 +85,9 @@ internal sealed class InsertPlan(
     /// the ADO.NET rows-affected value (W-13).
     /// </summary>
     public bool SelectsRowCount { get; init; }
+
+    /// <summary>Whether the generated values are read back with a second statement, so the insert needs a transaction (WRT-7).</summary>
+    public bool ReadsBackSeparately { get; init; }
 }
 
 /// <summary>A parameter whose value is read from the entity.</summary>
@@ -112,4 +118,7 @@ internal sealed class KeyedWritePlan
 
     /// <summary>Whether the command selects its own row count (SQL Server tables with triggers, WRT-7).</summary>
     public required bool SelectsRowCount { get; init; }
+
+    /// <summary>Whether the generated values are read back with a second statement, so the update needs a transaction (WRT-7).</summary>
+    public required bool ReadsBackSeparately { get; init; }
 }

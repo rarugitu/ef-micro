@@ -51,6 +51,13 @@ public abstract class UpdateSqlGenerator
     /// </summary>
     public virtual bool SelectsRowCount(SqlCommandExpression command) => false;
 
+    /// <summary>
+    /// Whether the rendered <paramref name="command"/> reads the generated values back with a second statement (SQL Server
+    /// tables with triggers, WRT-7). Such a command runs in a transaction, so no other writer can change the row between
+    /// the two statements and have its row version taken for this write's.
+    /// </summary>
+    public virtual bool ReadsBackSeparately(SqlCommandExpression command) => false;
+
     public virtual GeneratedSql Generate(UpdateCommand command)
     {
         var context = new RenderContext(CreateQuerySqlGenerator());

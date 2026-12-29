@@ -268,7 +268,7 @@ An error that names a part of a query shows its text, date, `Guid`, `decimal` an
 |---|---|
 | `ExecuteUpdateAsync`/`ExecuteDeleteAsync` fail in the database. | `MicroUpdateException`, provider exception as `InnerException`, provider text in the message only with sensitive data logging. |
 | An insert fails with a NOT NULL violation on a key EF Micro treats as store-generated. | The `MicroUpdateException` message says the value is not sent and suggests `[DatabaseGenerated(DatabaseGeneratedOption.None)]` or `ValueGeneratedNever()`. |
-| An insert affects no row (a trigger or rule skipped it), or the driver reports a negative row count. | `MicroUpdateException`; a failed range is rolled back. `EntityIndex` names the entity when the provider tells which statement failed. |
+| An insert affects no row (a trigger or rule skipped it), or the driver reports a negative row count. | `MicroUpdateException` (a row skipped by a SQL Server `INSTEAD OF` trigger is noticed only when values are read back); a failed range is rolled back. `EntityIndex` names the entity when the provider tells which statement failed. |
 | A write, `ExecuteUpdateAsync` or `ExecuteDeleteAsync` on a keyless entity type. | Thrown before any SQL is sent (MAP-8). |
 | `UpdateAsync`/`DeleteAsync` affect no row. | `MicroConcurrencyException`; key values are on `KeyValues` and in the message only with sensitive data logging. |
 

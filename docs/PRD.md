@@ -287,13 +287,13 @@ Priority: **Must** (ships in 1.0), **Should** (planned for 1.0, can slip to 1.x)
 
 | ID | Requirement | Priority |
 |---|---|---|
-| WRT-1 | `InsertAsync(entity)` inserts one row right away and writes store-generated values (identity, defaults, computed columns, rowversion) back into the instance in the same round trip (`OUTPUT` / `RETURNING`). Values of store-generated properties are never sent, even when the entity holds one (MAP-10). An insert that affects no row (a trigger or rule skipped it) throws `MicroUpdateException`. | Must |
+| WRT-1 | `InsertAsync(entity)` inserts one row right away and writes store-generated values (identity, defaults, computed columns, rowversion) back into the instance in the same round trip (`OUTPUT` / `RETURNING`). Values of store-generated properties are never sent, even when the entity holds one (MAP-10). An insert that affects no row (a trigger or rule skipped it) throws `MicroUpdateException`, except one that a SQL Server `INSTEAD OF` trigger skipped and that reads no values back. | Must |
 | WRT-2 | `InsertRangeAsync(entities)` uses as few batched statements as the parameter limit and `MaxBatchSize` (default 42 rows per command) allow, writes generated values back, and is atomic as a whole, also inside a `TransactionScope` whose connection does not enlist (`Enlist=false`). When the provider reports which statement failed, `MicroUpdateException.EntityIndex` names the entity. | Must |
 | WRT-3 | `UpdateAsync(entity)` updates every mapped, non-generated column of the row matched by primary key (and by concurrency token, if there is one). It throws `MicroConcurrencyException` when 0 rows are affected, as EF does. Columns generated on add are never written by `UpdateAsync`. | Must |
 | WRT-4 | `DeleteAsync(entity)` deletes the row matched by key (and token), with the same 0-row rule. | Must |
 | WRT-5 | `ExecuteUpdateAsync`/`ExecuteDeleteAsync` work on any query, using the EF Core 10 setter API (values or expressions), and return the number of rows the statement changed (on SQL Server from `@@ROWCOUNT`, so triggers and `SET NOCOUNT ON` don't change it). Global query filters apply. Setter values that read other tables (navigations) need a query of `Where` and inner joins only: no paging, `DISTINCT`, `GROUP BY` or optional navigations. Database errors are thrown as `MicroUpdateException`. | Must |
 | WRT-6 | **Writes are shallow:** navigation properties are ignored and FK properties must be set. There is no client-side cascade; cascades defined in the database still run. | Must |
-| WRT-7 | On SQL Server tables with triggers, a model flag (`HasTrigger`, as in EF) switches the read-back of generated values to a trigger-safe form. | Must |
+| WRT-7 | On SQL Server tables with triggers, a model flag (`HasTrigger`, as in EF) switches the read-back of generated values to a trigger-safe form, which returns them as the triggers left them. | Must |
 | WRT-8 | ~~Sync counterparts~~. Dropped: write APIs are async-only (decision 2026-12-16). | — |
 | WRT-9 | Partial update by key: `UpdateAsync(entity, e => new { e.Status, e.Total })` writes only the selected columns. | Could |
 
