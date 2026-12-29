@@ -1180,7 +1180,7 @@ internal sealed partial class QueryTranslator
     /// </summary>
     private (SqlExpression Left, SqlExpression Right) TranslateComparisonOperands(Expression left, Expression right)
     {
-        (left, right) = UnwrapEnumConversions(left, right);
+        (left, right) = UnwrapEnumConversions(WithoutLift(left), WithoutLift(right));
         var leftWidened = TranslateWidened(left);
         var rightWidened = TranslateWidened(right);
 
@@ -1198,6 +1198,13 @@ internal sealed partial class QueryTranslator
         var rightSqlValue = rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right);
         return (leftSqlValue, rightSqlValue);
     }
+
+    /// <summary><c>(int)o.Status</c> of <c>(int?)(int)o.Status</c>, which the compiler writes to compare it with an <c>int?</c>.</summary>
+    private static Expression WithoutLift(Expression expression)
+        => expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null, Operand: UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } cast } lift
+           && Nullable.GetUnderlyingType(lift.Type) == cast.Type
+            ? cast
+            : expression;
 
     private enum StoredAs
     {

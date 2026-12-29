@@ -57,6 +57,27 @@ public abstract class EnumCastTests(QexprFixture fixture) : CastTestBase(fixture
     }
 
     [Fact]
+    public async Task An_enum_cast_to_a_number_compares_with_a_captured_nullable_number()
+    {
+        // The compiler lifts the cast enum: (int?)(int)c.TextState == number.
+        foreach (var number in new int?[] { 1, 0, null, 77 })
+        {
+            await SameRowsAsync(
+                c => (int)c.State == number,
+                c => (int)c.State != number,
+                c => number == (int)c.Level,
+                c => (int)c.Level < number,
+                c => (int)c.TextState == number,
+                c => number == (int)c.TextState,
+                c => (int)c.TextState != number,
+                c => (int?)c.OptTextState == number,
+                c => (int?)c.OptTextState != number);
+        }
+
+        await SameRowsAsync(c => (int)c.TextState == (int?)1, c => (int)c.Level == c.OptRank, c => (int)c.Level != c.OptRank);
+    }
+
+    [Fact]
     public async Task An_enum_cast_to_a_number_computes_as_that_number()
     {
         var (two, half, huge) = (2.0, 0.5m, 4294967297L);
