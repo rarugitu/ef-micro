@@ -2470,7 +2470,9 @@ internal sealed partial class QueryTranslator
             select = select.WithOrderings([]);
         }
 
-        if (!SqlNullability.IsNullable(item) && !SqlNullability.IsNullable(scalar.Sql) && item.TypeMapping?.Converter is null)
+        // A condition or a bit is not comparable with a boolean stored as 0/1: Equal below compares both as conditions.
+        var isMixedBoolean = IsBooleanType(item.Type) && item.TypeMapping is not null && scalar.Sql.TypeMapping?.Converter is not null;
+        if (!SqlNullability.IsNullable(item) && !SqlNullability.IsNullable(scalar.Sql) && item.TypeMapping?.Converter is null && !isMixedBoolean)
         {
             var mapped = Sql.ApplyTypeMapping(item, scalar.Sql.TypeMapping)!;
             return Sql.In(mapped, select.WithProjections([new ProjectionExpression(Sql.ApplyDefaultTypeMapping(scalar.Sql), string.Empty)]).WithAlias(null).WithTags([]));

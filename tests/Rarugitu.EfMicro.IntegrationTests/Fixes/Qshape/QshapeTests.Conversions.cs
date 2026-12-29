@@ -92,4 +92,12 @@ public abstract partial class QshapeTests
         await AssertSameAsLinqAsync(r => r.Stored.Select(s => new { s.Id, V = s.Flag ? s.Cents : 1.5m, W = s.OptNumber ?? kind }));
         await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Select(x => x.Cents).Contains(cents)).Select(s => s.Id));
     }
+
+    [Fact]
+    public async Task Contains_compares_booleans_of_different_conversions_as_conditions()
+    {
+        await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Where(x => x.Id == 3).Select(x => x.Inverted).Contains(s.Flag)).Select(s => s.Id));
+        await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Where(x => x.Id == 3).Select(x => x.Flag).Contains(s.Inverted)).Select(s => s.Id));
+        await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Where(x => x.Id == s.Id).Select(x => x.Inverted).Contains(true)).Select(s => s.Id));
+    }
 }
