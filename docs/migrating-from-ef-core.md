@@ -130,7 +130,7 @@ Not available now:
 - Classes with a constructor that takes parameters are never applied automatically: apply them yourself (`modelBuilder.ApplyConfiguration(new OrderConfig(this))`).
 - When a context applies a configuration class to an entity type itself, no class is applied automatically to that entity type in that context. A base context's `OnModelCreating` counts only when the overrides call `base.OnModelCreating`.
 - Classes are applied in ordinal order of their full names; `OnModelCreating` runs last and wins.
-- Classes in other projects, and classes the generator can't create (abstract, generic, private, `file`-local, or without a parameterless constructor), are not applied automatically either. Analyzer EFM1007 reports the ones your project doesn't apply. A generic context whose sets use a type parameter gets EFM1011. A context derived from a context in another project doesn't get the classes, or the query filters, applied to its base context (EFM1013).
+- Classes in other projects, and classes the generator can't create (abstract, generic, private, `file`-local, or without a parameterless constructor), are not applied automatically either. Analyzer EFM1007 reports the ones your project doesn't apply. A generic context whose sets use a type parameter gets EFM1011. A context derived from a context in another project doesn't get the classes, or the query filters, applied to its base context; that is a build error ([EFM1013](diagnostics.md#efm1013)).
 
 Details: [diagnostics.md](diagnostics.md#efm1007).
 

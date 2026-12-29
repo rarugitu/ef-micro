@@ -18,7 +18,7 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1010](#efm1010) | Info | Type from another assembly is mapped partly by reflection |
 | [EFM1011](#efm1011) | Warning | Configuration classes are not applied to entity types bound to a context's type parameter |
 | [EFM1012](#efm1012) | Error | Query runs code on the client |
-| [EFM1013](#efm1013) | Warning | Configuration classes of a base context in another assembly are not applied |
+| [EFM1013](#efm1013) | Error | Configuration classes of a base context in another assembly are not applied |
 
 Errors and warnings that appear only at run time are listed in [Runtime errors and warnings](#runtime-errors-and-warnings).
 
@@ -188,7 +188,7 @@ A third-party provider (PRV-3) may translate more members than PostgreSQL and SQ
 
 ## EFM1013
 
-**Configuration classes of a base context in another assembly are not applied** (Warning, MAP-3).
+**Configuration classes of a base context in another assembly are not applied** (Error, MAP-3).
 
 ```csharp
 // Project Shop
@@ -202,12 +202,14 @@ public class ShopDb : MicroContext { public MicroSet<Order> Orders { get; set; }
 public class TestShopDb : ShopDb;   // EFM1013: reads the table Orders, without the tenant filter
 ```
 
-The generator applies configuration classes only to the contexts of the project that declares them. A context derived in another project inherits the sets and `OnModelCreating`, but not these classes. Whatever they set is missing from its model, **including query filters**: such a context reads the rows of every tenant. The warning names the classes. To fix it, do one of these:
+The generator applies configuration classes only to the contexts of the project that declares them. A context derived in another project inherits the sets and `OnModelCreating`, but not these classes. Whatever they set is missing from its model, **including query filters**: such a context reads the rows of every tenant, so this fails the build. The error names the classes. To fix it, do one of these:
 
 - Apply them in the base context's `OnModelCreating`: `modelBuilder.ApplyConfiguration(new OrderConfig())`. They are then no longer applied automatically to the base context, and derived contexts inherit them when their `OnModelCreating`, if any, calls `base.OnModelCreating(modelBuilder)`.
-- Apply them in the derived context's `OnModelCreating`. The warning stops for an entity type once the project applies any configuration class to it by hand for that context.
+- Apply them in the derived context's `OnModelCreating`. The error stops for an entity type once the project applies any configuration class to it by hand for that context.
 
-The project of the base context records in its generated code which classes were applied, so the warning needs that project to be built with this version of EF Micro or a later one. There is no warning when the derived context's project passes a `ModelBuilder` or `EntityTypeBuilder<T>` to a method of the base context's assembly, which may apply them, or for contexts that exist only at run time, such as a mocking proxy of a context: these don't get the classes either.
+The project of the base context records in its generated code which classes were applied, so the check needs that project to be built with this version of EF Micro or a later one. There is no error when the derived context's project passes a `ModelBuilder` or `EntityTypeBuilder<T>` to a method of the base context's assembly, which may apply them, or for contexts that exist only at run time, such as a mocking proxy of a context: these don't get the classes either.
+
+When the context should go without the classes (an administration tool that reads every tenant), allow it where the context is declared, with the reason: `#pragma warning disable EFM1013`. For a whole project, set `dotnet_diagnostic.EFM1013.severity = warning` in `.editorconfig`. Neither changes the model: the classes stay unapplied.
 
 ## Runtime errors and warnings
 

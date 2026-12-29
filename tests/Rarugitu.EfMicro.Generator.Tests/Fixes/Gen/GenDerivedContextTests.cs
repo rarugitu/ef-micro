@@ -111,7 +111,7 @@ public sealed class GenDerivedContextTests
             kind);
 
         Assert.Equal(3, diagnostics.Length);
-        Assert.All(diagnostics, d => Assert.Equal(DiagnosticSeverity.Warning, d.Severity));
+        Assert.All(diagnostics, d => Assert.Equal(DiagnosticSeverity.Error, d.Severity));
         Assert.Contains("'TestDb' derives from 'GenDerivedApp.AppDb' in the assembly 'GenDerived.App'", diagnostics[0].GetMessage(), StringComparison.Ordinal);
         Assert.Contains("they set: GenDerivedApp.DocConfiguration. Apply", diagnostics[0].GetMessage(), StringComparison.Ordinal);
         Assert.Contains("they set: GenDerivedApp.DocConfiguration. Apply", diagnostics[1].GetMessage(), StringComparison.Ordinal);
@@ -125,4 +125,19 @@ public sealed class GenDerivedContextTests
     [InlineData("public class OwnDb : MicroContext { public MicroSet<Doc> Docs { get; set; } = null!; }")]
     public async Task EFM1013_not_reported_when_nothing_is_lost_or_the_classes_may_be_applied_by_hand(string source)
         => Assert.Empty(await Analyze(source));
+
+    [Fact]
+    public async Task EFM1013_can_be_allowed_for_one_context()
+    {
+        var diagnostics = await Analyze(
+            """
+            #pragma warning disable EFM1013 // reads every tenant on purpose
+            public class AdminDb : AppDb;
+            #pragma warning restore EFM1013
+
+            public class TestDb : AppDb;
+            """);
+
+        Assert.Contains("'TestDb'", Assert.Single(diagnostics, d => !d.IsSuppressed).GetMessage(), StringComparison.Ordinal);
+    }
 }
