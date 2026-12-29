@@ -178,7 +178,7 @@ Not reported, because nothing is computed for each row on the client:
 - code that does not depend on a row (`Format(5)`, `DateTime.Now`): it runs once, before the query, and its value is sent as a parameter;
 - code whose value the rest of the query does not read.
 
-Code in a delegate that the projection creates (`new Lazy<string>(() => Shout(o.Name))`) counts like code next to it. The delegate can run after the query: it has the values of its row.
+Code in a delegate that the projection creates (`new Lazy<string>(() => Shout(o.Name))`) counts like code next to it. The delegate can run after the query: it has the values of its row, and the navigations that an `Include` loads. One that reads another navigation is an error.
 
 **The run time checks every query**, before any SQL is sent, because the build can't see everything: expressions held in variables, methods that take or return an `IQueryable`, `Ignore()` and value converters, computed properties of types from other assemblies, and members that only one provider translates (such as `TrimStart('a')`, which SQL Server lacks). Delegates are the exception: `Where(isLarge)` is LINQ to Objects, which EF Micro never sees, so only the build reports it. A condition, sort key or group aggregate without a translation always throws, whatever is allowed.
 

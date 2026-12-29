@@ -44,6 +44,20 @@ public sealed class InfraClientDelegateTests
         Assert.StartsWith("SELECT", db.Authors.Select(a => new Holder { Name = a.Name, Transform = s => Shout(s) }).ToQueryString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void A_delegate_cannot_read_a_navigation_that_is_not_loaded()
+    {
+        using var db = LibraryContexts.Npgsql();
+        var authors = db.Authors.AllowClientEvaluation();
+
+        var list = Assert.Throws<InvalidOperationException>(() => authors.Select(a => new Lazy<int>(() => a.Books.Count)).ToQueryString());
+        var reference = Assert.Throws<InvalidOperationException>(() => db.Books.Select(b => new Lazy<Author>(() => b.Author!)).ToQueryString());
+
+        Assert.Contains("the navigation 'Books', which is not loaded. Load it with Include", list.Message, StringComparison.Ordinal);
+        Assert.Contains("the navigation 'Author', which is not loaded. Load it with Include", reference.Message, StringComparison.Ordinal);
+        Assert.Contains("\"Books\"", authors.Include(a => a.Books).Select(a => new Lazy<int>(() => a.Books.Count)).ToQueryString(), StringComparison.Ordinal);
+    }
+
     private static void Check<T>(LibraryContext db, Expression<Func<Author, T>> projection, string code)
     {
         var error = Assert.Throws<InvalidOperationException>(() => db.Authors.Select(projection).ToQueryString());

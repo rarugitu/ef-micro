@@ -606,8 +606,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Remaps the columns a correlated inner query reads from the outer query into the outer derived table.</summary>
@@ -711,8 +709,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     internal static IEnumerable<IProperty> AllProperties(ITypeBase type)
@@ -748,8 +744,6 @@ internal sealed partial class QueryTranslator
             };
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Copies a projection for a copy of its query: later joins to one of them do not show up in the other.</summary>
@@ -779,8 +773,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>
@@ -807,8 +799,6 @@ internal sealed partial class QueryTranslator
         private static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Whether a projection loads collections (collection projections or collection Includes).</summary>
@@ -839,8 +829,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>

@@ -185,7 +185,10 @@ internal sealed class PlanCompiler
         => method.Name == nameof(ValueTuple.Create)
            && (method.DeclaringType == typeof(ValueTuple) || method.DeclaringType == typeof(Tuple) || method.DeclaringType == typeof(KeyValuePair));
 
-    /// <summary>Finds the outermost client code in the body of a delegate that reads the row.</summary>
+    /// <summary>
+    /// Finds the outermost client code in the body of a delegate that reads the row. The delegate has the entity as it was
+    /// loaded, so a navigation that no Include loads would be empty there: that is an error.
+    /// </summary>
     private sealed class DelegateCodeFinder(List<Expression> found) : ExpressionVisitor
     {
         private bool _readsRow;
@@ -195,6 +198,15 @@ internal sealed class PlanCompiler
             if (node is null)
             {
                 return null;
+            }
+
+            if (node is MemberExpression { Expression: { } entity } member && LoadedWith(entity) is var (type, includes)
+                && type.FindNavigation(member.Member.Name) is { } navigation && !includes.Children.Exists(c => ReferenceEquals(c.Navigation, navigation)))
+            {
+                throw TranslationErrors.Untranslatable(
+                    node,
+                    $"a delegate in the projection reads the navigation '{navigation.Name}', which is not loaded.",
+                    "Load it with Include, or read it in the projection outside the delegate.");
             }
 
             var outer = _readsRow;
@@ -212,6 +224,17 @@ internal sealed class PlanCompiler
         }
 
         protected override Expression VisitExtension(Expression node) => node;
+
+        /// <summary>The type of an entity of the row, and the navigations loaded with it.</summary>
+        private static (IEntityType Type, IncludeNode Includes)? LoadedWith(Expression node)
+            => node switch
+            {
+                EntityBinding entity => (entity.EntityType, entity.Includes),
+                MemberExpression { Expression: { } instance } member when LoadedWith(instance) is var (_, includes)
+                    && includes.Children.Find(c => c.Navigation!.Name == member.Member.Name) is { Navigation.IsCollection: false } include
+                    => (include.Navigation.TargetEntityType, include),
+                _ => null,
+            };
 
         /// <summary>A mapped property of the row's entity: a value that was read, although a member access is left to read it.</summary>
         private static bool IsColumn(Expression node)
