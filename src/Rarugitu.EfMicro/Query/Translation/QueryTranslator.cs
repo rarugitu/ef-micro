@@ -641,8 +641,17 @@ internal sealed partial class QueryTranslator
 
         // A join applies to the outer query's result rows: after paging, DISTINCT, GROUP BY or a set operation those
         // rows only exist as a derived table (Q-1). RIGHT JOIN keeps every inner row, so it also needs the outer
-        // query's filters and joins inside the derived table.
-        if (!outer.CanAddJoins || (joinType == JoinType.Right && (outer.Select.Predicate is not null || outer.Select.Tables.Count > 1)))
+        // query's filters, joins and computed values (a missing row is null, not s ?? "none") inside the derived table.
+        if (joinType == JoinType.Right)
+        {
+            ProjectConstant(outer);
+            if (!outer.CanAddJoins || outer.Select.Predicate is not null || outer.Select.Tables.Count > 1 || !IsNullWithoutMatch(outer.Projection, outer.Select.Tables[0]))
+            {
+                outer = Pushdown(outer);
+                outer.Projection = NullWhenMissing(outer);
+            }
+        }
+        else if (!outer.CanAddJoins)
         {
             outer = Pushdown(outer);
         }
@@ -654,7 +663,12 @@ internal sealed partial class QueryTranslator
             return JoinKeyPredicate(outerKey, innerKey, call);
         });
 
-        var outerProjection = joinType == JoinType.Right ? MakeNullable(outer.Projection) : outer.Projection;
+        var outerProjection = joinType == JoinType.Right ? DefaultWhenMissing(MakeNullable(outer.Projection)) : outer.Projection;
+        if (joinType == JoinType.Left)
+        {
+            innerProjection = DefaultWhenMissing(innerProjection);
+        }
+
         outer.Projection = TranslateProjection(Bind(resultSelector, outerProjection, innerProjection));
         return outer;
     }
