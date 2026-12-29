@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Rarugitu.EfMicro.Metadata.Conventions;
 
 namespace Rarugitu.EfMicro.Metadata;
 
@@ -34,6 +35,12 @@ public abstract class ValueConverter
     /// <summary>The conversion from the provider as an expression, when available (generated and typed converters).</summary>
     public virtual LambdaExpression? ConvertFromProviderLambda => null;
 
+    /// <summary>
+    /// Whether the converter stores an enum as its number in a numeric type, so SQL can compute with the stored value as
+    /// C# does with the cast enum. Only conversions whose stored value is known to be the number say so.
+    /// </summary>
+    internal virtual bool StoresEnumNumber => false;
+
     /// <summary>Returns a converter that applies this converter and then <paramref name="inner"/> (model → this → inner).</summary>
     public ValueConverter ComposeWith(ValueConverter inner) => new CompositeValueConverter(this, inner);
 
@@ -44,7 +51,10 @@ public abstract class ValueConverter
         {
             ConvertToProvider = v => v is null ? null : inner.ConvertToProvider(outer.ConvertToProvider(v));
             ConvertFromProvider = v => v is null ? null : outer.ConvertFromProvider(inner.ConvertFromProvider(v));
+            StoresEnumNumber = outer.StoresEnumNumber && inner is RuntimeConverters.CastingConverter && BuiltInConverterFactory.IsNumeric(inner.ProviderClrType);
         }
+
+        internal override bool StoresEnumNumber { get; }
 
         public override Func<object?, object?> ConvertToProvider { get; }
 
@@ -78,6 +88,11 @@ public class ValueConverter<TModel, TProvider> : ValueConverter
     public override LambdaExpression ConvertToProviderLambda => ConvertToProviderExpression;
 
     public override LambdaExpression ConvertFromProviderLambda => ConvertFromProviderExpression;
+
+    /// <summary>True for <c>HasConversion(v => (int)v, v => (Status)v)</c>.</summary>
+    internal override bool StoresEnumNumber
+        => ModelClrType.IsEnum && BuiltInConverterFactory.IsNumeric(ProviderClrType)
+           && ConvertToProviderExpression.Body is UnaryExpression { NodeType: ExpressionType.Convert, Method: null, Operand: ParameterExpression };
 
     /// <summary>The compiled typed conversion to the provider (interpreted under NativeAOT).</summary>
     public Func<TModel, TProvider> ConvertToProviderTyped => _toProvider ??= ConvertToProviderExpression.Compile(preferInterpretation: !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled);

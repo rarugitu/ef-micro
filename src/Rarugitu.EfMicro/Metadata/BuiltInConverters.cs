@@ -29,7 +29,10 @@ public sealed class EnumToNumberConverter<TEnum, TNumber>() : ValueConverter<TEn
     v => (TNumber)Convert.ChangeType(v, typeof(TNumber), CultureInfo.InvariantCulture),
     v => (TEnum)Enum.ToObject(typeof(TEnum), v!))
     where TEnum : struct, Enum
-    where TNumber : struct;
+    where TNumber : struct
+{
+    internal override bool StoresEnumNumber => true;
+}
 
 /// <summary>Stores a <see cref="Guid"/> as a string in the "D" format (VAL-4).</summary>
 public sealed class GuidToStringConverter() : ValueConverter<Guid, string>(

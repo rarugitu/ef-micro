@@ -505,9 +505,8 @@ internal sealed partial class QueryTranslator
         }
         else
         {
-            var (leftOperand, rightOperand) = UnwrapEnumConversions(binary.Left, binary.Right);
-            leftSql = TranslateSql(leftOperand);
-            rightSql = TranslateSql(rightOperand);
+            leftSql = TranslateSql(binary.Left);
+            rightSql = TranslateSql(binary.Right);
         }
 
         if (binary.NodeType is ExpressionType.Add && binary.Type == typeof(string))
@@ -521,14 +520,9 @@ internal sealed partial class QueryTranslator
             return TranslateDateArithmetic(binary, leftSql, rightSql);
         }
 
-        if (binary.NodeType is ExpressionType.And or ExpressionType.Or or ExpressionType.ExclusiveOr
-            && (IsStoredAsNonInteger(leftSql) || IsStoredAsNonInteger(rightSql)))
+        if (binary.NodeType is ExpressionType.And or ExpressionType.Or or ExpressionType.ExclusiveOr)
         {
-            // M-12: e.g. (o.Flags & Flags.Gift) != 0 on flags stored as text would reach the database as text & text.
-            throw TranslationErrors.Untranslatable(
-                binary,
-                "a bitwise operator cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
-                "Store the flags as a number (the default for enums), or compare whole values with == or Contains.");
+            RequireIntegerStores(leftSql, rightSql, binary);
         }
 
         if (binary.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
@@ -736,11 +730,12 @@ internal sealed partial class QueryTranslator
     private SqlExpression EnumName(SqlExpression operand, Type enumType, Expression origin)
     {
         var stringMapping = _context.SqlFactory.TypeMappingSource.GetMapping(typeof(string));
+        operand = Sql.ApplyDefaultTypeMapping(operand); // c ? Status.New : Status.Paid, a captured enum
         switch (operand.TypeMapping?.Converter)
         {
             case Metadata.Conventions.RuntimeConverters.EnumToStringConverter:
                 return Sql.Convert(operand, typeof(string), stringMapping);
-            case Metadata.Conventions.RuntimeConverters.EnumToUnderlyingConverter when !enumType.IsDefined(typeof(FlagsAttribute), inherit: false):
+            case { StoresEnumNumber: true } when !enumType.IsDefined(typeof(FlagsAttribute), inherit: false):
             {
                 var clauses = new List<CaseWhenClause>();
                 var seen = new HashSet<object>();
@@ -771,46 +766,185 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// C# compiles <c>o.Status == OrderStatus.Paid</c> as <c>(int)o.Status == 2</c>. Undo that so the comparison uses
-    /// the enum property's mapping (and its converter, e.g. enum-to-string).
+    /// the enum property's mapping (and its converter, e.g. enum-to-string), when both sides are values of one enum. Other
+    /// operands stay numbers: <c>(int)o.Level == 257</c> is false for every value of a <c>byte</c> enum.
     /// </summary>
     private static (Expression Left, Expression Right) UnwrapEnumConversions(Expression left, Expression right)
     {
-        if (UnwrapEnum(left) is { } leftEnum)
+        switch (UnwrapEnum(left), UnwrapEnum(right))
         {
-            if (UnwrapEnum(right) is { } rightEnum)
-            {
-                return (leftEnum, rightEnum);
-            }
-
-            if (right is ConstantExpression constant)
-            {
-                return (leftEnum, ToEnumConstant(constant, leftEnum.Type));
-            }
-
-            if (right is QueryParameterExpression parameter)
-            {
-                return (leftEnum, new QueryParameterExpression(parameter.Name, parameter.Type));
-            }
+            case ({ } leftEnum, { } rightEnum):
+                return (Nullable.GetUnderlyingType(leftEnum.Type) ?? leftEnum.Type) == (Nullable.GetUnderlyingType(rightEnum.Type) ?? rightEnum.Type)
+                    ? (leftEnum, rightEnum)
+                    : (left, right);
+            case ({ } leftEnum, null) when ToEnumConstant(right, leftEnum.Type) is { } constant:
+                return (leftEnum, constant);
+            case (null, { } rightEnum) when ToEnumConstant(left, rightEnum.Type) is { } constant:
+                return (constant, rightEnum);
+            default:
+                return (left, right);
         }
-        else if (UnwrapEnum(right) is { } rightEnum2 && left is ConstantExpression leftConstant)
-        {
-            return (ToEnumConstant(leftConstant, rightEnum2.Type), rightEnum2);
-        }
-
-        return (left, right);
     }
 
+    /// <summary>The enum operand of a cast that keeps its value: to the underlying type or a wider number.</summary>
     private static Expression? UnwrapEnum(Expression expression)
-        => expression is UnaryExpression { NodeType: ExpressionType.Convert } convert
-           && (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type).IsEnum
+        => expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert
+           && (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type) is { IsEnum: true } enumType
+           && Enum.GetUnderlyingType(enumType) is var number
+           && (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type) is var target
+           && (target == number || IsWidening(number, target))
             ? convert.Operand
             : null;
 
-    private static ConstantExpression ToEnumConstant(ConstantExpression constant, Type enumType)
+    /// <summary>A literal integer as a value of the enum, or null when it is no literal or the enum's type cannot hold it.</summary>
+    private static ConstantExpression? ToEnumConstant(Expression literal, Type enumType)
     {
-        var underlying = Nullable.GetUnderlyingType(enumType) ?? enumType;
-        return Expression.Constant(constant.Value is null ? null : Enum.ToObject(underlying, constant.Value), enumType);
+        if (!IsLiteral(literal))
+        {
+            return null;
+        }
+
+        var value = literal is ConstantExpression constant ? constant.Value : Evaluate(literal);
+        return value is null
+            ? Expression.Constant(null)
+            : ToEnum(value, Nullable.GetUnderlyingType(enumType) ?? enumType) is { } enumValue ? Expression.Constant(enumValue, enumType) : null;
     }
+
+    /// <summary>An integer (or enum) value as a value of the enum, or null when the enum's type cannot hold it.</summary>
+    private static object? ToEnum(object value, Type enumType)
+    {
+        if (value.GetType() is var type && !type.IsEnum && !IsIntegral(type))
+        {
+            return null;
+        }
+
+        var enumValue = Enum.ToObject(enumType, value);
+        return System.Convert.ToDecimal(enumValue, CultureInfo.InvariantCulture) == System.Convert.ToDecimal(value, CultureInfo.InvariantCulture) ? enumValue : null;
+    }
+
+    /// <summary>
+    /// <c>a &amp; b</c>, <c>a | b</c>, <c>a ^ b</c> and <c>~a</c> of enum values, which C# computes on numbers and casts back
+    /// to the enum: computed in the enum's store type, without casts. Null for other operands.
+    /// </summary>
+    private SqlExpression? TranslateEnumOperator(UnaryExpression convert, Type enumType)
+    {
+        switch (convert.Operand)
+        {
+            case BinaryExpression { NodeType: ExpressionType.And or ExpressionType.Or or ExpressionType.ExclusiveOr } binary
+                when EnumOperand(binary.Left) is { } left && EnumOperand(binary.Right) is { } right:
+            {
+                var (leftSql, rightSql) = (TranslateSql(left), TranslateSql(right));
+                RequireIntegerStores(leftSql, rightSql, binary);
+                var operatorType = binary.NodeType switch
+                {
+                    ExpressionType.And => SqlBinaryOperator.BitwiseAnd,
+                    ExpressionType.Or => SqlBinaryOperator.BitwiseOr,
+                    _ => SqlBinaryOperator.ExclusiveOr,
+                };
+                // A literal of the store type: smallint & 1 would be an int, which the reader cannot read as the enum.
+                var mapping = leftSql.TypeMapping ?? rightSql.TypeMapping ?? MappingFor(convert, enumType);
+                return Sql.MakeBinary(
+                    operatorType,
+                    TypedLiteral(Sql.ApplyTypeMapping(leftSql, mapping)!),
+                    TypedLiteral(Sql.ApplyTypeMapping(rightSql, mapping)!),
+                    convert.Type);
+            }
+
+            case UnaryExpression { NodeType: ExpressionType.Not } not when EnumOperand(not.Operand) is { } operand:
+                return BitwiseNot(not, operand, convert.Type);
+
+            default:
+                return null;
+        }
+
+        Expression? EnumOperand(Expression expression)
+            => UnwrapEnum(expression) is { } operand
+                ? (Nullable.GetUnderlyingType(operand.Type) ?? operand.Type) == enumType ? operand : null
+                : ToEnumConstant(expression, enumType);
+    }
+
+    private static void RequireIntegerStores(SqlExpression left, SqlExpression right, Expression origin)
+    {
+        if (IsStoredAsNonInteger(left) || IsStoredAsNonInteger(right))
+        {
+            // M-12: e.g. (o.Flags & Flags.Gift) != 0 on flags stored as text would reach the database as text & text.
+            throw TranslationErrors.Untranslatable(
+                origin,
+                "a bitwise operator cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                "Store the flags as a number (the default for enums), or compare whole values with == or Contains.");
+        }
+    }
+
+    /// <summary>
+    /// The number of an enum value, typed as the enum's underlying type: from there on it converts, computes and compares
+    /// as a number property. An enum stored in another form has no number in SQL.
+    /// </summary>
+    private SqlExpression EnumNumber(SqlExpression operand, Type enumType, Expression origin)
+    {
+        operand = Sql.ApplyDefaultTypeMapping(operand);
+        if (operand.TypeMapping?.Converter is not { StoresEnumNumber: true })
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the enum '{enumType.Name}' is stored through a value converter (for example as text), so its number cannot be computed in SQL.",
+                "Compare enum values instead of numbers (o.Status == Status.Paid), or store the enum as a number (the default).");
+        }
+
+        var number = Enum.GetUnderlyingType(enumType);
+        return WithMapping(operand, number, MappingFor(origin, number));
+    }
+
+    /// <summary>A number of the enum's underlying type as the enum: the same stored value, read and compared as the enum.</summary>
+    private SqlExpression EnumFromNumber(SqlExpression number, Type type, Type enumType, Expression origin)
+    {
+        number = Sql.ApplyDefaultTypeMapping(number);
+        return WithMapping(
+            number,
+            type,
+            number.TypeMapping is null || ReferenceEquals(number.TypeMapping, MappingFor(origin, Enum.GetUnderlyingType(enumType)))
+                ? MappingFor(origin, enumType)
+                : number.TypeMapping.WithConverter(Metadata.Conventions.RuntimeConverters.EnumToUnderlying(enumType)));
+    }
+
+    /// <summary>The same SQL value under another mapping of its store type, or a CAST when the store types differ.</summary>
+    private SqlExpression WithMapping(SqlExpression sql, Type type, Storage.TypeMapping mapping)
+        => sql.TypeMapping?.ProviderClrType != mapping.ProviderClrType
+            ? Sql.Convert(sql, type, mapping)
+            : sql switch
+            {
+                ColumnExpression column => new ColumnExpression(column.Name, column.TableAlias, type, mapping, column.IsNullable),
+                SqlBinaryExpression binary => new SqlBinaryExpression(binary.OperatorType, binary.Left, binary.Right, type, mapping),
+                SqlUnaryExpression unary => new SqlUnaryExpression(unary.OperatorType, unary.Operand, type, mapping),
+                SqlFunctionExpression function => new SqlFunctionExpression(function.Name, function.Arguments, type, mapping, function.Schema, function.IsBuiltIn, function.IsNullable),
+                SqlTemplateExpression template => new SqlTemplateExpression(template.Template, template.Arguments, type, mapping, template.IsNullable),
+                CaseExpression @case => new CaseExpression(@case.Operand, @case.WhenClauses, @case.ElseResult, type, mapping),
+                ScalarSubqueryExpression subquery => new ScalarSubqueryExpression(subquery.Subquery, type, mapping),
+                _ => Sql.Convert(sql, type, mapping),
+            };
+
+    /// <summary>A captured enum value converted as C# converts it, when the query runs.</summary>
+    private SqlExpression ConvertedEnumParameter(QueryParameterExpression parameter, Type type)
+    {
+        var from = Nullable.GetUnderlyingType(parameter.Type) ?? parameter.Type;
+        var to = Nullable.GetUnderlyingType(type) ?? type;
+        return DerivedParameter(parameter, to.Name, type, v =>
+        {
+            var number = System.Convert.ChangeType(v, Enum.GetUnderlyingType(from), CultureInfo.InvariantCulture);
+            return to.IsEnum ? Enum.ToObject(to, number) : number.GetType() == to ? number : Evaluate(Expression.Convert(Expression.Constant(number), to));
+        });
+    }
+
+    /// <summary>
+    /// A captured number compared with an enum that is not stored as its number: sent as the enum's value, through the
+    /// column's converter.
+    /// </summary>
+    private SqlExpression EnumParameter(QueryParameterExpression parameter, Type enumType)
+        => DerivedParameter(
+            parameter,
+            enumType.Name,
+            enumType,
+            v => ToEnum(v, enumType) ?? throw new InvalidOperationException(
+                $"EF Micro: a number compared with the enum '{enumType.Name}', which is stored through a value converter, is not in the range of the enum's type '{Enum.GetUnderlyingType(enumType).Name}'."));
 
     private SqlExpression TranslateUnary(UnaryExpression unary)
     {
@@ -821,21 +955,7 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Not when unary.Type == typeof(bool?):
                 return Sql.Not(AsCondition(TranslateSql(unary.Operand)));
             case ExpressionType.Not:
-            {
-                // ~x has the store type of x.
-                var operand = Sql.ApplyDefaultTypeMapping(TranslateSql(unary.Operand));
-                if (IsStoredAsNonInteger(operand))
-                {
-                    // M-12: as for & | ^, ~ on flags stored as text (or a value converted to decimal) would reach the
-                    // database as ~text.
-                    throw TranslationErrors.Untranslatable(
-                        unary,
-                        "the bitwise complement operator (~) cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
-                        "Store the value as a number (the default for enums), or compare whole values with == or Contains.");
-                }
-
-                return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, operand, unary.Type, operand.TypeMapping);
-            }
+                return BitwiseNot(unary, unary.Operand, unary.Type);
             case ExpressionType.Negate or ExpressionType.NegateChecked:
                 return Sql.Negate(TranslateSql(unary.Operand));
             case ExpressionType.UnaryPlus or ExpressionType.Quote:
@@ -851,6 +971,23 @@ internal sealed partial class QueryTranslator
             default:
                 throw TranslationErrors.Untranslatable(unary, $"the operator '{unary.NodeType}' is not supported.");
         }
+    }
+
+    private SqlUnaryExpression BitwiseNot(UnaryExpression not, Expression operandExpression, Type type)
+    {
+        // ~x has the store type of x.
+        if (IsStoredAsNonInteger(TranslateSql(UnwrapEnum(operandExpression) ?? operandExpression)))
+        {
+            // M-12: as for & | ^, ~ on flags stored as text (or a value converted to decimal) would reach the
+            // database as ~text.
+            throw TranslationErrors.Untranslatable(
+                not,
+                "the bitwise complement operator (~) cannot be applied to a value stored through a value converter in a non-integer column (e.g. an enum stored as text).",
+                "Store the value as a number (the default for enums), or compare whole values with == or Contains.");
+        }
+
+        var operand = Sql.ApplyDefaultTypeMapping(TranslateSql(operandExpression));
+        return new SqlUnaryExpression(SqlUnaryOperator.BitwiseNot, operand, type, operand.TypeMapping);
     }
 
     private SqlExpression TranslateConvert(UnaryExpression convert)
@@ -870,6 +1007,17 @@ internal sealed partial class QueryTranslator
             return DerivedParameter(parameter, "code", convert.Type, v => System.Convert.ChangeType((int)(char)v, to, CultureInfo.InvariantCulture));
         }
 
+        if (convert.Operand is QueryParameterExpression enumParameter && from.IsEnum && from != to
+            && (to.IsEnum || to == typeof(char) || Metadata.Conventions.BuiltInConverterFactory.IsNumeric(to)))
+        {
+            return ConvertedEnumParameter(enumParameter, convert.Type);
+        }
+
+        if (to.IsEnum && TranslateEnumOperator(convert, to) is { } enumOperator)
+        {
+            return enumOperator;
+        }
+
         return ConvertTranslated(convert, TranslateSql(convert.Operand));
     }
 
@@ -879,19 +1027,44 @@ internal sealed partial class QueryTranslator
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
 
-        // Nullable lifting, boxing and enum <-> underlying conversions do not change the stored value.
-        if (from == to || to == typeof(object) || to.IsAssignableFrom(from)
-            || (from.IsEnum && Enum.GetUnderlyingType(from) == to) || (to.IsEnum && Enum.GetUnderlyingType(to) == from))
+        // Nullable lifting and boxing do not change the stored value.
+        if (from == to || to == typeof(object) || to.IsAssignableFrom(from))
         {
             return operand;
         }
+
+        if (!from.IsEnum && !to.IsEnum)
+        {
+            return ConvertNumber(convert, operand, from, convert.Type);
+        }
+
+        // An enum converts as its number, and a number to the enum as a number of the enum's underlying type.
+        if (from.IsEnum)
+        {
+            operand = EnumNumber(operand, from, convert);
+            from = Enum.GetUnderlyingType(from);
+        }
+
+        if (!to.IsEnum)
+        {
+            return from == to ? operand : ConvertNumber(convert, operand, from, convert.Type);
+        }
+
+        var number = Enum.GetUnderlyingType(to);
+        return EnumFromNumber(from == number ? operand : ConvertNumber(convert, operand, from, number), convert.Type, to, convert);
+    }
+
+    /// <summary>A number (or char) converted to <paramref name="type"/>, another number type or char.</summary>
+    private SqlExpression ConvertNumber(UnaryExpression convert, SqlExpression operand, Type from, Type type)
+    {
+        var to = Nullable.GetUnderlyingType(type) ?? type;
 
         // (char)n: the character with that code (Q-12), not the number's text.
         if (to == typeof(char) && IsIntegral(from)
             && (operand.TypeMapping?.Converter is null
                 || operand.TypeMapping.Converter is Metadata.Conventions.RuntimeConverters.CastingConverter { ProviderClrType: var stored } && IsIntegral(stored)))
         {
-            return Sql.CharFromCode(operand, convert.Type, MappingFor(convert, typeof(char)));
+            return Sql.CharFromCode(operand, type, MappingFor(convert, typeof(char)));
         }
 
         // (int)decimal and (int)double truncate in C# (Q-12); PostgreSQL's CAST rounds.
@@ -909,20 +1082,20 @@ internal sealed partial class QueryTranslator
             {
                 if (Metadata.Conventions.BuiltInConverterFactory.IsNumeric(converter.ProviderClrType))
                 {
-                    return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+                    return Sql.Convert(operand, type, MappingFor(convert, to));
                 }
 
                 if (converter.ModelClrType == typeof(char))
                 {
-                    var code = Sql.CharCode(operand, to == typeof(int) ? convert.Type : typeof(int));
-                    return to == typeof(int) ? code : Sql.Convert(code, convert.Type, MappingFor(convert, to));
+                    var code = Sql.CharCode(operand, to == typeof(int) ? type : typeof(int));
+                    return to == typeof(int) ? code : Sql.Convert(code, type, MappingFor(convert, to));
                 }
             }
 
             throw TranslationErrors.Untranslatable(convert, $"a value-converted property ('{from.Name}') cannot be cast to '{to.Name}' in SQL.");
         }
 
-        return Sql.Convert(operand, convert.Type, MappingFor(convert, to));
+        return Sql.Convert(operand, type, MappingFor(convert, to));
     }
 
     private static bool IsIntegral(Type type)
@@ -938,7 +1111,8 @@ internal sealed partial class QueryTranslator
     /// <c>n.Grade == 'A'</c> is <c>(int)n.Grade == 65</c>); when the column stores its value through a built-in casting
     /// converter (byte in a smallint, char in a one-character string) the comparison is made in the store type instead
     /// (M-1): a numeric store is compared with the other side as a number; a char store with another char column, a
-    /// char parameter or a constant in the char range. Otherwise the conversion is translated as usual.
+    /// char parameter or a constant in the char range. Otherwise the conversion is translated as usual. An enum stored as
+    /// its number is a numeric store too: <c>(int)o.Level &lt; 300</c> compares the column, without a cast.
     /// </summary>
     private (SqlExpression Left, SqlExpression Right) TranslateComparisonOperands(Expression left, Expression right)
     {
@@ -956,9 +1130,17 @@ internal sealed partial class QueryTranslator
             return (leftSql, r.Operand);
         }
 
-        return (
-            leftWidened is { } a ? ConvertTranslated(a.Convert, a.Operand) : TranslateSql(left),
-            rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right));
+        var leftSqlValue = leftWidened is { } a ? ConvertTranslated(a.Convert, a.Operand) : TranslateSql(left);
+        var rightSqlValue = rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right);
+        if (leftSqlValue.TypeMapping?.Converter is { ModelClrType.IsEnum: true } leftStore && rightSqlValue.TypeMapping?.Converter is { ModelClrType.IsEnum: true } rightStore
+            && leftStore.StoresEnumNumber != rightStore.StoresEnumNumber)
+        {
+            throw TranslationErrors.Untranslatable(
+                left,
+                $"the two sides of the comparison store the enum '{leftStore.ModelClrType.Name}' differently (as its number, and through a value converter, for example as text).");
+        }
+
+        return (leftSqlValue, rightSqlValue);
     }
 
     private enum StoredAs
@@ -966,15 +1148,28 @@ internal sealed partial class QueryTranslator
         Other,
         Number,
         CharText,
+
+        /// <summary>An enum stored through a converter in another form than its number.</summary>
+        ConvertedEnum,
     }
 
-    /// <summary>A widening numeric conversion of a translated (non-literal, non-parameter) operand.</summary>
+    /// <summary>A widening numeric conversion of a translated (non-literal, non-parameter) operand; also of an enum.</summary>
     private (UnaryExpression Convert, SqlExpression Operand, StoredAs Store)? TranslateWidened(Expression expression)
     {
-        if (expression is not UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert
+        if (expression is not UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert
             || IsLiteral(convert.Operand)
-            || convert.Operand is QueryParameterExpression
-            || !IsWidening(Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type, Nullable.GetUnderlyingType(convert.Type) ?? convert.Type))
+            || convert.Operand is QueryParameterExpression)
+        {
+            return null;
+        }
+
+        if (UnwrapEnum(convert) is { } enumOperand)
+        {
+            var value = Sql.ApplyDefaultTypeMapping(TranslateSql(enumOperand));
+            return (convert, value, value.TypeMapping?.Converter is { StoresEnumNumber: true } ? StoredAs.Number : StoredAs.ConvertedEnum);
+        }
+
+        if (!IsWidening(Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type, Nullable.GetUnderlyingType(convert.Type) ?? convert.Type))
         {
             return null;
         }
@@ -1009,6 +1204,9 @@ internal sealed partial class QueryTranslator
             case StoredAs.CharText when otherWidened is null && IsLiteral(other) && Evaluate(other) is { } value
                                         && System.Convert.ToInt64(value, CultureInfo.InvariantCulture) is >= char.MinValue and <= char.MaxValue and var code:
                 return new SqlConstantExpression((char)code, typeof(char), null);
+            case StoredAs.ConvertedEnum when (other is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } cast ? cast.Operand : other) is QueryParameterExpression number
+                                             && (Nullable.GetUnderlyingType(number.Type) ?? number.Type) is var numberType && (numberType.IsEnum || IsIntegral(numberType)):
+                return EnumParameter(number, Nullable.GetUnderlyingType(widened.Convert.Operand.Type) ?? widened.Convert.Operand.Type);
             default:
                 return null;
         }

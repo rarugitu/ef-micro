@@ -118,6 +118,12 @@ public abstract class TypeMapping
     public object? ToProviderValue(object? value)
     {
         var providerValue = value is null || Converter is null ? value : Converter.ConvertToProvider(value);
+        if (providerValue is Enum)
+        {
+            // An enum sent as a number (an enum compared with an int column): as a literal it would write its name into the SQL.
+            providerValue = System.Convert.ChangeType(providerValue, Enum.GetUnderlyingType(providerValue.GetType()), CultureInfo.InvariantCulture);
+        }
+
         return providerValue is null ? null : NormalizeProviderValue(providerValue);
     }
 
