@@ -14,7 +14,8 @@ public abstract class CancelledQueryTests(WritesFixFixture fixture) : WritesFixT
     {
         await using var db = new WfxSeedContext(Fixture.UseProvider(new MicroContextOptionsBuilder<WfxSeedContext>()).Options);
 
-        // 32,768 rows: the slowest query takes some milliseconds.
+        // 32,768 rows: every query, also each statement of the split one, takes some milliseconds, so that a cancellation
+        // can arrive while it runs.
         var rows = from a in db.Seeds
                    from b in db.Seeds
                    from c in db.Seeds
@@ -26,7 +27,7 @@ public abstract class CancelledQueryTests(WritesFixFixture fixture) : WritesFixT
             {
                 "list" => rows.ToListAsync(token),
                 "first" => rows.OrderBy(r => r.Sum).ThenBy(r => r.Text).FirstAsync(token),
-                _ => db.Seeds.Include(s => s.Children).AsSplitQuery().ToListAsync(token),
+                _ => db.Seeds.Where(s => rows.Sum(r => r.Sum) > s.Id).Include(s => s.Children).AsSplitQuery().ToListAsync(token),
             };
 
         await RunAsync(Ct);
