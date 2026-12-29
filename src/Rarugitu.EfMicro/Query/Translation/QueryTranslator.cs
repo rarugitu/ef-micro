@@ -1067,7 +1067,7 @@ internal sealed partial class QueryTranslator
             operand2.Select.WithProjections(projections2),
             alias);
         var result = new ShapedQuery(new SelectExpression([], [setOperation]), operand1.Projection);
-        result.Projection = RemapFlattened(operand1.Projection, columns, result);
+        result.Projection = RemapFlattened(operand1.Projection, columns, result, type is SetOperationType.Union or SetOperationType.Concat ? operand2.Projection : null);
         result.Identifier = type == SetOperationType.Concat ? null : columns;
         return result;
     }

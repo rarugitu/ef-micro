@@ -904,11 +904,19 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    /// <summary>Rebuilds a projection flattened by <see cref="Flatten"/> over new columns (in the same order).</summary>
-    private static Expression RemapFlattened(Expression projection, IReadOnlyList<SqlExpression> columns, ShapedQuery owner)
+    /// <summary>
+    /// Rebuilds a projection flattened by <see cref="Flatten"/> over new columns (in the same order).
+    /// <paramref name="other"/> is the second operand of a union: what is missing there can be missing in the result.
+    /// </summary>
+    private static Expression RemapFlattened(Expression projection, IReadOnlyList<SqlExpression> columns, ShapedQuery owner, Expression? other = null)
     {
         var index = 0;
+        var optional = other is null ? null : OptionalValueFinder.Find(other);
+        var next = 0;
         return Rebuild(projection);
+
+        // The second operand has its values in the same places (Flatten checked the shapes).
+        bool IsOptionalInOther() => optional is not null && next < optional.Count && optional[next++];
 
         Expression Rebuild(Expression node)
         {
@@ -924,7 +932,7 @@ internal sealed partial class QueryTranslator
                         map[property] = columns[index++];
                     }
 
-                    return new EntityBinding(entity.EntityType, map, entity.IsNullable, owner) { Includes = entity.Includes };
+                    return new EntityBinding(entity.EntityType, map, IsOptionalInOther() || entity.IsNullable, owner) { Includes = entity.Includes };
                 }
 
                 case ComplexBinding complex:
@@ -935,7 +943,7 @@ internal sealed partial class QueryTranslator
                         map[property] = columns[index++];
                     }
 
-                    return new ComplexBinding(complex.ComplexProperty, map, complex.IsNullable, complex.Type);
+                    return new ComplexBinding(complex.ComplexProperty, map, IsOptionalInOther() || complex.IsNullable, complex.Type);
                 }
 
                 case NewExpression @new:
@@ -956,6 +964,33 @@ internal sealed partial class QueryTranslator
                 default:
                     throw new InvalidOperationException("EF Micro: unexpected projection node.");
             }
+        }
+    }
+
+    /// <summary>Whether each entity and complex value of a projection can be missing, in the order of <see cref="Flatten"/>.</summary>
+    private sealed class OptionalValueFinder : ExpressionVisitor
+    {
+        private readonly List<bool> _optional = [];
+
+        public static List<bool> Find(Expression projection)
+        {
+            var finder = new OptionalValueFinder();
+            finder.Visit(projection);
+            return finder._optional;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is EntityBinding { IsNullable: var missingEntity })
+            {
+                _optional.Add(missingEntity);
+            }
+            else if (node is ComplexBinding { IsNullable: var missingValue })
+            {
+                _optional.Add(missingValue);
+            }
+
+            return node;
         }
     }
 
