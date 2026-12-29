@@ -429,10 +429,12 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// A collection of the query whose <c>Count</c>/<c>Length</c> is a subquery: <c>c.Orders</c>, <c>c.Orders.ToList()</c>,
-    /// <c>c.Orders.Where(...).ToList()</c>.
+    /// <c>c.Orders.Where(...).ToList()</c>, <c>c.Orders.ToArray()</c> (of <see cref="List{T}"/>).
     /// </summary>
     private bool IsCountableCollection(Expression expression)
-        => expression is MethodCallExpression { Method.Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray), Arguments.Count: 1 } call && IsSequenceOperator(call.Method)
+        => expression is MethodCallExpression { Object: { } list } copy && CopiesCollection(copy)
+            ? IsCountableCollection(list)
+            : expression is MethodCallExpression { Method.Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray), Arguments.Count: 1 } call && IsSequenceOperator(call.Method)
             ? IsCollectionChain(call)
             : Resolve(expression) is CollectionNavigationBinding or GroupJoinBinding or CollectionBinding { Terminal: null };
 

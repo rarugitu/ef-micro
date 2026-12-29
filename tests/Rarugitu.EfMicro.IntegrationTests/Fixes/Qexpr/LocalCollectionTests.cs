@@ -56,6 +56,15 @@ public abstract class LocalCollectionTests(QexprFixture fixture) : CastTestBase(
             c => new[] { c.Id, 5 }.Any(x => x == c.Rank));
         await SameValuesAsync(q => q.Select(c => new[] { c.Id, five }.Contains(c.Rank)));
     }
+
+    [Fact]
+    public async Task The_length_of_a_copied_navigation_is_its_count()
+    {
+        await SameRowsAsync(
+            c => c.Items.ToArray().Length == 2,
+            c => c.Items.Where(i => i.Level == QxLevel.Mid).ToArray().Length > 0);
+        await SameValuesAsync(q => q.Select(c => new { c.Id, N = c.Items.ToArray().Length }));
+    }
 }
 
 [Collection(QexprPostgreSqlCollection.Name)]

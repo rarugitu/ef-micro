@@ -44,6 +44,9 @@ internal sealed partial class QueryTranslator
             case MethodCallExpression call when call.Method.DeclaringType == typeof(MicroQueryableExtensions):
                 return TranslateMicroOperator(call);
 
+            case MethodCallExpression { Object: { } list } copy when CopiesCollection(copy):
+                return TranslateSequence(list); // List<T>.ToArray()
+
             case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } convert
                 when convert.Type.IsAssignableFrom(convert.Operand.Type):
                 return TranslateSequence(convert.Operand);
