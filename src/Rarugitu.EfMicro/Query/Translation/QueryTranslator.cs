@@ -491,7 +491,7 @@ internal sealed partial class QueryTranslator
             source = Pushdown(source);
         }
 
-        var sql = TranslatePredicate(Bind(predicate, source.Projection));
+        var sql = BindRow(predicate, source, TranslatePredicate);
         source.Select = source.Select.WithPredicate(Sql.AndAlsoOptional(source.Select.Predicate, Negate(sql)));
         return ScalarResult(Sql.Not(Sql.Exists(AsExistsSubquery(source))), typeof(bool));
     }

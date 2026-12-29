@@ -2565,8 +2565,8 @@ internal sealed partial class QueryTranslator
     {
         var query = TranslateSequence(call);
         // A subquery over another set (db.Customers.First(c => c.Id == o.CustomerId)) attaches to the query of the
-        // outer row it is correlated with.
-        var owner = FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call) ?? _rowOwner
+        // outer row it is correlated with: the innermost one, whose joins can also read the rows around it.
+        var owner = (_rowOwner is { } row && ReadsRowsOf(query, row) ? row : null) ?? FindOwner(call.Arguments[0]) ?? FindCorrelatedOwner(call) ?? _rowOwner
                     ?? throw TranslationErrors.Untranslatable(
                         call,
                         "this single-result subquery is not correlated with the outer query.",
@@ -2581,6 +2581,15 @@ internal sealed partial class QueryTranslator
         pushed.Projection = NullWhenMissing(pushed);
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(JoinType.OuterApply, pushed.Select.Tables[0], null)]);
         return MakeNullable(ReplaceOwner(pushed.Projection, owner));
+    }
+
+    /// <summary>Whether <paramref name="subquery"/> reads a column of a table in the FROM clause of <paramref name="query"/>.</summary>
+    private static bool ReadsRowsOf(ShapedQuery subquery, ShapedQuery query)
+    {
+        var finder = new OuterColumnFinder(AliasesOf(query.Select));
+        finder.Visit(subquery.Select);
+        new ProjectionSqlVisitor(finder).Visit(subquery.Projection);
+        return finder.Found;
     }
 
     /// <summary>
