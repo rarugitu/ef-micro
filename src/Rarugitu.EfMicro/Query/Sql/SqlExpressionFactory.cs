@@ -93,6 +93,17 @@ public class SqlExpressionFactory
         }
     }
 
+    /// <summary>
+    /// <c>left / right</c>. Integers are divided as integers, but a <c>ulong</c> is stored as a decimal: providers must remove
+    /// the fraction there (see <see cref="IsDecimalInteger"/>).
+    /// </summary>
+    protected internal virtual SqlExpression Divide(SqlExpression left, SqlExpression right, Type resultType)
+        => MakeBinary(SqlBinaryOperator.Divide, left, right, resultType);
+
+    /// <summary>Whether a value is a C# integer stored as a decimal (<c>ulong</c>).</summary>
+    protected static bool IsDecimalInteger(SqlExpression value)
+        => (Nullable.GetUnderlyingType(value.Type) ?? value.Type) == typeof(ulong) && value.TypeMapping?.ProviderClrType == typeof(decimal);
+
     public SqlBinaryExpression Equal(SqlExpression left, SqlExpression right) => MakeBinary(SqlBinaryOperator.Equal, left, right);
 
     public SqlBinaryExpression NotEqual(SqlExpression left, SqlExpression right) => MakeBinary(SqlBinaryOperator.NotEqual, left, right);

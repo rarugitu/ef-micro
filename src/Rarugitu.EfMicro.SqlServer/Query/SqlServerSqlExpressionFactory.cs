@@ -52,6 +52,13 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
         return sum.TypeMapping is { } mapping && mapping.ProviderClrType == typeof(float) ? Convert(sum, resultType, mapping) : sum;
     }
 
+    /// <summary>A <c>ulong</c> is a <c>decimal(20,0)</c>, whose quotient has a fraction: <c>ROUND(a / b, 0, 1)</c> truncates it.</summary>
+    protected override SqlExpression Divide(SqlExpression left, SqlExpression right, Type resultType)
+    {
+        var quotient = base.Divide(left, right, resultType);
+        return IsDecimalInteger(quotient) ? Truncate(quotient) : quotient;
+    }
+
     /// <summary>SQL Server has no interval type: <c>datetime2</c> and <c>time</c> do not add or subtract.</summary>
     public override SqlExpression? DateArithmetic(SqlBinaryOperator operatorType, SqlExpression left, SqlExpression right, Type resultType) => null;
 

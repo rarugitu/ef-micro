@@ -572,7 +572,7 @@ internal sealed partial class QueryTranslator
             ExpressionType.Add or ExpressionType.AddChecked => Sql.MakeBinary(SqlBinaryOperator.Add, leftSql, rightSql, binary.Type),
             ExpressionType.Subtract or ExpressionType.SubtractChecked => Sql.MakeBinary(SqlBinaryOperator.Subtract, leftSql, rightSql, binary.Type),
             ExpressionType.Multiply or ExpressionType.MultiplyChecked => Sql.MakeBinary(SqlBinaryOperator.Multiply, leftSql, rightSql, binary.Type),
-            ExpressionType.Divide => Sql.MakeBinary(SqlBinaryOperator.Divide, leftSql, rightSql, binary.Type),
+            ExpressionType.Divide => Sql.Divide(leftSql, rightSql, binary.Type),
             ExpressionType.Modulo => Sql.MakeBinary(SqlBinaryOperator.Modulo, leftSql, rightSql, binary.Type),
             ExpressionType.And => Sql.MakeBinary(SqlBinaryOperator.BitwiseAnd, leftSql, rightSql, binary.Type),
             ExpressionType.Or => Sql.MakeBinary(SqlBinaryOperator.BitwiseOr, leftSql, rightSql, binary.Type),

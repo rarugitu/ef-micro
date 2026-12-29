@@ -5,10 +5,17 @@ using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.PostgreSql.Query;
 
-/// <summary>PostgreSQL's date and time arithmetic, independent of the session's time zone.</summary>
+/// <summary>PostgreSQL's integer division of <c>ulong</c> values, and date and time arithmetic independent of the session's time zone.</summary>
 [Experimental("EFMICRO001")]
 internal sealed class NpgsqlSqlExpressionFactory(TypeMappingSource typeMappingSource) : SqlExpressionFactory(typeMappingSource)
 {
+    /// <summary>A <c>ulong</c> is a <c>numeric(20,0)</c>, whose quotient has a fraction: <c>div(a, b)</c> is the exact integer quotient.</summary>
+    protected override SqlExpression Divide(SqlExpression left, SqlExpression right, Type resultType)
+    {
+        var quotient = MakeBinary(SqlBinaryOperator.Divide, left, right, resultType);
+        return IsDecimalInteger(quotient) ? Function("div", [quotient.Left, quotient.Right], resultType, quotient.TypeMapping) : quotient;
+    }
+
     /// <summary>
     /// Interval arithmetic with .NET's results. <c>date - date</c> is an integer, so <c>date</c> operands are used as
     /// <c>timestamp</c>. The days of an interval are calendar days of the session's time zone when added to a
