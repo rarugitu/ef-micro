@@ -528,7 +528,7 @@ internal sealed partial class QueryTranslator
 
             expression = translator.Sql.ApplyDefaultTypeMapping(expression);
             var name = UniqueName(_names, expression is ColumnExpression c ? c.Name : nameHint ?? "c");
-            Projections.Add(new ProjectionExpression(expression, name));
+            Projections.Add(new ProjectionExpression(translator.TypedNull(expression), name));
             column = new ColumnExpression(name, alias, expression.Type, expression.TypeMapping, SqlNullability.IsNullable(expression));
             _map[expression] = column;
             return column;

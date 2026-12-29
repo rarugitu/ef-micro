@@ -20,4 +20,14 @@ public abstract partial class QshapeTests
     [Fact]
     public Task Optional_struct_on_the_right_side_of_a_union_can_be_null()
         => AssertSameAsLinqAsync(r => r.Items.Where(i => i.Opt != null).Select(i => i.Opt).Concat(r.Items.Select(i => i.Opt)));
+
+    [Fact]
+    public async Task A_NULL_column_of_a_distinct_or_paged_query_has_the_type_of_the_value()
+    {
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, V = (int?)null }).Distinct().Concat(r.Items.Select(i => new { i.Id, V = i.N })));
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, V = i.N }).Union(r.Items.Select(i => new { i.Id, V = (int?)null }).Distinct()));
+        await AssertSameAsLinqAsync(r => r.Items.OrderBy(i => i.Id).Select(i => new { i.Id, V = (int?)null }).Take(2).Concat(r.Items.Select(i => new { i.Id, V = i.N })));
+        await AssertSameAsLinqAsync(r => r.Items.OrderBy(i => i.Id).Select(i => new { i.Id, V = (int?)null }).Take(2).Where(x => x.V != 1));
+        await AssertSameAsLinqAsync(r => r.Items.OrderBy(i => i.Id).Select(i => new { i.G, V = (int?)null }).Take(3).GroupBy(x => x.G).Select(g => new { g.Key, S = g.Sum(x => x.V), M = g.Max(x => x.V) }));
+    }
 }

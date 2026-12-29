@@ -1199,10 +1199,14 @@ internal sealed partial class QueryTranslator
             right = Sql.ApplyTypeMapping(right, mapping)!;
             left = Sql.ApplyDefaultTypeMapping(left);
             right = Sql.ApplyDefaultTypeMapping(right);
-            if (left is SqlConstantExpression { Value: null } && right is SqlConstantExpression { Value: null } && left.TypeMapping is not null)
+            if (operand1.Select.IsDistinct || right is SqlConstantExpression { Value: null })
             {
-                // PostgreSQL gives a column of untyped NULLs the type text, which a further set operation cannot combine.
-                left = Sql.Convert(left, left.Type, left.TypeMapping);
+                left = TypedNull(left);
+            }
+
+            if (operand2.Select.IsDistinct)
+            {
+                right = TypedNull(right);
             }
 
             projections1.Add(new ProjectionExpression(left, name));
@@ -1220,6 +1224,13 @@ internal sealed partial class QueryTranslator
         result.Identifier = type == SetOperationType.Concat ? null : columns;
         return result;
     }
+
+    /// <summary>
+    /// A NULL constant with its type. PostgreSQL gives a derived table's or a DISTINCT query's column of untyped NULLs the
+    /// type text, which nothing around it can combine or compare with another type.
+    /// </summary>
+    private SqlExpression TypedNull(SqlExpression sql)
+        => sql is SqlConstantExpression { Value: null, TypeMapping: { } mapping } ? Sql.Convert(sql, sql.Type, mapping) : sql;
 
     /// <summary>
     /// <paramref name="other"/> with the members of its object initializers in the order of <paramref name="shape"/>: the
