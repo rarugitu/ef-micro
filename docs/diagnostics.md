@@ -242,6 +242,7 @@ An error that names a part of a query shows its text, date, `Guid`, `decimal` an
 | A string method with a `StringComparison` argument. | The database compares with the column's collation. |
 | `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
 | A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | Store the flags as a number, or compare whole values. |
+| Two values stored through different value conversions are compared or combined (a `decimal` stored as hundredths with one stored as is, an enum stored as text with one stored as a number). | Configure the same conversion for both. What counts as the same: [PRD section 11](PRD.md#11-behavioral-differences-from-ef-core). |
 | `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
 | Under NativeAOT: a collection projection of an enum or user struct that the generator did not see (a query expression built at run time) or can't name (nested in a generic type, `[Obsolete(error: true)]`). | Call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup with a type you can name, or project the elements into a class. |

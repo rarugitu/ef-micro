@@ -44,17 +44,23 @@ public abstract class ValueConverter
     /// <summary>Returns a converter that applies this converter and then <paramref name="inner"/> (model → this → inner).</summary>
     public ValueConverter ComposeWith(ValueConverter inner) => new CompositeValueConverter(this, inner);
 
+    /// <summary>The two converters of a <see cref="ComposeWith"/> result.</summary>
+    internal virtual (ValueConverter Outer, ValueConverter Inner)? Composition => null;
+
     private sealed class CompositeValueConverter : ValueConverter
     {
         public CompositeValueConverter(ValueConverter outer, ValueConverter inner)
             : base(outer.ModelClrType, inner.ProviderClrType)
         {
+            Composition = (outer, inner);
             ConvertToProvider = v => v is null || outer.ConvertToProvider(v) is not { } converted ? null : inner.ConvertToProvider(converted);
             ConvertFromProvider = v => v is null ? null : outer.ConvertFromProvider(inner.ConvertFromProvider(v));
             StoresEnumNumber = outer.StoresEnumNumber && inner is RuntimeConverters.CastingConverter && BuiltInConverterFactory.IsNumeric(inner.ProviderClrType);
         }
 
         internal override bool StoresEnumNumber { get; }
+
+        internal override (ValueConverter Outer, ValueConverter Inner)? Composition { get; }
 
         public override Func<object?, object?> ConvertToProvider { get; }
 

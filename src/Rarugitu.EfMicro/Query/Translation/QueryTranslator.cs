@@ -804,6 +804,7 @@ internal sealed partial class QueryTranslator
         SqlExpression? predicate = null;
         for (var i = 0; i < outerParts.Count; i++)
         {
+            CheckSameConversion(outerParts[i], innerParts[i], origin);
             predicate = Sql.AndAlsoOptional(predicate, Sql.Equal(outerParts[i], innerParts[i]));
         }
 
@@ -1187,6 +1188,7 @@ internal sealed partial class QueryTranslator
             var name = UniqueName(names, parts1[i].Name);
             var left = parts1[i].Sql;
             var right = parts2[i].Sql;
+            right = InSameConversion(left, right, call);
             var mapping = left.TypeMapping ?? right.TypeMapping;
             left = Sql.ApplyTypeMapping(left, mapping)!;
             right = Sql.ApplyTypeMapping(right, mapping)!;

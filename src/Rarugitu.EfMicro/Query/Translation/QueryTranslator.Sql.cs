@@ -480,6 +480,7 @@ internal sealed partial class QueryTranslator
                     left = new SqlBinaryExpression(isTrue.OperatorType, isTrue.Left, isTrue.Right, typeof(bool?), isTrue.TypeMapping);
                 }
 
+                right = InSameConversion(left, right, binary);
                 var mapping = left.TypeMapping ?? right.TypeMapping;
                 var (l, r) = (Sql.ApplyTypeMapping(left, mapping), TypedLiteral(Sql.ApplyTypeMapping(right, mapping)));
                 return Sql.Function("COALESCE", [l, r], binary.Type, l.TypeMapping ?? r.TypeMapping, isNullable: SqlNullability.IsNullable(r));
@@ -555,6 +556,11 @@ internal sealed partial class QueryTranslator
         if (binary.NodeType is ExpressionType.Subtract && Is<TimeOnly>(binary.Left))
         {
             throw TranslationErrors.Untranslatable(binary, "the difference of two TimeOnly values counts forward across midnight in C#, but not in SQL.");
+        }
+
+        if (!IsBooleanType(leftSql.Type))
+        {
+            CheckSameConversion(leftSql, rightSql, binary);
         }
 
         return binary.NodeType switch
@@ -1262,7 +1268,7 @@ internal sealed partial class QueryTranslator
         }
 
         var ifTrue = AsValue(TranslateSql(conditional.IfTrue));
-        var ifFalse = AsValue(TranslateSql(conditional.IfFalse));
+        var ifFalse = InSameConversion(ifTrue, AsValue(TranslateSql(conditional.IfFalse)), conditional);
         var mapping = ifTrue.TypeMapping ?? ifFalse.TypeMapping;
         return Sql.Case([new CaseWhenClause(test, TypedLiteral(Sql.ApplyTypeMapping(ifTrue, mapping)!))], TypedLiteral(Sql.ApplyTypeMapping(ifFalse, mapping)!));
     }
@@ -1298,7 +1304,7 @@ internal sealed partial class QueryTranslator
         }
 
         var (leftSql, rightSql) = TranslateComparisonOperands(left, right);
-        return Equal(leftSql, rightSql);
+        return Equal(leftSql, rightSql, origin);
     }
 
     /// <summary>
@@ -1505,7 +1511,7 @@ internal sealed partial class QueryTranslator
                     "Compare keys or properties instead, e.g. o.Customer.Id == customerId.");
         }
 
-        return AndAll(pairs.Select(p => Equal(p.Item1, p.Item2)));
+        return AndAll(pairs.Select(p => Equal(p.Item1, p.Item2, origin)));
     }
 
     private static IEnumerable<SqlExpression> KeyOrAllColumns(EntityBinding entity)
@@ -1579,8 +1585,37 @@ internal sealed partial class QueryTranslator
     private static bool IsNullConstant(Expression expression)
         => expression is ConstantExpression { Value: null } || (expression is UnaryExpression { NodeType: ExpressionType.Convert } convert && IsNullConstant(convert.Operand));
 
-    /// <summary>Scalar equality with C# null semantics.</summary>
-    internal SqlExpression Equal(SqlExpression left, SqlExpression right)
+    /// <summary>
+    /// Throws a translation error for two values stored through different conversions: the database compares and combines
+    /// what is stored, where 250 hundredths are not 250.
+    /// </summary>
+    private void CheckSameConversion(SqlExpression left, SqlExpression right, Expression origin)
+    {
+        if (left.TypeMapping is { } a && right.TypeMapping is { } b && !IsNullConstant(left) && !IsNullConstant(right)
+            && !StoredValueComparer.AreComparable(a, b, _context.Model))
+        {
+            throw TranslationErrors.Untranslatable(
+                origin,
+                $"the two values are stored through different value conversions ({a.StoreType} and {b.StoreType}), so the database cannot compare or combine them.",
+                "Configure the same conversion for both properties, or load the values and combine them on the client.");
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="right"/> to combine with <paramref name="left"/> into one value (a set operation, <c>??</c>, <c>?:</c>),
+    /// which is read as the left side stores it: an enum stored as <c>bigint</c> is cast when the left one is an <c>int</c>.
+    /// </summary>
+    private SqlExpression InSameConversion(SqlExpression left, SqlExpression right, Expression origin)
+    {
+        CheckSameConversion(left, right, origin);
+        return left.TypeMapping is { } stored && right.TypeMapping is { } other && stored.ProviderClrType != other.ProviderClrType
+               && (Nullable.GetUnderlyingType(left.Type) ?? left.Type).IsEnum && !IsNullConstant(right)
+            ? Sql.Convert(right, right.Type, stored)
+            : right;
+    }
+
+    /// <summary>Scalar equality with C# null semantics; with an <paramref name="origin"/>, also checks the conversions.</summary>
+    internal SqlExpression Equal(SqlExpression left, SqlExpression right, Expression? origin = null)
     {
         if (IsNullConstant(right))
         {
@@ -1610,6 +1645,11 @@ internal sealed partial class QueryTranslator
         }
 
         (left, right) = BooleanOperands(left, right);
+        if (origin is not null)
+        {
+            CheckSameConversion(left, right, origin);
+        }
+
         var equal = Sql.Equal(left, right);
         if (!SqlNullability.IsNullable(left) || !SqlNullability.IsNullable(right))
         {
@@ -2354,6 +2394,11 @@ internal sealed partial class QueryTranslator
         if (query.Projection is not ScalarBinding scalar)
         {
             throw TranslationErrors.Untranslatable(origin, "Contains over a subquery needs the subquery to select a single value.", "Select the value to compare, e.g. query.Select(o => o.Id).Contains(id).");
+        }
+
+        if (!IsBooleanType(item.Type))
+        {
+            CheckSameConversion(scalar.Sql, item, origin);
         }
 
         var select = query.Select;

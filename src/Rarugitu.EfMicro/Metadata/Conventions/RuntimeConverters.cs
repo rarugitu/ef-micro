@@ -169,7 +169,7 @@ internal static class BuiltInConverterFactory
         return TimeSpan.Parse(value, c);
     }
 
-    private sealed class Typed(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
+    internal sealed class Typed(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
         : ValueConverter(model, provider)
     {
         public override Func<object?, object?> ConvertToProvider { get; } = to;
