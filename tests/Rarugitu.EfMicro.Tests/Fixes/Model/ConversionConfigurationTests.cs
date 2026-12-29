@@ -56,6 +56,15 @@ public class ConversionConfigurationTests
         Assert.Null(Property<MfConvFlags>(model, "SameType").TypeMapping.Converter);
     }
 
+    [Fact]
+    public void A_Guid_key_with_a_converter_is_generated()
+    {
+        var model = BuildModel(b => b.Entity<MfConvDocument>().Property(d => d.Id).HasConversion<string>());
+
+        var key = Property<MfConvDocument>(model, "Id");
+        Assert.Equal(ValueGenerated.OnAdd, key.ValueGenerated);
+    }
+
     public static TheoryData<ValueConverter> NumberConverters =>
     [
         .. Numbers<byte>(), .. Numbers<sbyte>(), .. Numbers<short>(), .. Numbers<ushort>(), .. Numbers<int>(), .. Numbers<uint>(),

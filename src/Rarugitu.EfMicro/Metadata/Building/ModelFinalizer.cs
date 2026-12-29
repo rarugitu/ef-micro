@@ -1016,7 +1016,8 @@ internal sealed class ModelFinalizer
         {
             valueGenerated = ValueGenerated.OnAddOrUpdate;
         }
-        else if (property.IsPrimaryKey && key?.PropertyList.Count == 1 && !property.IsForeignKey && path.Count == 0 && converter is null
+        else if (property.IsPrimaryKey && key?.PropertyList.Count == 1 && !property.IsForeignKey && path.Count == 0
+                 && (converter is null || clrType == typeof(Guid)) // a Guid is generated here, before it is converted
                  && (clrType == typeof(int) || clrType == typeof(long) || clrType == typeof(short) || clrType == typeof(Guid)))
         {
             valueGenerated = ValueGenerated.OnAdd;

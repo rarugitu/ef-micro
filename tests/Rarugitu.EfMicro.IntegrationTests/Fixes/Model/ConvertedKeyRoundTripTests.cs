@@ -22,6 +22,24 @@ public abstract class ConvertedKeyRoundTripTests(ModelFixture fixture)
         Assert.Equal(part.Id, Assert.Single((await db.Kinds.Include(k => k.Parts).SingleAsync(k => k.Id == MfKindId.Blue, Ct)).Parts).Id);
         Assert.Single(await db.Parts.Where(p => p.KindId == null).ToListAsync(Ct));
     }
+
+    [Fact]
+    public async Task A_converted_Guid_key_is_generated()
+    {
+        await using var db = new MfConvertedKeyDb(fixture.Options<MfConvertedKeyDb>());
+
+        MfTextGuid[] texts = [new() { Name = "a" }, new() { Name = "b" }];
+        MfByteGuid[] bytes = [new() { Name = "a" }, new() { Name = "b" }];
+        for (var i = 0; i < 2; i++)
+        {
+            await db.TextGuids.InsertAsync(texts[i], Ct);
+            await db.ByteGuids.InsertAsync(bytes[i], Ct);
+        }
+
+        Assert.Equal("b", (await db.TextGuids.SingleAsync(g => g.Id == texts[1].Id, Ct)).Name);
+        Assert.Equal("b", (await db.ByteGuids.SingleAsync(g => g.Id == bytes[1].Id, Ct)).Name);
+        Assert.DoesNotContain(Guid.Empty, texts.Select(t => t.Id).Concat(bytes.Select(b => b.Id)));
+    }
 }
 
 [Collection(PostgreSqlModelCollection.Name)]
