@@ -62,7 +62,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 "DateTime" or "DateTimeOffset" or "DateOnly" => !method.IsStatic && count == 1
                     && method.Name is "AddYears" or "AddMonths" or "AddDays" or "AddHours" or "AddMinutes" or "AddSeconds" or "AddMilliseconds",
                 "TimeOnly" => count == 1 && method.Name is "AddHours" or "AddMinutes",
-                "Convert" => count == 1 && method.Parameters[0].Type.SpecialType != SpecialType.System_Char
+                "Convert" => count == 1 && (method.Parameters[0].Type.SpecialType != SpecialType.System_Char || method.Name == "ToString")
                     && method.Name is "ToInt32" or "ToInt64" or "ToInt16" or "ToByte" or "ToDecimal" or "ToDouble" or "ToBoolean" or "ToString",
                 "Guid" => method.Name == "NewGuid",
                 "Enum" => method.Name == "HasFlag",
