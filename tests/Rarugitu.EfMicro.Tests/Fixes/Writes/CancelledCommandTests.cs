@@ -110,6 +110,24 @@ public sealed class CancelledCommandTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => RunAsync(db, "ToList", cancellation.Token));
     }
 
+    [Fact]
+    public async Task A_cancelled_savepoint_of_a_range_in_a_scope_is_an_OperationCanceledException()
+    {
+        // The savepoint of a TransactionScope is a command too (SAVE TRANSACTION).
+        using var cancellation = new CancellationTokenSource();
+        var driverError = SqlError(0);
+        using var db = Context(() =>
+        {
+            cancellation.Cancel();
+            throw driverError;
+        });
+
+        using var scope = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => RunAsync(db, "InsertRange", cancellation.Token));
+
+        Assert.Same(driverError, error.InnerException);
+    }
+
     /// <summary>SqlClient has no public way to create its exception.</summary>
     private static SqlException SqlError(int number)
     {

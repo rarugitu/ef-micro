@@ -593,6 +593,10 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         {
             return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception e) when (CommandCancellation.Explain(e, "a write", Provider, cancellationToken) is { } canceled)
+        {
+            throw canceled;
+        }
         catch (DbException) when (!cancellationToken.IsCancellationRequested)
         {
             // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the transaction be
