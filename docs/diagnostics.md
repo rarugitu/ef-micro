@@ -211,6 +211,8 @@ The project of the base context records in its generated code which classes were
 
 When the context should go without the classes (an administration tool that reads every tenant), allow it where the context is declared, with the reason: `#pragma warning disable EFM1013`. For a whole project, set `dotnet_diagnostic.EFM1013.severity = warning` in `.editorconfig`. Neither changes the model: the classes stay unapplied.
 
+The check looks at the nearest base context in another assembly only. If that context itself lost the classes of its own base context, its project has the error, and a context derived from it is not told about them again. An entity type the derived context leaves out with `Ignore<T>()` still counts; use the pragma there.
+
 ## Runtime errors and warnings
 
 These come from the model builder, the translator and the write pipeline at run time. They are `InvalidOperationException` unless noted; messages start with `EF Micro:` and name what to change.
