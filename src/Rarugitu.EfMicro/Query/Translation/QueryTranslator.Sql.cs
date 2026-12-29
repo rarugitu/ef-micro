@@ -1154,14 +1154,6 @@ internal sealed partial class QueryTranslator
 
         var leftSqlValue = leftWidened is { } a ? ConvertTranslated(a.Convert, a.Operand) : TranslateSql(left);
         var rightSqlValue = rightWidened is { } b ? ConvertTranslated(b.Convert, b.Operand) : TranslateSql(right);
-        if (leftSqlValue.TypeMapping?.Converter is { ModelClrType.IsEnum: true } leftStore && rightSqlValue.TypeMapping?.Converter is { ModelClrType.IsEnum: true } rightStore
-            && leftStore.StoresEnumNumber != rightStore.StoresEnumNumber)
-        {
-            throw TranslationErrors.Untranslatable(
-                left,
-                $"the two sides of the comparison store the enum '{leftStore.ModelClrType.Name}' differently (as its number, and through a value converter, for example as text).");
-        }
-
         return (leftSqlValue, rightSqlValue);
     }
 

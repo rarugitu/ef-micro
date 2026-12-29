@@ -252,7 +252,6 @@ public abstract class EnumCastTests(QexprFixture fixture) : CastTestBase(fixture
             db.Casts.Where(c => (int)c.TextState == c.Rank).Select(c => c.Id),
             db.Casts.Where(c => (double)c.TextState == 0.5).Select(c => c.Id),
             db.Casts.OrderBy(c => (int)c.TextState).Select(c => c.Id),
-            db.Casts.Where(c => c.TextState == c.State).Select(c => c.Id),
         ];
         foreach (var query in queries)
         {

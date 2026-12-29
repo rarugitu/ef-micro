@@ -35,7 +35,7 @@ internal static class StoredValueComparer
            && mapping.Converter switch
            {
                null => true,
-               { ModelClrType.IsEnum: true } converter => BuiltInKind(converter) is not null,
+               { ModelClrType.IsEnum: true } converter => converter.StoresEnumNumber || BuiltInKind(converter) is not null,
                var converter => BuiltInKind(converter) == typeof(CastingConverter<,>),
            };
 
