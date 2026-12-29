@@ -387,9 +387,7 @@ internal sealed partial class QueryTranslator
             // collection.Count / array.Length over a navigation or subquery.
             if (member.Member.Name is "Count" or "Length" && IsSequenceType(member.Expression.Type) && IsCountableCollection(member.Expression))
             {
-                var query = TranslateSequence(member.Expression);
-                var count = Sql.Count(isLong: false);
-                return ToScalarSql(ScalarResult(count, typeof(int), query.Select.WithOrderings([]).WithProjections([])), member);
+                return ToScalarSql(CountRows(TranslateSequence(member.Expression), isLong: false), member);
             }
 
             var resolved = Resolve(member);
@@ -979,11 +977,7 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs:
                 return TranslateConvert(unary);
             case ExpressionType.ArrayLength when IsCountableCollection(unary.Operand):
-            {
-                var query = TranslateSequence(unary.Operand);
-                return ToScalarSql(ScalarResult(Sql.Count(isLong: false), typeof(int), query.Select.WithOrderings([]).WithProjections([])), unary);
-            }
-
+                return ToScalarSql(CountRows(TranslateSequence(unary.Operand), isLong: false), unary);
             default:
                 throw TranslationErrors.Untranslatable(unary, $"the operator '{unary.NodeType}' is not supported.");
         }

@@ -54,8 +54,25 @@ public sealed class QsDb(MicroContextOptions<QsDb> options) : MicroContext(optio
 
     public MicroSet<QsShipper> QsShippers { get; set; } = null!;
 
+    public MicroSet<QsItem> QsItems { get; set; } = null!;
+
+    public MicroSet<QsPart> QsParts { get; set; } = null!;
+
+    public MicroSet<QsDoc> QsDocs { get; set; } = null!;
+
+    public MicroSet<QsPage> QsPages { get; set; } = null!;
+
+    public MicroSet<QsTwin> QsTwins { get; set; } = null!;
+
+    public MicroSet<QsPair> QsPairs { get; set; } = null!;
+
+    public MicroSet<QsStored> QsStored { get; set; } = null!;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
-        => modelBuilder.Entity<QsOrder>().Property(o => o.Total).HasPrecision(18, 2);
+    {
+        modelBuilder.Entity<QsOrder>().Property(o => o.Total).HasPrecision(18, 2);
+        QsShapes.Configure(modelBuilder);
+    }
 }
 
 /// <summary>The seed rows, wired with navigations, for LINQ to Objects comparisons.</summary>
@@ -158,6 +175,9 @@ public sealed class PostgreSqlQshapeFixture : QshapeFixture
         _dataSource = NpgsqlDataSource.Create(_container.GetConnectionString());
         await using var connection = await _dataSource.OpenConnectionAsync();
         await RunAsync(connection, QshapeSeed.Script(sqlServer: false));
+        await RunAsync(connection, QsShapes.Script(sqlServer: false));
+        await using var db = Create();
+        await QsShapes.SeedAsync(db);
     }
 
     public override QsDb Create(Action<MicroContextOptionsBuilder<QsDb>>? configure = null)
@@ -198,6 +218,9 @@ public sealed class SqlServerQshapeFixture : QshapeFixture
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await RunAsync(connection, QshapeSeed.Script(sqlServer: true));
+        await RunAsync(connection, QsShapes.Script(sqlServer: true));
+        await using var db = Create();
+        await QsShapes.SeedAsync(db);
     }
 
     public override QsDb Create(Action<MicroContextOptionsBuilder<QsDb>>? configure = null)

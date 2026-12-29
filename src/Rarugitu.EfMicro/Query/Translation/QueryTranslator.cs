@@ -501,6 +501,12 @@ internal sealed partial class QueryTranslator
             source = TranslateWhere(source, GetLambda(call, 1));
         }
 
+        return CountRows(source, isLong: call.Method.Name == nameof(Queryable.LongCount));
+    }
+
+    /// <summary>The number of result rows of <paramref name="source"/>: after its paging, DISTINCT or grouping, so those go into a derived table.</summary>
+    private ShapedQuery CountRows(ShapedQuery source, bool isLong)
+    {
         if (source.IsGrouping)
         {
             source.Projection = ((GroupingBinding)source.Projection).Key;
@@ -511,7 +517,6 @@ internal sealed partial class QueryTranslator
             source = Pushdown(source);
         }
 
-        var isLong = call.Method.Name == nameof(Queryable.LongCount);
         var count = Sql.Count(isLong);
         return ScalarResult(count, count.Type, source.Select.WithOrderings([]).WithProjections([]));
     }
