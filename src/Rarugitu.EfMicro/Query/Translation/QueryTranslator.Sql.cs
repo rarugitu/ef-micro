@@ -301,6 +301,12 @@ internal sealed partial class QueryTranslator
                     }
                 }
 
+                if (@new.Type == typeof(TimeSpan))
+                {
+                    // Its constructors' hours and minutes are not its Hours and Minutes: new TimeSpan(0, 70, 0).Minutes is 10.
+                    return null;
+                }
+
                 // DTO/record constructors: match parameters by name.
                 var parameters = @new.Constructor?.GetParameters() ?? [];
                 for (var i = 0; i < parameters.Length; i++)

@@ -347,6 +347,33 @@ internal sealed class PlanCompiler
             }
         }
 
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            var instance = Visit(node.Expression);
+            return OnStruct(instance, node.Expression, node.Update);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var (instance, arguments) = (Visit(node.Object), Visit(node.Arguments));
+            return OnStruct(instance, node.Object, i => node.Update(i, arguments));
+        }
+
+        /// <summary>
+        /// A member of a struct computed from row values, read from a variable: the compiler cannot take the address of an
+        /// expression that may throw, as reading a value does (<c>new TimeSpan(0, o.Minutes, 0).TotalHours</c>).
+        /// </summary>
+        private static Expression OnStruct(Expression? instance, Expression? original, Func<Expression?, Expression> access)
+        {
+            if (instance is null || ReferenceEquals(instance, original) || !instance.Type.IsValueType)
+            {
+                return access(instance);
+            }
+
+            var value = Expression.Variable(instance.Type, "value");
+            return Expression.Block([value], Expression.Assign(value, instance), access(value));
+        }
+
         protected override MemberAssignment VisitMemberAssignment(MemberAssignment node)
         {
             _nameHint = node.Member.Name;

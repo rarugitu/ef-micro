@@ -227,6 +227,7 @@ Both providers:
 - The elements of a group can only be used through aggregates (`g.Count()`, `g.Sum(...)`), not read with `g.First()`, `g.OrderBy(...)` or `g.ToList()`.
 - `ExecuteUpdateAsync` on a query that projects several entities (`select new { c, o }`) is a translation error. Update the entity's own query, and read the other table in the setter value.
 - A list in memory can be used with `Contains`, `Any(x => x == value)` and `All(x => x != value)`, but not joined or queried further.
+- A member read from an object the query constructs (`Select(o => new Row(o.Id, o.Name)).Where(r => r.Name == …)`) is the argument of the constructor parameter with the same name, ignoring case. EF Micro does not look into the constructor: give a parameter another name when the constructor changes its value. The members of `new TimeSpan(…)` (`Minutes`, `TotalMinutes`, …) are not its arguments and have no translation.
 - Reading an unmapped property (`[NotMapped]`, `Ignore()`, computed) is client evaluation ([EFM1012](diagnostics.md#efm1012)). Where that is allowed, the entity is created from its columns only, so a property that nothing computes has its default value.
 
 PostgreSQL:
