@@ -2721,37 +2721,58 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    private void ParseGroupingChain(Expression expression, out Expression element, out SqlExpression? predicate, out bool distinct)
+    /// <summary>
+    /// The elements a chain of operators on a group leaves. <paramref name="computed"/>: they were computed from distinct
+    /// values, so equal ones count several times, which DISTINCT inside the aggregate can't express.
+    /// </summary>
+    private void ParseGroupingChain(Expression expression, out GroupingBinding group, out Expression element, out SqlExpression? predicate, out bool distinct, out bool computed)
     {
         if (Resolve(expression) is GroupingBinding grouping)
         {
+            group = grouping;
             element = grouping.Element;
             predicate = null;
             distinct = false;
+            computed = false;
             return;
         }
 
         var call = (MethodCallExpression)expression;
-        ParseGroupingChain(call.Arguments[0], out element, out predicate, out distinct);
+        ParseGroupingChain(call.Arguments[0], out group, out element, out predicate, out distinct, out computed);
         switch (call.Method.Name)
         {
             case nameof(Enumerable.Where):
                 predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(GetLambda(call, 1), element)));
                 break;
             case nameof(Enumerable.Select):
+                computed |= distinct && !IsIdentity(GetLambda(call, 1));
                 element = TranslateProjection(Bind(GetLambda(call, 1), element));
+                break;
+            case nameof(Enumerable.Distinct) when group.HasDistinctElements && ReferenceEquals(element, group.Element):
                 break;
             case nameof(Enumerable.Distinct):
                 distinct = true;
+                computed = false;
                 break;
         }
     }
 
+    private static bool IsIdentity(LambdaExpression lambda) => lambda.Body == lambda.Parameters[0];
+
     /// <summary>Aggregates over the rows of a group: <c>g.Count()</c>, <c>g.Count(pred)</c>, <c>g.Sum(x => …)</c>, <c>g.Where(…).Max(…)</c>.</summary>
     private SqlExpression TranslateGroupingAggregate(MethodCallExpression call)
     {
-        ParseGroupingChain(call.Arguments[0], out var element, out var predicate, out var distinct);
+        ParseGroupingChain(call.Arguments[0], out _, out var element, out var predicate, out var distinct, out var computed);
         var name = call.Method.Name;
+        if ((computed && name is nameof(Enumerable.Count) or nameof(Enumerable.LongCount))
+            || (name is nameof(Enumerable.Sum) or nameof(Enumerable.Average) && (computed || (distinct && call.Arguments.Count == 2 && !IsIdentity(GetLambda(call, 1))))))
+        {
+            throw TranslationErrors.Untranslatable(
+                call,
+                "a value computed after Distinct() on the elements of a group cannot be aggregated.",
+                "Compute the value before Distinct() if equal results should count once, or load the distinct values and aggregate them on the client.");
+        }
+
         switch (name)
         {
             case nameof(Enumerable.Count) or nameof(Enumerable.LongCount) or nameof(Enumerable.Any):

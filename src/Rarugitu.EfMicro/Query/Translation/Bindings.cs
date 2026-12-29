@@ -110,6 +110,9 @@ internal sealed class GroupingBinding(Expression key, Expression element, Type t
     /// <summary>The projection of each element (over the source rows, before grouping).</summary>
     public Expression Element { get; } = element;
 
+    /// <summary>The elements are entities and each is in the group once, so Distinct changes nothing.</summary>
+    public bool HasDistinctElements { get; init; }
+
     public override Type Type { get; } = type;
 }
 

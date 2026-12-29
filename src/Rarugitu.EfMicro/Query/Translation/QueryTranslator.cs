@@ -992,19 +992,23 @@ internal sealed partial class QueryTranslator
         }
 
         var element = elementSelector is null ? source.Projection : TranslateProjection(Bind(elementSelector, source.Projection));
+
+        // The row identifier holds the keys of every joined row: only the element's own when nothing repeats it.
+        var hasDistinctElements = element is EntityBinding { EntityType.IsKeyless: false } entity
+                                  && source.Identifier is { Count: > 0 } identifier && identifier.All(i => entity.KeyColumns.Contains(i, SqlExpressionKeyComparer.Instance));
         source.Select = source.Select.WithGroupBy(groupBy, null).WithOrderings([]);
         source.Identifier = groupBy;
 
         if (resultSelector is not null)
         {
-            var group = new GroupingBinding(key, element, resultSelector.Parameters[1].Type);
+            var group = new GroupingBinding(key, element, resultSelector.Parameters[1].Type) { HasDistinctElements = hasDistinctElements };
             source.Projection = group;
             source.Projection = TranslateProjection(Bind(resultSelector, key, group));
             return source;
         }
 
         var groupingType = call.Type.GetGenericArguments()[0];
-        source.Projection = new GroupingBinding(key, element, groupingType);
+        source.Projection = new GroupingBinding(key, element, groupingType) { HasDistinctElements = hasDistinctElements };
         return source;
     }
 
