@@ -105,7 +105,7 @@ On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue`
 | `flags.HasFlag(f)` | `(x & f) = f` | same; not for enums stored as text |
 | `x.GetValueOrDefault()`, `x.GetValueOrDefault(v)` on nullable value types | `COALESCE(x, default)`, the default written through the column's mapping and converter | same |
 | `x.HasValue`, `x.Value` on nullable value types and optional struct complex types | `IS NOT NULL`, the value | same |
-| `list.Contains(x)` on a local collection (also a literal array) | `x = ANY (@p)` with one array parameter | `x IN (@p_0, …)`, padded to a power of two; more than 2,000 values are sent as one JSON array read with `OPENJSON` (database compatibility level 130 or higher) |
+| `list.Contains(x)` on a local collection (also a literal array) | `x = ANY (@p)` with one array parameter | `x IN (@p_0, …)`, padded to a power of two; a list that would bring the command to more than 2,000 parameters (always one of more than 1,024 values) is sent as one JSON array read with `OPENJSON` (database compatibility level 130 or higher) |
 | `new[] { x.A, 5 }.Contains(y)`: an array or list written in the query with columns in it | `y = x.A OR y = 5` | same |
 | `x.Equals(y)` | `=` with C# null semantics | same |
 
@@ -250,7 +250,7 @@ SQL Server:
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
 - No subqueries in aggregates over group rows (Msg 130). A subquery in a `GroupBy` key is computed in a derived table first, as in EF Core.
 - `TrimStart(char)`/`TrimEnd(char)` (one or several characters) are not translated; `Trim(char)` and `Trim('a', 'b')` need SQL Server 2017.
-- Lists of more than 2,000 values use `OPENJSON`, which needs database compatibility level 130 or higher. Their JSON values use ISO 8601 formats and keep every digit.
+- Lists of more than 1,024 values, and shorter ones that would bring the command to more than 2,000 parameters, use `OPENJSON`, which needs database compatibility level 130 or higher. Their JSON values use ISO 8601 formats and keep every digit.
 - Concurrency and row counts: `UpdateAsync`, `DeleteAsync`, inserts without read-back and `ExecuteUpdateAsync`/`ExecuteDeleteAsync` append `SELECT @@ROWCOUNT;`, so `SET NOCOUNT ON` and triggers do not change the counts EF Micro checks or returns.
 - Client-generated `Guid` keys sort in insertion order in SQL Server (MAP-10): SQL Server orders `uniqueidentifier` by its last bytes first, so EF Micro writes an increasing counter there (as EF Core's SQL Server provider does) instead of generating version 7 Guids, and new keys go to the end of a clustered index. `UseSqlServer(…, o => o.UseVersion7GuidKeys())` generates version 7 Guids instead (they land at random places in a clustered index). Alternatively, let the database generate the key: `NEWSEQUENTIALID()` as the column default and `ValueGeneratedOnAdd()` on the key.
 - The SQL Server integration tests run in CI against SQL Server 2022 (x64), and locally against an existing server named by `EFMICRO_SQLSERVER_CONNECTION` (for example SQL Server in Docker on another machine, from an arm64 one).

@@ -251,7 +251,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary>
     /// Lists too large for one parameter per element are sent as one JSON array and read with OPENJSON (QRY-9). The
     /// values are read with a type that keeps them as sent (Q-13): decimals with the facets of the list's values (like
-    /// scalar parameters, S-3), date/time types with 7 fractional digits, <c>datetime</c>/<c>smalldatetime</c> through
+    /// scalar parameters, S-3), text and binary values at any length, date/time types with 7 fractional digits, <c>datetime</c>/<c>smalldatetime</c> through
     /// <c>datetime2</c> then cast (their conversion from text rejects 7 digits).
     /// </summary>
     protected override void GenerateLargeCollectionIn(SqlParameterExpression parameter, Rarugitu.EfMicro.Storage.TypeMapping elementMapping)
@@ -321,11 +321,20 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             return ("datetime2", mapping.StoreType);
         }
 
+        // The column's length would cut longer values, which then match ("abcdeX" read as nvarchar(5) is "abcde").
+        if (mapping.ProviderClrType == typeof(string))
+        {
+            return (mapping.IsUnicode ? "nvarchar(max)" : "varchar(max)", null);
+        }
+
+        if (mapping.ProviderClrType == typeof(byte[]))
+        {
+            return ("varbinary(max)", null);
+        }
+
         var name = Rarugitu.EfMicro.Storage.StoreTypeName.Parse(mapping.StoreType);
         return name.BaseName switch
         {
-            "text" => ("varchar(max)", null),
-            "ntext" => ("nvarchar(max)", null),
             "time" or "datetime2" or "datetimeoffset" => (name.BaseName, null),
             _ => (mapping.StoreType, null),
         };

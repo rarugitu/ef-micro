@@ -1,3 +1,5 @@
+using Rarugitu.EfMicro.IntegrationTests.Fixes.Providers;
+
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Types;
 
 /// <summary>
@@ -54,6 +56,23 @@ public abstract class LongListTests(TypesFixture fixture)
         Assert.Empty(await db.TypesValues.Where(v => near.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
         Assert.Equal([1], await db.TypesValues.Where(v => exact.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
         Assert.Equal([2], await db.TypesValues.Where(v => !exact.Contains(v.Amount)).Select(v => v.Id).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Text_is_not_cut_to_the_length_of_the_column()
+    {
+        await using var db = new PvDb(fixture.Options<PvDb>());
+
+        // 1,025 values: the first count sent as JSON to SQL Server. The column is nvarchar(5) and holds "abcde".
+        List<string> suffixed = [.. Enumerable.Range(0, 1024).Select(i => $"q{i}"), "abcdeXYZ"];
+        List<string> exact = [.. Enumerable.Range(0, 1024).Select(i => $"q{i}"), "abcde"];
+        await using var transaction = await db.BeginTransactionAsync(Ct);
+
+        Assert.Equal([1], await db.PvRows.Where(r => exact.Contains(r.Code)).Select(r => r.Id).ToListAsync(Ct));
+        Assert.Empty(await db.PvRows.Where(r => suffixed.Contains(r.Code)).ToListAsync(Ct));
+        Assert.Equal(3, await db.PvRows.CountAsync(r => !suffixed.Contains(r.Code), Ct));
+        Assert.Equal(0, await db.PvRows.Where(r => suffixed.Contains(r.Code)).ExecuteDeleteAsync(Ct));
+        await transaction.RollbackAsync(Ct);
     }
 }
 
