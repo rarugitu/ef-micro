@@ -6,6 +6,7 @@ using System.Text;
 using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Execution;
 using Rarugitu.EfMicro.Query.Sql;
 using Rarugitu.EfMicro.Storage;
 
@@ -506,7 +507,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var predicate = KeyPredicate(entityType, parameters, tokenParameter, filter, out var key);
         var returning = entityType.ColumnProperties.Where(p => !p.IsPrimaryKey && IsStoreGeneratedOnUpdate(p)).ToArray();
         var command = new UpdateCommand(Table(entityType), setters, predicate, returning.Select(Column).ToArray(), entityType.Triggers.Count > 0) { Key = key };
-        return CreateKeyedPlan("UPDATE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, returning, versionCounter);
+        return CreateKeyedPlan("UPDATE", command, parameters, filter, returning, versionCounter);
     }
 
     private KeyedWritePlan CreateDeletePlan(EntityWritePlans plans, MicroContext context)
@@ -517,26 +518,21 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         var filter = plans.GetFilter(WriteFilterTranslator, context);
         var predicate = KeyPredicate(entityType, parameters, null, filter, out _);
         var command = new DeleteCommand(Table(entityType), predicate, entityType.Triggers.Count > 0);
-        return CreateKeyedPlan("DELETE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, [], null);
+        return CreateKeyedPlan("DELETE", command, parameters, filter, [], null);
     }
 
     private KeyedWritePlan CreateKeyedPlan(
         string operation,
         SqlCommandExpression command,
-        GeneratedSql sql,
         List<EntityParameter> parameters,
         WriteFilter? filter,
         IReadOnlyList<IProperty> returning,
         IProperty? versionCounter)
     {
-        var entityParameterNames = parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        return new KeyedWritePlan
+        return new KeyedWritePlan(command, services.Provider, parameters)
         {
             Operation = operation,
-            Sql = sql,
             ParameterPrefix = ParameterPrefix,
-            EntityParameters = parameters,
-            FilterParameters = sql.Parameters.Where(p => !entityParameterNames.Contains(p.Name)).ToArray(),
             Filter = filter,
             Returning = returning,
             VersionCounter = versionCounter,
@@ -600,28 +596,25 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             filterValues = new Dictionary<string, object?>(StringComparer.Ordinal);
             plan.Filter.AddParameterValues(context, filterValues);
+            plan.CopyCollections(filterValues);
         }
+
+        var (sql, filterSql) = plan.GetSql(filterValues);
 
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
 
         // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
         await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, "UpdateAsync", cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
+        await using var command = lease.CreateCommand(savepoint.Wrap(sql.CommandText), context.Options.Provider!.CommandTimeout);
         for (var i = 0; i < entityValues.Length; i++)
         {
             var parameter = plan.EntityParameters[i];
             command.Parameters.Add(parameter.Property.TypeMapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, entityValues[i], parameter.IsNullable));
         }
 
-        foreach (var parameter in plan.FilterParameters)
+        if (filterValues is not null)
         {
-            if (!filterValues!.TryGetValue(parameter.Name, out var value))
-            {
-                throw new InvalidOperationException($"EF Micro: no value was evaluated for the write filter parameter '{parameter.Name}'.");
-            }
-
-            var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the write filter parameter '{parameter.Name}' has no type mapping.");
-            command.Parameters.Add(mapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, value, parameter.IsNullable));
+            StatementPlan.AddParameters(command, filterSql, filterValues, plan.ParameterPrefix, context.Options.Provider!);
         }
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];

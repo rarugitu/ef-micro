@@ -213,13 +213,14 @@ public abstract class WritesFixFixture : IAsyncLifetime
         $$ LANGUAGE plpgsql;
         CREATE TRIGGER wfx_stamp BEFORE UPDATE ON "WfxStamped" FOR EACH ROW EXECUTE FUNCTION wfx_stamp();
 
-        -- WriteFilterSubqueryTests: tables named like generated aliases, also in a schema.
+        -- WriteFilterSubqueryTests, WriteFilterCollectionTests: tables named like generated aliases, also in a schema.
         CREATE SCHEMA wfs;
         CREATE TABLE "Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE "w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE "W" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE "WfcDocs" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE "WfsMembers" ("Id" integer PRIMARY KEY, "UserId" integer NOT NULL, "TenantId" integer NULL);
 
         CREATE FUNCTION wfx_slow() RETURNS trigger AS $$
@@ -364,13 +365,14 @@ public abstract class WritesFixFixture : IAsyncLifetime
         END
         GO
 
-        -- WriteFilterSubqueryTests: tables named like generated aliases, also in a schema.
+        -- WriteFilterSubqueryTests, WriteFilterCollectionTests: tables named like generated aliases, also in a schema.
         CREATE SCHEMA [wfs];
         GO
         CREATE TABLE [Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        CREATE TABLE [WfcDocs] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [WfsMembers] ([Id] int NOT NULL PRIMARY KEY, [UserId] int NOT NULL, [TenantId] int NULL);
         GO
         CREATE TRIGGER [wfx_slow] ON [WfxSlow] AFTER UPDATE AS

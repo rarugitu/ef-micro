@@ -208,7 +208,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     }
 
     /// <summary>The number of parameters referenced so far.</summary>
-    protected int ParameterCount => _parameters.Count;
+    protected int ParameterCount => OtherParameterCount + _parameters.Count;
+
+    /// <summary>The number of parameters the command has besides those of the rendered expression, when that is only a part of it.</summary>
+    internal int OtherParameterCount { get; set; }
 
     /// <summary>Quotes an identifier. The default uses ANSI double quotes.</summary>
     public virtual string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";

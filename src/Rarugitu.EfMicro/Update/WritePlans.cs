@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
 
 namespace Rarugitu.EfMicro.Update;
@@ -96,17 +98,54 @@ internal readonly record struct EntityParameter(string Name, IProperty Property,
 /// <summary>A cached UPDATE or DELETE by key (WRT-3, WRT-4, WRT-9) with concurrency token (CON-*) and write filters (FLT-5).</summary>
 internal sealed class KeyedWritePlan
 {
-    public required string Operation { get; init; }
+    private readonly SqlCommandExpression _command;
+    private readonly DatabaseProvider _provider;
+    private readonly string[] _collections;
+    private readonly (GeneratedSql Command, GeneratedSql Filter)? _sql;
 
-    public required GeneratedSql Sql { get; init; }
+    public KeyedWritePlan(SqlCommandExpression command, DatabaseProvider provider, IReadOnlyList<EntityParameter> entityParameters)
+    {
+        _command = command;
+        _provider = provider;
+        EntityParameters = entityParameters;
+        _collections = CollectionFinder.Find(command);
+        if (_collections.Length == 0 || !provider.CreateQuerySqlGenerator().RequiresCollectionValues)
+        {
+            _sql = WithFilterParameters(command is UpdateCommand update
+                ? provider.UpdateSqlGenerator.Generate(update)
+                : provider.UpdateSqlGenerator.Generate((DeleteCommand)command));
+        }
+    }
+
+    public required string Operation { get; init; }
 
     public required string ParameterPrefix { get; init; }
 
     /// <summary>Parameters read from the entity: written columns, version counter, key and token.</summary>
-    public required IReadOnlyList<EntityParameter> EntityParameters { get; init; }
+    public IReadOnlyList<EntityParameter> EntityParameters { get; }
 
-    /// <summary>Parameters of the write filter, evaluated per execution by <see cref="Filter"/>.</summary>
-    public required IReadOnlyList<SqlParameterExpression> FilterParameters { get; init; }
+    /// <summary>The SQL of a plan that does not depend on the values of a write filter's collections.</summary>
+    public GeneratedSql Sql => GetSql(null).Command;
+
+    /// <summary>
+    /// The command, and its parameters that come from the write filter. The SQL is fixed per plan unless the filter holds
+    /// a collection whose rendering depends on its values (SQL Server <c>IN</c> lists, QRY-9): then it is rendered for each
+    /// execution, as for <c>ExecuteUpdate</c> and <c>ExecuteDelete</c>.
+    /// </summary>
+    public (GeneratedSql Command, GeneratedSql Filter) GetSql(IReadOnlyDictionary<string, object?>? filterValues)
+        => _sql ?? WithFilterParameters(_provider.UpdateSqlGenerator.Generate(_command, filterValues ?? throw new InvalidOperationException("The SQL depends on the values of the write filter.")));
+
+    /// <summary>Reads each collection once: the SQL and its parameters must agree, and a lazy sequence may not repeat.</summary>
+    public void CopyCollections(IDictionary<string, object?> filterValues)
+    {
+        foreach (var name in _collections)
+        {
+            if (filterValues.TryGetValue(name, out var value) && value is IEnumerable sequence)
+            {
+                filterValues[name] = sequence.Cast<object?>().ToList();
+            }
+        }
+    }
 
     public required WriteFilter? Filter { get; init; }
 
@@ -121,4 +160,33 @@ internal sealed class KeyedWritePlan
 
     /// <summary>Whether the generated values are read back with a second statement, so the update needs a transaction (WRT-7).</summary>
     public required bool ReadsBackSeparately { get; init; }
+
+    private (GeneratedSql Command, GeneratedSql Filter) WithFilterParameters(GeneratedSql sql)
+    {
+        var entityParameters = EntityParameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        var filterParameters = sql.Parameters.Where(p => !entityParameters.Contains(p.Name)).ToArray();
+        return (sql, new GeneratedSql(string.Empty, filterParameters) { CollectionParameters = sql.CollectionParameters });
+    }
+
+    private sealed class CollectionFinder : SqlExpressionVisitor
+    {
+        private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+
+        public static string[] Find(SqlExpression expression)
+        {
+            var finder = new CollectionFinder();
+            finder.Visit(expression);
+            return [.. finder._names];
+        }
+
+        protected internal override SqlExpression VisitIn(InExpression node)
+        {
+            if (node.ValuesParameter is { } parameter)
+            {
+                _names.Add(parameter.Name);
+            }
+
+            return base.VisitIn(node);
+        }
+    }
 }
