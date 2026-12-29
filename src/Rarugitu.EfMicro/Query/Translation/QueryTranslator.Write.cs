@@ -73,9 +73,12 @@ internal sealed partial class QueryTranslator
             }
 
             value = Sql.ApplyTypeMapping(value, column.TypeMapping)!;
-            if (value.TypeMapping is { Converter: not null } valueMapping && (column.TypeMapping?.Converter is null || !SameKindOfStore(valueMapping, column.TypeMapping)))
+            if (value.TypeMapping is { } valueMapping && column.TypeMapping is { } stored && !IsNullConstant(value) && !StoredValueComparer.AreComparable(valueMapping, stored, _context.Model))
             {
-                throw TranslationErrors.Untranslatable(setter.Value, "the value has a different value conversion than the property.");
+                throw TranslationErrors.Untranslatable(
+                    setter.Value,
+                    "the value has a different value conversion than the property.",
+                    "Configure the same conversion for both properties, or load the rows and update them with UpdateAsync.");
             }
 
             translatedSetters.Add((column, value));
@@ -207,14 +210,6 @@ internal sealed partial class QueryTranslator
     private static bool IsOwnColumn(EntityBinding entity, ColumnExpression column)
         => entity.Columns.Values.OfType<ColumnExpression>().Any(c => c.TableAlias == column.TableAlias && c.Name == column.Name)
            && entity.EntityType.PrimaryKey?.Properties.FirstOrDefault() is { } p && ((ColumnExpression)entity.Columns[p]).TableAlias == column.TableAlias;
-
-    /// <summary>
-    /// Whether a stored value of one mapping can be written to a column of the other: the same type, or two numbers (an enum
-    /// stored as an integer and as a bigint). An enum's number is not its name.
-    /// </summary>
-    private static bool SameKindOfStore(Storage.TypeMapping a, Storage.TypeMapping b)
-        => a.ProviderClrType == b.ProviderClrType
-           || (Metadata.Conventions.BuiltInConverterFactory.IsNumeric(a.ProviderClrType) && Metadata.Conventions.BuiltInConverterFactory.IsNumeric(b.ProviderClrType));
 
     private static bool IsOwnTable(EntityBinding entity, string alias)
         => entity.Columns.Values.All(c => c is ColumnExpression column && column.TableAlias == alias);

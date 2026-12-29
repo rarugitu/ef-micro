@@ -100,4 +100,51 @@ public abstract partial class QshapeTests
         await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Where(x => x.Id == 3).Select(x => x.Flag).Contains(s.Inverted)).Select(s => s.Id));
         await AssertSameAsLinqAsync(r => r.Stored.Where(s => r.Stored.Where(x => x.Id == s.Id).Select(x => x.Inverted).Contains(true)).Select(s => s.Id));
     }
+
+    public static TheoryData<string> DifferentlyStoredSetters => [.. SettersOfDifferentConversions.Keys];
+
+    private static readonly Dictionary<string, Action<UpdateSettersBuilder<QsStored>>> SettersOfDifferentConversions = new()
+    {
+        ["scale"] = s => s.SetProperty(x => x.Mills, x => x.Cents),
+        ["scale from plain"] = s => s.SetProperty(x => x.Cents, x => x.Plain),
+        ["plain from scale"] = s => s.SetProperty(x => x.Plain, x => x.Cents),
+        ["computed"] = s => s.SetProperty(x => x.Cents, x => x.Plain + 1),
+        ["enum text"] = s => s.SetProperty(x => x.Lower, x => x.Text),
+        ["boolean"] = s => s.SetProperty(x => x.Inverted, x => x.Bit),
+    };
+
+    [Theory]
+    [MemberData(nameof(DifferentlyStoredSetters))]
+    public async Task Setting_a_property_to_a_value_of_another_conversion_is_a_translation_error(string setter)
+    {
+        await using var db = Fixture.Create();
+        await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.QsStored.ExecuteUpdateAsync(SettersOfDifferentConversions[setter], Ct));
+
+        Assert.Contains("the value has a different value conversion than the property", error.Message);
+    }
+
+    [Fact]
+    public async Task Setting_a_property_to_a_value_of_an_equal_conversion_stores_the_value()
+    {
+        await using var db = Fixture.Create();
+        await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
+        var cents = 7.25m;
+
+        await db.QsStored.Where(s => s.Id < 3).ExecuteUpdateAsync(
+            s => s.SetProperty(x => x.Cents, x => x.Cents2).SetProperty(x => x.Mills, x => x.Id == 1 ? cents : 1.5m).SetProperty(x => x.Text2, x => x.Text)
+                .SetProperty(x => x.Lower, x => x.Flag ? QsKind.High : QsKind.Mid).SetProperty(x => x.Wide, x => x.OptNumber ?? QsKind.Mid)
+                .SetProperty(x => x.OptNumber, x => x.Wide).SetProperty(x => x.Inverted, x => x.Flag).SetProperty(x => x.Bit, x => x.Int > 1)
+                .SetProperty(x => x.Long, x => x.Int),
+            Ct);
+
+        AssertSameRows(
+            QsShapes.Stored.Where(s => s.Id < 3).Select(x => new
+            {
+                Cents = x.Cents2, Mills = x.Id == 1 ? cents : 1.5m, Text2 = x.Text, Lower = x.Flag ? QsKind.High : QsKind.Mid, Wide = x.OptNumber ?? QsKind.Mid,
+                OptNumber = (QsKind?)x.Wide, Inverted = x.Flag, Bit = x.Int > 1, Long = (long)x.Int,
+            }),
+            await db.QsStored.Where(s => s.Id < 3).Select(x => new { x.Cents, x.Mills, x.Text2, x.Lower, x.Wide, x.OptNumber, x.Inverted, x.Bit, x.Long }).ToListAsync(Ct));
+    }
 }
