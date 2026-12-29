@@ -2169,12 +2169,13 @@ internal sealed partial class QueryTranslator
     /// <summary>
     /// A literal result of a COALESCE or CASE cast to its store type when the literal alone would be read as a wider
     /// type: SQL Server types them by their highest-precedence argument, so <c>COALESCE(tinyint, 0)</c> is an
-    /// <c>int</c>, which the reader cannot read as a byte (likewise smallint and real). Other values keep their literal.
+    /// <c>int</c>, which the reader cannot read as a byte (likewise smallint). Other values keep their
+    /// literal (that of a float has a cast already).
     /// </summary>
     private SqlExpression TypedLiteral(SqlExpression fallback)
         => fallback is SqlConstantExpression { Value: not null, TypeMapping: { } mapping } constant
            && (mapping.ProviderClrType == typeof(byte) || mapping.ProviderClrType == typeof(sbyte) || mapping.ProviderClrType == typeof(short)
-               || mapping.ProviderClrType == typeof(ushort) || mapping.ProviderClrType == typeof(float))
+               || mapping.ProviderClrType == typeof(ushort))
             ? Sql.Convert(constant, constant.Type, mapping)
             : fallback;
 

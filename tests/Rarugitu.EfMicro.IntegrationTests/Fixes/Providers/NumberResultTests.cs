@@ -18,6 +18,27 @@ public abstract class NumberResultTests(TypesFixture fixture) : ProviderTestBase
         await SameIdsAsync(r => r.U / 2 * 2 == r.U);
         await SameIdsAsync(r => 100 / r.U > 12);
     }
+
+    [Fact]
+    public async Task Float_constants_compare_as_floats()
+    {
+        await SameIdsAsync(r => r.F == 0.1f);
+        await SameIdsAsync(r => r.F > 0.1f);
+        await SameIdsAsync(r => r.F <= 0.1f);
+        await SameIdsAsync(r => r.F == 3.4e10f);
+        await SameIdsAsync(r => r.F == 1e-30f);
+        await SameIdsAsync(r => r.OptF == -2.5f);
+        await SameIdsAsync(r => new[] { 0.1f, 3.4e10f }.Contains(r.F));
+        await SameIdsAsync(r => (r.OptF ?? 0.1f) == 0.1f);
+    }
+
+    [Fact]
+    public async Task Float_constants_compute_floats()
+    {
+        await SameAsync(r => r.F * 2f);
+        await SameAsync(r => r.Id == 1 ? 0.1f : r.F);
+        await SameAsync(r => 0.1f);
+    }
 }
 
 [Collection(TypesPostgreSqlCollection.Name)]

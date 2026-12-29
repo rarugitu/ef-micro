@@ -180,11 +180,11 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
 
     /// <summary>
     /// Whether a number literal must be cast to have its type: SQL Server reads <c>1</c> as an <c>int</c>, which SqlClient
-    /// does not return as a byte, short, float or long. A long needs it only when no other value makes the result a bigint.
+    /// does not return as a byte, short or long (a float is written with a cast). A long needs it only when no other value makes the result a bigint.
     /// </summary>
     private static bool NeedsType(SqlExpression? expression, bool isOnlyValue)
         => expression is SqlConstantExpression { Value: not null, TypeMapping.ProviderClrType: var type }
-           && (type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort) || type == typeof(float)
+           && (type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort)
                || (type == typeof(long) && isOnlyValue));
 
     private static SqlUnaryExpression WithType(SqlExpression literal) => new(SqlUnaryOperator.Convert, literal, literal.Type, literal.TypeMapping);
