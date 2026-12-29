@@ -255,27 +255,34 @@ internal sealed partial class QueryTranslator
             return source;
         }
 
+        source = PrepareForProjection(source, UsesFilteredRequiredReference(selector.Body), SubqueryInLambdaFinder.Contains(selector.Body));
+        source.Projection = BindRow(selector, source, TranslateProjection);
+        if (source.Projection is GroupingBinding && !source.IsGrouping)
+        {
+            throw TranslationErrors.Untranslatable(selector, "a group cannot be projected.");
+        }
+
+        return source;
+    }
+
+    /// <summary>Makes <paramref name="source"/> a derived table when a new projection could not read its result rows otherwise.</summary>
+    private ShapedQuery PrepareForProjection(ShapedQuery source, bool usesFilteredReference, bool hasSubquery)
+    {
         if (source.Select.IsDistinct)
         {
             // DISTINCT applies to the projected values: a new projection must not change which rows are distinct.
             source = Pushdown(source);
         }
-        else if (!source.CanAddJoins && !source.IsGrouping && UsesFilteredRequiredReference(selector.Body))
+        else if (!source.CanAddJoins && !source.IsGrouping && usesFilteredReference)
         {
             // A required navigation to a filtered entity is an INNER JOIN that drops rows (Q-8): after Skip/Take or a
             // set operation it applies to the result rows, so the page is taken first (as Join does, Q-1).
             source = Pushdown(source);
         }
-        else if (!source.IsGrouping && source.Select.GroupBy.Any(key => key is not ColumnExpression) && SubqueryInLambdaFinder.Contains(selector.Body))
+        else if (!source.IsGrouping && source.Select.GroupBy.Any(key => key is not ColumnExpression) && hasSubquery)
         {
             // Inside a subquery the database does not recognize a computed group key: it is read from a derived table.
             source = Pushdown(source);
-        }
-
-        source.Projection = BindRow(selector, source, TranslateProjection);
-        if (source.Projection is GroupingBinding && !source.IsGrouping)
-        {
-            throw TranslationErrors.Untranslatable(selector, "a group cannot be projected.");
         }
 
         return source;
@@ -808,6 +815,10 @@ internal sealed partial class QueryTranslator
         var outerKeySelector = GetLambda(call, 2);
         var innerKeySelector = GetLambda(call, 3);
         var resultSelector = GetLambda(call, 4);
+        outer = PrepareForProjection(
+            outer,
+            UsesFilteredRequiredReference(outerKeySelector.Body) || UsesFilteredRequiredReference(resultSelector.Body),
+            hasSubquery: true); // the group
         var outerKey = TranslateProjection(Bind(outerKeySelector, outer.Projection));
         var group = new GroupJoinBinding(call.Arguments[1], innerKeySelector, outerKey, resultSelector.Parameters[1].Type);
         outer.Projection = TranslateProjection(Bind(resultSelector, outer.Projection, group));
