@@ -40,7 +40,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary>
     /// <c>CAST(x AS decimal(p,s))</c>. A C# <c>(decimal)x</c> has no precision or scale, and the default <c>decimal(18,2)</c>
     /// would silently drop digits (S-3): integers are cast to a decimal with no scale that holds every value of their
-    /// type, floating-point values to <c>decimal(38,18)</c> (values of 10^20 or more fail with an overflow error).
+    /// type, floating-point values and text to <c>decimal(38,18)</c> (values of 10^20 or more fail with an overflow error).
     /// </summary>
     protected override void GenerateConvert(SqlUnaryExpression node)
     {
@@ -67,7 +67,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             _ when operandType == typeof(int) || operandType == typeof(uint) => "decimal(10,0)",
             _ when operandType == typeof(long) => "decimal(19,0)",
             _ when operandType == typeof(ulong) => "decimal(20,0)",
-            _ when operandType == typeof(float) || operandType == typeof(double) => "decimal(38,18)",
+            _ when operandType == typeof(float) || operandType == typeof(double) || operandType == typeof(string) => "decimal(38,18)",
             _ => null,
         };
 

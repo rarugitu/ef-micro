@@ -39,6 +39,16 @@ public abstract class NumberResultTests(TypesFixture fixture) : ProviderTestBase
         await SameAsync(r => r.Id == 1 ? 0.1f : r.F);
         await SameAsync(r => 0.1f);
     }
+
+    [Fact]
+    public async Task Convert_ToDecimal_keeps_the_digits()
+    {
+        await using var db = Db();
+
+        await SameAsync(r => Convert.ToDecimal(r.D4));
+        await SameIdsAsync(r => Convert.ToDecimal(r.D4) == 1.2345m);
+        Assert.Equal([1.2345m, 99.123456m, -0.0001m], await db.PvRows.OrderBy(r => r.Id).Select(r => Convert.ToDecimal(r.Num)).ToListAsync(Ct));
+    }
 }
 
 [Collection(TypesPostgreSqlCollection.Name)]

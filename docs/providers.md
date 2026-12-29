@@ -77,7 +77,7 @@ The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`
 
 Integer division truncates as in C#, also for `ulong`, which is stored as a decimal: `div(a, b)` on PostgreSQL, `ROUND(a / b, 0, 1)` on SQL Server.
 
-`MathF` and the static `decimal` methods translate like `Math`. `Convert.ToInt32` (and the other integer targets) from `decimal`, `double` or `float` rounds half to even, as .NET does. `Math.Round` follows the database: SQL Server and PostgreSQL `numeric` round half away from zero, while .NET rounds half to even by default.
+`MathF` and the static `decimal` methods translate like `Math`. `Convert.ToInt32` (and the other integer targets) from `decimal`, `double` or `float` rounds half to even, as .NET does. `Convert.ToDecimal` leaves a `decimal` as it is; on SQL Server it reads a `string` as `decimal(38,18)`. `Math.Round` follows the database: SQL Server and PostgreSQL `numeric` round half away from zero, while .NET rounds half to even by default.
 
 ## Date and time
 

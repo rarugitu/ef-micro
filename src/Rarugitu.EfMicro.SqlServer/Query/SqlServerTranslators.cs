@@ -48,6 +48,11 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             {
                 value = f.RoundHalfToEven(value);
             }
+            else if (target == typeof(decimal) && valueType == typeof(decimal))
+            {
+                // CAST(x AS decimal(18,2)), the type of an unconfigured decimal, would round it.
+                return value;
+            }
 
             return f.Convert(value, target);
         }
