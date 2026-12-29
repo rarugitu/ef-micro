@@ -17,17 +17,17 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     private readonly HashSet<Expression> _evaluatable;
     private readonly Dictionary<string, object?> _values;
     private readonly List<(Expression Node, Expression? Inlined)>? _sources;
-    private readonly TagCount _tags;
+    private readonly SharedState _shared;
     private readonly Expression _query;
 
-    private ParameterExtractor(Expression query, MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
+    private ParameterExtractor(Expression query, MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, SharedState shared)
     {
         _query = query;
         _context = context;
         _evaluatable = evaluatable;
         _values = values;
         _sources = sources;
-        _tags = tags;
+        _shared = shared;
     }
 
     /// <summary>Extracts parameters from <paramref name="query"/>; returns the parameterized expression and the values.</summary>
@@ -36,13 +36,13 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     /// <param name="values">Receives the values, in extraction order.</param>
     /// <param name="sources">When given, receives the node each value was taken from, in the same order (see <see cref="QueryShapeCache"/>).</param>
     public static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources = null)
-        => Extract(query, context, values, sources, new TagCount());
+        => Extract(query, context, values, sources, new SharedState());
 
-    private static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
+    private static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, SharedState shared)
     {
         var nominator = new Nominator();
         nominator.Visit(query);
-        var extractor = new ParameterExtractor(query, context, nominator.Evaluatable, values, sources, tags);
+        var extractor = new ParameterExtractor(query, context, nominator.Evaluatable, values, sources, shared);
         return extractor.Visit(query)!;
     }
 
@@ -50,7 +50,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     /// The index in parameter names (<c>__name_N</c>): the number of values so far, not counting TagWith texts, so a tag
     /// does not rename the query's parameters.
     /// </summary>
-    private int NextIndex => _values.Count - _tags.Value;
+    private int NextIndex => _values.Count - _shared.Tags;
 
     public override Expression? Visit(Expression? node)
     {
@@ -172,12 +172,39 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             var source = Visit(node.Arguments[0])!;
             _sources?.Add((tag, null));
             // '#' cannot occur in the other names (__name_N, where name is an identifier), so tags never collide with them.
-            var name = $"__tag#{_tags.Value++}";
+            var name = $"__tag#{_shared.Tags++}";
             _values[name] = tag.Value;
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(string))]);
         }
 
+        if (node.Method.DeclaringType == typeof(MicroQueryableExtensions)
+            && node.Method.Name is nameof(MicroQueryableExtensions.Include) or nameof(MicroQueryableExtensions.ThenInclude)
+            && node.Arguments.Count == 2
+            && node.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression { Body: MethodCallExpression } filtered } quote)
+        {
+            return node.Update(null, [Visit(node.Arguments[0])!, VisitFilteredInclude(quote, filtered)]);
+        }
+
         return base.VisitMethodCall(node);
+    }
+
+    /// <summary>
+    /// The lambda of a filtered Include. One that is repeated (to add another <c>ThenInclude</c>) uses the parameters of the
+    /// first, so the translator sees that both are the same filter (REL-6).
+    /// </summary>
+    private Expression VisitFilteredInclude(UnaryExpression quote, LambdaExpression lambda)
+    {
+        foreach (var (known, reused) in _shared.FilteredIncludes ??= [])
+        {
+            if (ExpressionEqualityComparer.Instance.Equals(known, lambda))
+            {
+                return reused;
+            }
+        }
+
+        var extracted = Visit(quote)!;
+        _shared.FilteredIncludes.Add((lambda, extracted));
+        return extracted;
     }
 
     /// <summary>A <c>query.Contains(entity)</c> call, as <see cref="Queryable"/> builds it.</summary>
@@ -281,14 +308,14 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             // A captured query (e.g. a MicroSet in a closure) is inlined, not sent as a parameter.
             CheckContext((queryable.Provider as MicroQueryProvider)?.Context, _context);
             _sources?[source] = (node, queryable.Expression);
-            return Extract(queryable.Expression, _context, _values, _sources, _tags);
+            return Extract(queryable.Expression, _context, _values, _sources, _shared);
         }
 
         if (value is LambdaExpression lambda && typeof(Expression).IsAssignableFrom(node.Type))
         {
             // A captured predicate or selector (c.Orders.AsQueryable().Where(isRecent)) is part of the query, not a value.
             _sources?[source] = (node, lambda);
-            return Expression.Quote(Extract(lambda, _context, _values, _sources, _tags));
+            return Expression.Quote(Extract(lambda, _context, _values, _sources, _shared));
         }
 
         var name = $"__{ParameterName(node)}_{NextIndex}";
@@ -595,10 +622,14 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
     }
 
-    /// <summary>The number of TagWith texts extracted, shared with the extraction of inlined queries.</summary>
-    private sealed class TagCount
+    /// <summary>What the extraction of a query shares with that of the queries inlined into it.</summary>
+    private sealed class SharedState
     {
-        public int Value;
+        /// <summary>The number of TagWith texts extracted.</summary>
+        public int Tags;
+
+        /// <summary>The lambdas of filtered Includes, before and after their extraction.</summary>
+        public List<(LambdaExpression Lambda, Expression Extracted)>? FilteredIncludes;
     }
 
     /// <summary>Names a parameter after the member it reads (<c>__name_N</c>), like EF Core.</summary>
