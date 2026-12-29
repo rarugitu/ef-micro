@@ -220,7 +220,7 @@ internal sealed partial class QueryTranslator
 
     private ShapedQuery TranslateWhere(ShapedQuery source, LambdaExpression predicate)
     {
-        if (source.IsGrouping)
+        if (source.IsGrouping && !IsPaged(source))
         {
             var having = TranslatePredicate(Bind(predicate, source.Projection));
             source.Select = source.Select.WithGroupBy(source.Select.GroupBy, Sql.AndAlsoOptional(source.Select.Having, having));
@@ -241,6 +241,12 @@ internal sealed partial class QueryTranslator
         source.Select = source.Select.WithPredicate(Sql.AndAlsoOptional(source.Select.Predicate, sql));
         return source;
     }
+
+    /// <summary>
+    /// Whether <paramref name="source"/> has a Skip or Take. HAVING is applied before them, so a condition on paged groups
+    /// can't be added to it: like the other operators, it needs the groups projected first (<see cref="Pushdown"/>).
+    /// </summary>
+    private static bool IsPaged(ShapedQuery source) => source.Select.Limit is not null || source.Select.Offset is not null;
 
     private ShapedQuery TranslateSelect(ShapedQuery source, LambdaExpression selector)
     {
@@ -466,7 +472,7 @@ internal sealed partial class QueryTranslator
 
     private ShapedQuery TranslateAll(ShapedQuery source, LambdaExpression predicate)
     {
-        if (source.IsGrouping)
+        if (source.IsGrouping && !IsPaged(source))
         {
             var failing = Negate(TranslatePredicate(Bind(predicate, source.Projection)));
             source.Select = source.Select.WithGroupBy(source.Select.GroupBy, Sql.AndAlsoOptional(source.Select.Having, failing));
