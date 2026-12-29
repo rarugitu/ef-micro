@@ -19,6 +19,67 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     /// <summary>The variable-length type for a <c>char(n)</c> or <c>nchar(n)</c> mapping (its values are padded with blanks).</summary>
     internal static TypeMapping? VariableLength(TypeMapping? mapping) => mapping is SqlServerStringTypeMapping text ? text.VariableLength : mapping;
 
+    /// <summary>
+    /// <c>a + b</c>, with <c>a</c> cast to <c>nvarchar(max)</c> or <c>varchar(max)</c> when the text could be longer than 4,000
+    /// (8,000) characters: SQL Server cuts it there, without an error, unless one side is a <c>(max)</c> type.
+    /// </summary>
+    protected override SqlExpression Concat(SqlExpression left, SqlExpression right)
+    {
+        var joined = (SqlBinaryExpression)base.Concat(left, right);
+        var unicode = IsUnicode(joined.Left) || IsUnicode(joined.Right);
+        if (MaxLength(joined.Left) is not { } leftLength || MaxLength(joined.Right) is not { } rightLength
+            || leftLength + rightLength <= (unicode ? 4000 : 8000))
+        {
+            return joined;
+        }
+
+        var max = new SqlServerStringTypeMapping(unicode ? "nvarchar(max)" : "varchar(max)", unicode, size: null);
+        return new SqlBinaryExpression(SqlBinaryOperator.Add, Convert(joined.Left, typeof(string), max), joined.Right, typeof(string), max);
+    }
+
+    /// <summary>The length a text can have, or <see langword="null"/> when its SQL type is a <c>(max)</c> type.</summary>
+    private static int? MaxLength(SqlExpression text)
+    {
+        switch (text)
+        {
+            case SqlConstantExpression { Value: string value } when value.Length <= Limit(text):
+                return value.Length;
+            case ColumnExpression or SqlUnaryExpression { OperatorType: SqlUnaryOperator.Convert }:
+                return text.TypeMapping is SqlServerStringTypeMapping mapping ? mapping.Size : Limit(text);
+            case SqlBinaryExpression { OperatorType: SqlBinaryOperator.Add } joined:
+                return MaxLength(joined.Left) + MaxLength(joined.Right);
+            case SqlFunctionExpression { Name: "UPPER" or "LOWER" or "LTRIM" or "RTRIM" or "SUBSTRING", Arguments: [var argument, ..] }:
+                return MaxLength(argument);
+            case SqlFunctionExpression { Name: "COALESCE", Arguments: { } arguments }:
+                return Longest(arguments);
+            case CaseExpression @case:
+                return Longest(@case.WhenClauses.Select(c => c.Result).Concat(@case.ElseResult is { } elseResult ? [elseResult] : []));
+            default:
+                // A parameter is sent with this length whatever its value (as (max) when it is longer).
+                return Limit(text);
+        }
+
+        static int Limit(SqlExpression text) => IsUnicode(text) ? 4000 : 8000;
+
+        static int? Longest(IEnumerable<SqlExpression> texts)
+        {
+            var longest = 0;
+            foreach (var text in texts)
+            {
+                if (MaxLength(text) is not { } length)
+                {
+                    return null;
+                }
+
+                longest = Math.Max(longest, length);
+            }
+
+            return longest;
+        }
+    }
+
+    private static bool IsUnicode(SqlExpression text) => text.TypeMapping is not SqlServerStringTypeMapping { IsUnicode: false };
+
     /// <summary><c>CHARINDEX(value, x) > 0 OR value LIKE N''</c>: an empty value is contained in every string.</summary>
     public override SqlExpression StringContains(SqlExpression instance, SqlExpression value)
         => OrElse(

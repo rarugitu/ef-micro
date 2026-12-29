@@ -20,7 +20,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | C# | PostgreSQL | SQL Server | Notes |
 |---|---|---|---|
 | `+ - * / %` on numbers | same | same | Parenthesized from each dialect's precedence. |
-| `a + b` on strings | `\|\|` | `+` | A null operand counts as `''`, as in C#. A number is cast to text; an enum gives its name, a `bool` gives `True`/`False`, a `char` itself. |
+| `a + b` on strings | `\|\|` | `+` | A null operand counts as `''`, as in C#. A number is cast to text; an enum gives its name, a `bool` gives `True`/`False`, a `char` itself. On SQL Server the left side is cast to `nvarchar(max)` (`varchar(max)`) when the result could be longer than 4,000 (8,000) characters, where SQL Server cuts text without an error. |
 | `&`, `\|` on integers | `&`, `\|` | `&`, `\|` | |
 | `^` on integers | `#` | `^` | XOR on both (`^` is exponentiation in PostgreSQL). |
 | `~x` | `~` | `~` | Keeps the store type of `x`. |
@@ -43,7 +43,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `Contains(s)`, `StartsWith(s)`, `EndsWith(s)` (also the `char` overloads) | constant or parameter: `LIKE` with the wildcards escaped; column: `strpos(x, s) > 0`, `left(x, length(s)) = s`, `right(...)` | constant or parameter: `LIKE` with `%`, `_`, `[` escaped; column: `CHARINDEX(s, x) > 0`, `LEFT(x, LEN(s)) = s`, `RIGHT(...)` |
 | `IndexOf(s)`, `IndexOf(c)` | `strpos(x, s) - 1` | `CHARINDEX(s, x) - 1`, cast to `int` over `max` text (where `CHARINDEX` returns `bigint`); a non-constant `s` gives 0 for `""` |
 | `Replace(a, b)` (string or char) | `replace`; a null `b` is `''` | `REPLACE`; a null `b` is `''` |
-| `Substring(i)`, `Substring(i, n)` | `substring(x, i + 1[, n])` | `SUBSTRING(x, i + 1, n)` |
+| `Substring(i)`, `Substring(i, n)` | `substring(x, i + 1[, n])` | `SUBSTRING(x, i + 1, n)`, with `DATALENGTH(x)` for `n` when omitted |
 | `s[i]` | `substring(s, i + 1, 1)` | `SUBSTRING(s, i + 1, 1)` |
 | `ToUpper()`, `ToLower()`, `ToUpperInvariant()`, `ToLowerInvariant()` | `upper`, `lower` | `UPPER`, `LOWER` |
 | `Trim()`, `TrimStart()`, `TrimEnd()` | `btrim`, `ltrim`, `rtrim` | `LTRIM(RTRIM(x))`, `LTRIM`, `RTRIM` |
@@ -250,6 +250,8 @@ SQL Server:
 - In a `TransactionScope`, a failed statement usually doesn't abort the transaction, so single-row writes get no savepoint. `InsertRangeAsync` sends `SAVE TRANSACTION` first (one extra round trip), so a failed range leaves none of its rows in the scope. SQL Server allows no savepoint in a distributed (promoted) transaction and cannot promote a transaction that has one, so when the application enables `TransactionManager.ImplicitDistributedTransactions` (Windows) or the transaction is already distributed, no savepoint is made and a failed range rolls the scope back. Errors that roll back the whole transaction (a failed conversion, any error under `XACT_ABORT ON`) make EF Micro roll the scope back, so later operations in it fail instead of running without a transaction, and completing it throws `TransactionAbortedException`.
 - No interval type: date/time arithmetic with `TimeSpan` values is not translated.
 - `TimeSpan` stored as `time` holds 0 to 24 hours only.
+- `x.Double.ToString()` and a `double` or `float` joined to text have at most 6 significant digits (`CAST(x AS nvarchar(max))`): `1234567.5` becomes `1.23457e+006`. Read the number and format it in C#, or cast it to `decimal` first.
+- Values compared with or written to a `varchar`/`char` column are sent as `varchar`, so that its index can be used. Characters outside the column's code page become `?`, as they do when stored, so `x.Ansi == "漢"` matches a stored `?`. Use `nvarchar` for such text.
 - No subqueries in aggregates over group rows (Msg 130). A subquery in a `GroupBy` key is computed in a derived table first, as in EF Core.
 - `TrimStart(char)`/`TrimEnd(char)` (one or several characters) are not translated; `Trim(char)` and `Trim('a', 'b')` need SQL Server 2017.
 - Lists of more than 1,024 values, and shorter ones that would bring the command to more than 2,000 parameters, use `OPENJSON`, which needs database compatibility level 130 or higher. Their JSON values use ISO 8601 formats and keep every digit.

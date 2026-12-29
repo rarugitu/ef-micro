@@ -230,7 +230,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             case nameof(string.TrimEnd) when arguments.Count == 0:
                 return f.Function("RTRIM", [instance], typeof(string), mapping);
             case nameof(string.Substring) when arguments.Count == 1:
-                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), f.Function("LEN", [instance], typeof(int))], typeof(string), mapping);
+                // Up to the end: DATALENGTH (bytes) is at least the number of characters, while LEN ignores trailing blanks.
+                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), f.Function("DATALENGTH", [instance], typeof(int))], typeof(string), mapping);
             case nameof(string.Substring) when arguments.Count == 2:
                 return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), arguments[1]], typeof(string), mapping);
             case nameof(string.Replace) when arguments.Count == 2 && arguments[0].Type == typeof(string):
