@@ -781,6 +781,9 @@ internal sealed partial class QueryTranslator
     /// </summary>
     internal static Expression MakeNullable(Expression projection, bool hasMarker = false) => new NullableMaker(hasMarker).Visit(projection)!;
 
+    /// <summary>The row identifier of the optional side of an outer join: NULL for a row without a match.</summary>
+    private static List<SqlExpression>? MakeNullable(List<SqlExpression>? identifier) => identifier?.Select(NullableMaker.Nullable).ToList();
+
     private sealed class NullableMaker(bool hasMarker) : ExpressionVisitor
     {
         public override Expression? Visit(Expression? node)
@@ -796,7 +799,7 @@ internal sealed partial class QueryTranslator
                 _ => base.Visit(node),
             };
 
-        private static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
+        public static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
 
         protected override Expression VisitExtension(Expression node) => node;
     }

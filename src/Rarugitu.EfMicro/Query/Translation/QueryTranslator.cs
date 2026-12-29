@@ -781,11 +781,13 @@ internal sealed partial class QueryTranslator
         if (nullable)
         {
             innerProjection = MakeNullable(innerProjection);
+            inner.Identifier = MakeNullable(inner.Identifier);
         }
 
         if (joinType == JoinType.Right)
         {
             outer.Projection = MakeNullable(outer.Projection);
+            outer.Identifier = MakeNullable(outer.Identifier);
         }
 
         var actualJoinType = joinType == JoinType.Inner && predicate is null ? JoinType.Cross : joinType;
@@ -849,6 +851,7 @@ internal sealed partial class QueryTranslator
         var always = new SqlBinaryExpression(SqlBinaryOperator.Equal, one, one, typeof(bool), Sql.BoolTypeMapping);
         pushed.Select = pushed.Select.WithTables([row, new JoinExpression(JoinType.Left, pushed.Select.Tables[0], always)]);
         pushed.Projection = DefaultWhenMissing(MakeNullable(pushed.Projection));
+        pushed.Identifier = MakeNullable(pushed.Identifier);
         return pushed;
     }
 
@@ -979,6 +982,7 @@ internal sealed partial class QueryTranslator
         if (defaultIfEmpty)
         {
             innerProjection = DefaultWhenMissing(MakeNullable(innerProjection));
+            inner.Identifier = MakeNullable(inner.Identifier);
         }
 
         outer.Identifier = outer.Identifier is null || inner.Identifier is null ? null : [.. outer.Identifier, .. inner.Identifier];

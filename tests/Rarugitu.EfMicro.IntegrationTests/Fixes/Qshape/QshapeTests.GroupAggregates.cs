@@ -55,6 +55,21 @@ public abstract partial class QshapeTests
     }
 
     [Fact]
+    public async Task Count_of_a_group_inside_a_subquery_counts_rows_without_a_match()
+    {
+        await AssertSameAsLinqAsync(r => r.Parts.Where(p => p.Q == 1).RightJoin(r.Items, p => p.ItemId, i => i.Id, (p, i) => i.G)
+            .GroupBy(g => g).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Parts.Select(p => p.ItemId).RightJoin(r.Items, id => id, i => i.Id, (id, i) => i.G)
+            .GroupBy(g => g).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Parts.Select(p => p.ItemId).RightJoin(r.Items, id => id, i => i.Id, (id, i) => new { i.G, i.Id }).OrderBy(x => x.Id).Take(9)
+            .GroupBy(x => x.G).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Items.SelectMany(i => r.Parts.Where(p => p.ItemId == i.Id).DefaultIfEmpty(), (i, p) => p == null ? 0 : p.C)
+            .GroupBy(c => c).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q == g.Count()) }));
+        await AssertSameAsLinqAsync(r => r.Parts.Where(p => p.Q > 9).DefaultIfEmpty().Select(p => p == null ? 0 : p.C)
+            .GroupBy(c => c).Select(g => new { g.Key, V = r.Parts.Count(p => p.Q <= g.Count()) }));
+    }
+
+    [Fact]
     public async Task Computed_key_of_a_group_can_be_read_in_a_subquery()
     {
         await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.H % 3).Select(g => new { g.Key, N = g.Count(), S = g.Sum(i => i.C), V = r.Parts.Count(p => p.Q > g.Key) }));
