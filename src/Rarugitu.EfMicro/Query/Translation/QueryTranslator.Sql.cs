@@ -466,7 +466,14 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Coalesce:
             {
                 var left = TranslateSql(binary.Left);
-                var right = TranslateSql(binary.Right);
+                var right = AsValue(TranslateSql(binary.Right));
+                if (left.TypeMapping is { } stored && IsConvertedBoolean(stored) && right.TypeMapping is { Converter: null })
+                {
+                    // A boolean stored as 0/1 meets a boolean: compared with its true, typed bool? to keep its NULL.
+                    var isTrue = (SqlBinaryExpression)AsCondition(left);
+                    left = new SqlBinaryExpression(isTrue.OperatorType, isTrue.Left, isTrue.Right, typeof(bool?), isTrue.TypeMapping);
+                }
+
                 var mapping = left.TypeMapping ?? right.TypeMapping;
                 var (l, r) = (Sql.ApplyTypeMapping(left, mapping), TypedLiteral(Sql.ApplyTypeMapping(right, mapping)));
                 return Sql.Function("COALESCE", [l, r], binary.Type, l.TypeMapping ?? r.TypeMapping, isNullable: SqlNullability.IsNullable(r));
@@ -953,7 +960,8 @@ internal sealed partial class QueryTranslator
             case ExpressionType.Not when unary.Type == typeof(bool):
                 return Negate(AsCondition(TranslateSql(unary.Operand)));
             case ExpressionType.Not when unary.Type == typeof(bool?):
-                return Sql.Not(AsCondition(TranslateSql(unary.Operand)));
+                // Typed bool?, so as a value it keeps its NULL (the condition of a value-converted boolean is a bool predicate).
+                return new SqlUnaryExpression(SqlUnaryOperator.Not, Sql.ApplyDefaultTypeMapping(AsCondition(TranslateSql(unary.Operand))), typeof(bool?), Sql.BoolTypeMapping);
             case ExpressionType.Not:
                 return BitwiseNot(unary, unary.Operand, unary.Type);
             case ExpressionType.Negate or ExpressionType.NegateChecked:
@@ -1026,6 +1034,12 @@ internal sealed partial class QueryTranslator
     {
         var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
         var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        if (convert.Operand.Type == typeof(bool) && to == typeof(bool))
+        {
+            // (bool?)(x.A > 1): the C# comparison is never null, also where NULL would be seen.
+            return AsValue(operand);
+        }
 
         // Nullable lifting and boxing do not change the stored value.
         if (from == to || to == typeof(object) || to.IsAssignableFrom(from))
