@@ -266,13 +266,37 @@ internal sealed class SqlServerStringTypeMapping : StringTypeMapping, ISqlServer
     {
     }
 
+    private SqlServerStringTypeMapping? _variableLength;
+
+    /// <summary>
+    /// <c>varchar(n)</c> for <c>char(n)</c>, <c>nvarchar(n)</c> for <c>nchar(n)</c>, and otherwise this mapping. SQL Server pads
+    /// a fixed-length value with blanks, which <c>=</c> ignores but <c>LIKE</c>, <c>+</c> and the string functions do not.
+    /// </summary>
+    internal SqlServerStringTypeMapping VariableLength
+        => !IsFixedLength
+            ? this
+            : _variableLength ??= new SqlServerStringTypeMapping(Parameters with
+            {
+                StoreType = $"{(IsUnicode ? "nvarchar" : "varchar")}({Size?.ToString(CultureInfo.InvariantCulture) ?? "max"})",
+                DbType = IsUnicode ? System.Data.DbType.String : System.Data.DbType.AnsiString,
+                IsFixedLength = false,
+            });
+
     protected override string UnicodePrefix => "N";
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerStringTypeMapping(parameters);
 
     /// <summary>Sizes parameters like EF Core so query plans are reused: the column size, or 4000/8000, or max.</summary>
     protected override void ConfigureParameter(DbParameter parameter)
-        => parameter.Size = ParameterSize(parameter.Value as string);
+    {
+        var value = parameter.Value as string;
+        parameter.Size = ParameterSize(value);
+        if (IsFixedLength && value?.Length > Size)
+        {
+            // Not char(8000): it would be padded to 8,000 characters.
+            parameter.DbType = VariableLength.DbType!.Value;
+        }
+    }
 
     private int ParameterSize(string? value)
     {
@@ -287,8 +311,9 @@ internal sealed class SqlServerStringTypeMapping : StringTypeMapping, ISqlServer
     /// </summary>
     public string DeclaredStoreType(object? providerValue)
     {
-        var size = ParameterSize(providerValue as string);
-        var baseName = (IsUnicode ? "n" : "") + (IsFixedLength ? "char" : "varchar");
+        var value = providerValue as string;
+        var size = ParameterSize(value);
+        var baseName = (IsUnicode ? "n" : "") + (IsFixedLength && !(value?.Length > Size) ? "char" : "varchar");
         return $"{baseName}({(size < 0 ? "max" : size.ToString(CultureInfo.InvariantCulture))})";
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.SqlServer.Storage;
 using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.SqlServer.Query;
@@ -12,6 +13,11 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     protected override bool IsLikeWildcard(char c) => c is '%' or '_' or '[' or '\\';
 
     public override SqlExpression? LikeEscapeCharacter => Constant("\\", typeof(string));
+
+    protected override TypeMapping? TextArgumentMapping(TypeMapping? mapping) => VariableLength(mapping);
+
+    /// <summary>The variable-length type for a <c>char(n)</c> or <c>nchar(n)</c> mapping (its values are padded with blanks).</summary>
+    internal static TypeMapping? VariableLength(TypeMapping? mapping) => mapping is SqlServerStringTypeMapping text ? text.VariableLength : mapping;
 
     /// <summary><c>CHARINDEX(value, x) > 0 OR value LIKE N''</c>: an empty value is contained in every string.</summary>
     public override SqlExpression StringContains(SqlExpression instance, SqlExpression value)

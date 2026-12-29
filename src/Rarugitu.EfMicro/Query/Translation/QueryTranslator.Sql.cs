@@ -677,14 +677,7 @@ internal sealed partial class QueryTranslator
 
     /// <summary>String concatenation with C# semantics: a null operand counts as the empty string.</summary>
     private SqlExpression Concat(SqlExpression left, SqlExpression right, Expression origin)
-    {
-        left = TextOperand(left, origin);
-        right = TextOperand(right, origin);
-        var mapping = left.TypeMapping ?? right.TypeMapping;
-        return Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string)) is var concat && concat.TypeMapping is null
-            ? new SqlBinaryExpression(concat.OperatorType, concat.Left, concat.Right, typeof(string), mapping)
-            : Sql.MakeBinary(SqlBinaryOperator.Add, left, right, typeof(string));
-    }
+        => Sql.Concat(TextOperand(left, origin), TextOperand(right, origin));
 
     private SqlExpression TextOperand(SqlExpression operand, Expression origin)
     {
@@ -1894,9 +1887,7 @@ internal sealed partial class QueryTranslator
         if (method.DeclaringType == typeof(MicroFunctions) && method.Name == nameof(MicroFunctions.Like))
         {
             var match = TranslateSql(call.Arguments[0]);
-            var pattern = Sql.ApplyTypeMapping(TranslateSql(call.Arguments[1]), match.TypeMapping)!;
-            var escape = call.Arguments.Count > 2 ? TranslateSql(call.Arguments[2]) : null;
-            return Sql.Like(match, pattern, escape is null ? null : Sql.ApplyTypeMapping(escape, match.TypeMapping));
+            return Sql.Like(match, TranslateSql(call.Arguments[1]), call.Arguments.Count > 2 ? TranslateSql(call.Arguments[2]) : null);
         }
 
         if (method.DeclaringType == typeof(string) && method.GetParameters().Any(p => p.ParameterType == typeof(StringComparison)))
@@ -2286,7 +2277,7 @@ internal sealed partial class QueryTranslator
 
             default:
             {
-                var (i, v) = (factory.ApplyTypeMapping(instance, value.TypeMapping)!, factory.ApplyTypeMapping(value, instance.TypeMapping)!);
+                var (i, v) = (factory.ApplyTypeMapping(instance, value.TypeMapping)!, factory.ApplyTypeMapping(value, factory.TextArgumentMapping(instance.TypeMapping))!);
                 return kind switch
                 {
                     nameof(string.Contains) => factory.StringContains(i, v),

@@ -174,7 +174,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             };
         }
 
-        var mapping = instance.TypeMapping;
+        // The type of the arguments and the result: never char(n), which pads its values.
+        var mapping = SqlServerSqlExpressionFactory.VariableLength(instance.TypeMapping);
         switch (name)
         {
             case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
