@@ -325,8 +325,8 @@ Without a tracker there is no "original value", so EF Micro supports only tokens
 
 | ID | Requirement | Priority |
 |---|---|---|
-| CON-1 | Database-generated tokens: SQL Server `rowversion` (`[Timestamp]`/`IsRowVersion()`) and PostgreSQL `xmin`. Updates and deletes add `AND token = @token`, and updates read the new token back into the entity. | Must |
-| CON-2 | Application-managed version counters (`int`/`long` with `[ConcurrencyCheck]`): EF Micro checks the current value and increments it in the same statement. `ExecuteUpdateAsync` increments the counter too, unless a `SetProperty` call sets it, so a later `UpdateAsync` of an entity read before it fails. | Must |
+| CON-1 | Database-generated tokens: SQL Server `rowversion` (`[Timestamp]`/`IsRowVersion()`) and PostgreSQL `xmin`. Updates and deletes add `AND token = @token`, and updates read the new token back into the entity. A `ValueGeneratedOnAddOrUpdate()` token may be NULL: it matches while the row's token is NULL too. | Must |
+| CON-2 | Application-managed version counters (`int`/`long` with `[ConcurrencyCheck]`, not nullable): EF Micro checks the current value and increments it in the same statement. `ExecuteUpdateAsync` increments the counter too, unless a `SetProperty` call sets it, so a later `UpdateAsync` of an entity read before it fails. | Must |
 | CON-3 | When 0 rows are affected, `MicroConcurrencyException` is thrown with the entity type and key. The key values are on `KeyValues`; the message includes them only with sensitive data logging. | Must |
 | CON-4 | Model validation rejects concurrency tokens on ordinary business columns, because they would need tracked original values. | Must |
 

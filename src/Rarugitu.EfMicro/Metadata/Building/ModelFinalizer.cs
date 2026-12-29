@@ -1043,6 +1043,12 @@ internal sealed class ModelFinalizer
             else if ((clrType == typeof(int) || clrType == typeof(long)) && converter is null)
             {
                 property.ConcurrencyTokenKind = ConcurrencyTokenKind.VersionCounter;
+                if (property.IsNullable)
+                {
+                    _errors.Add(
+                        $"The version counter '{property.DisplayName}' can be null, and NULL cannot be incremented (CON-2). "
+                        + $"Declare it as '{TypeName(clrType)}', or as required ([Required] or IsRequired()), with a column that is NOT NULL.");
+                }
             }
             else
             {

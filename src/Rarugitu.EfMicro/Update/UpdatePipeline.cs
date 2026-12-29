@@ -567,7 +567,14 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         if (entityType.ConcurrencyToken is { } token)
         {
             var tokenParameter = versionCounterParameter ?? AddParameter(parameters, token);
-            predicate = sql.AndAlso(predicate!, sql.Equal(Column(token), tokenParameter));
+            SqlExpression unchanged = sql.Equal(Column(token), tokenParameter);
+            if (tokenParameter.IsNullable && !token.IsRowVersion)
+            {
+                // A token that has no value yet still matches while the row has none (a real row version is never NULL).
+                unchanged = sql.OrElse(unchanged, sql.AndAlso(sql.IsNull(Column(token)), sql.IsNull(tokenParameter)));
+            }
+
+            predicate = sql.AndAlso(predicate!, unchanged);
         }
 
         if (filter is not null)
