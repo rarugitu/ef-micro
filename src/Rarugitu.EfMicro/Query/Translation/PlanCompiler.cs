@@ -787,7 +787,7 @@ internal sealed class PlanCompiler
         if (!_split)
         {
             var element = projection;
-            projection = QueryTranslator.MakeNullable(projection);
+            projection = QueryTranslator.MakeNullable(projection, hasMarker: marker is not null);
             if (include is not null && element is EntityBinding source && projection is EntityBinding nullable)
             {
                 // The element may be absent (outer join): so may its joined references.

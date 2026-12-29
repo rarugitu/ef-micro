@@ -18,4 +18,15 @@ public abstract partial class QshapeTests
         await AssertSameAsLinqAsync(r => r.Items.LeftJoin(
             r.Items.Select(c => new { c.ParentId, c.H, Items = c.Parts.Select(p => p.Id).ToList() }), i => i.Id, c => c.ParentId, (i, c) => new { i.Id, C = c }), split);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Required_complex_value_of_only_nulls_is_a_value(bool split)
+    {
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, Parts = i.Parts.Select(p => new { p.Id, p.Addr, p.Dim }).ToList() }), split);
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, Parts = i.Parts.Select(p => p.Dim).ToList() }), split);
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, Parts = i.Parts.OrderBy(p => p.Id).Select(p => new { p.Id, p.Addr, p.Dim }).Take(1).ToList() }), split);
+        await AssertSameAsLinqAsync(r => r.Items.Select(i => new { i.Id, First = i.Parts.OrderBy(p => p.Id).Select(p => new { p.Id, p.Addr, p.Dim }).FirstOrDefault() }), split);
+    }
 }

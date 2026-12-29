@@ -768,20 +768,24 @@ internal sealed partial class QueryTranslator
         protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
-    /// <summary>Marks every SQL value of a projection as nullable (the right side of a LEFT JOIN).</summary>
-    internal static Expression MakeNullable(Expression projection) => new NullableMaker().Visit(projection)!;
+    /// <summary>
+    /// Marks every SQL value of a projection as nullable (the right side of a LEFT JOIN). When a marker column tells whether
+    /// the row exists (<paramref name="hasMarker"/>), a required complex value of only NULLs still is a value, not null.
+    /// </summary>
+    internal static Expression MakeNullable(Expression projection, bool hasMarker = false) => new NullableMaker(hasMarker).Visit(projection)!;
 
-    private sealed class NullableMaker : ExpressionVisitor
+    private sealed class NullableMaker(bool hasMarker) : ExpressionVisitor
     {
         public override Expression? Visit(Expression? node)
             => node switch
             {
+                ConditionalExpression when !hasMarker && IsOptionalElement(node, out _) => new NullableMaker(hasMarker: true).Visit(node),
                 ScalarBinding scalar => new ScalarBinding(Nullable(scalar.Sql), scalar.Type),
                 EntityBinding entity => new EntityBinding(entity.EntityType, entity.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true, entity.Owner)
                 {
                     Includes = entity.Includes,
                 },
-                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true),
+                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: !hasMarker || complex.IsNullable),
                 _ => base.Visit(node),
             };
 
