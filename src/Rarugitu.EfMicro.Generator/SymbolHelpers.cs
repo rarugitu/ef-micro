@@ -44,9 +44,10 @@ namespace Rarugitu.EfMicro.Generator
                 builder.Insert(0, containing.MetadataName + nestedSeparator);
             }
 
-            if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)
+            // Not the display name, which escapes keywords (App.@event).
+            for (var ns = type.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
             {
-                builder.Insert(0, ns.ToDisplayString() + ".");
+                builder.Insert(0, ns.MetadataName + ".");
             }
 
             return builder.ToString();

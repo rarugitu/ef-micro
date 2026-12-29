@@ -181,4 +181,41 @@ public sealed class GenAccessorTests
 
         Assert.Empty(output.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity >= DiagnosticSeverity.Warning));
     }
+
+    [Fact]
+    public void Types_in_a_keyword_namespace_are_found_by_their_runtime_name()
+    {
+        var source = $$"""
+            using Rarugitu.EfMicro;
+
+            namespace GenKeyword.@event.@internal
+            {
+                public class Item { public int Id { get; set; } }
+
+                public class ItemConfiguration : IEntityTypeConfiguration<Item>
+                {
+                    public void Configure(EntityTypeBuilder<Item> builder) => builder.ToTable("configured_items").HasQueryFilter(i => i.Id > 5);
+                }
+
+                public static class Host
+                {
+                    private class Hidden { public int Id { get; set; } }
+
+                    private class HostDb : MicroContext
+                    {
+                        public MicroSet<Item> Items => Set<Item>();
+
+                        public MicroSet<Hidden> Hiddens => Set<Hidden>();
+                        {{Options}}
+                    }
+                }
+            }
+            """;
+        var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation(source));
+        Assert.Contains(GeneratorHarness.Generated(result), s => s.SourceText.ToString().Contains("\"GenKeyword.event.internal.Host.Hidden\"", StringComparison.Ordinal)); // [DynamicDependency]
+
+        using var db = Create(GeneratorHarness.CompileAndLoad(source), "GenKeyword.event.internal.Host+HostDb");
+        Assert.Equal("configured_items", Entity(db, "Item").TableName);
+        Assert.Single(Entity(db, "Item").QueryFilters);
+    }
 }
