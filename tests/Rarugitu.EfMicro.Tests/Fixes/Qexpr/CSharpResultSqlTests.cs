@@ -44,7 +44,7 @@ public sealed class CSharpResultSqlTests
 
     [Theory]
     [InlineData("PostgreSql", "WHEN ABS(\"q\".\"Dec\" - trunc(\"q\".\"Dec\")) = 0.5 THEN 2.0 * round(\"q\".\"Dec\" / 2.0)\n    ELSE round(\"q\".\"Dec\")")]
-    [InlineData("SqlServer", "WHEN ABS([q].[Dec] - ROUND([q].[Dec], 0, 1)) = 0.5 THEN 2.0 * ROUND([q].[Dec] / 2.0, 0)\n    ELSE ROUND([q].[Dec], 0)")]
+    [InlineData("SqlServer", "WHEN ABS([q].[Dec] - ROUND([q].[Dec], 0, 1)) = 0.5 THEN 2.0 * ROUND(([q].[Dec] / 2.0) + 0.0, 0)\n    ELSE ROUND([q].[Dec] + 0.0, 0)")]
     public void Convert_to_integer_rounds_half_to_even(string provider, string expected)
     {
         using var db = QxuContext.Create(provider);

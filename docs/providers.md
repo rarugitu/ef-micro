@@ -67,8 +67,8 @@ The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`
 | Member | PostgreSQL | SQL Server |
 |---|---|---|
 | `Math.Abs`, `Floor`, `Ceiling`, `Sqrt`, `Pow` | `abs`, `floor`, `ceiling`, `sqrt`, `power` | `ABS`, `FLOOR`, `CEILING`, `SQRT`, `POWER` |
-| `Math.Round(x)` | `round(x)` | `ROUND(x, 0)` |
-| `Math.Round(x, n)` | `round(x, n)` (a `double` goes through `numeric`) | `ROUND(x, n)` |
+| `Math.Round(x)` | `round(x)` | `ROUND(x, 0)`; a `decimal` as `x + 0.0` |
+| `Math.Round(x, n)` | `round(x, n)` (a `double` goes through `numeric`) | `ROUND(x, n)`; a `decimal` as `x + 0.0`, which leaves room for 999.99 to become 1000.00 |
 | `Math.Truncate(x)` | `trunc(x)` | `ROUND(x, 0, 1)` |
 | `Math.Max(a, b)`, `Math.Min(a, b)` | `GREATEST`, `LEAST` | `CASE WHEN a >= b THEN a ELSE b END` (SQL Server 2019 has no `GREATEST`) |
 | `Math.Sign(x)` | `sign(x)::int` | `CAST(SIGN(x) AS int)` |

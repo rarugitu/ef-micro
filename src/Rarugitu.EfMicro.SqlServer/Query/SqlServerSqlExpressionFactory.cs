@@ -98,8 +98,17 @@ public class SqlServerSqlExpressionFactory(TypeMappingSource typeMappingSource) 
     public override SqlExpression RoundToWhole(SqlExpression operand)
     {
         operand = ApplyDefaultTypeMapping(operand);
-        return Function("ROUND", [operand, Constant(0, typeof(int))], operand.Type, operand.TypeMapping);
+        return Function("ROUND", [Widen(operand), Constant(0, typeof(int))], operand.Type, operand.TypeMapping);
     }
+
+    /// <summary>
+    /// <c>x + 0.0</c> for a decimal: <c>ROUND</c> returns the type of its argument, so 999.99 of a <c>decimal(5,2)</c>
+    /// overflowed when rounded to 1000.00. The sum has one more digit and the same scale.
+    /// </summary>
+    internal static SqlExpression Widen(SqlExpression value)
+        => value.TypeMapping?.ProviderClrType == typeof(decimal)
+            ? new SqlTemplateExpression("{0} + 0.0", [value], value.Type, value.TypeMapping, SqlNullability.IsNullable(value))
+            : value;
 
     public override SqlExpression CharCode(SqlExpression operand, Type type)
         => Function("UNICODE", [operand], type, TypeMappingSource.GetMapping(typeof(int)));

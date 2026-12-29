@@ -261,9 +261,9 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             case nameof(Math.Ceiling) when arguments.Count == 1:
                 return f.Function("CEILING", [first!], returnType, first!.TypeMapping);
             case nameof(Math.Round) when arguments.Count == 1:
-                return f.Function("ROUND", [first!, f.Constant(0, typeof(int))], returnType, first!.TypeMapping);
+                return f.RoundToWhole(first!);
             case nameof(Math.Round) when arguments.Count == 2 && arguments[1].Type == typeof(int):
-                return f.Function("ROUND", [first!, arguments[1]], returnType, first!.TypeMapping);
+                return f.Function("ROUND", [SqlServerSqlExpressionFactory.Widen(first!), arguments[1]], returnType, first!.TypeMapping);
             case nameof(Math.Truncate) when arguments.Count == 1:
                 return f.Function("ROUND", [first!, f.Constant(0, typeof(int)), f.Constant(1, typeof(int))], returnType, first!.TypeMapping);
             case nameof(Math.Max) or nameof(Math.Min) when arguments.Count == 2:

@@ -59,6 +59,13 @@ public abstract class NumberResultTests(TypesFixture fixture) : ProviderTestBase
         await SameIdsAsync(r => MathF.Abs(r.F) == 0.1f);
         await SameIdsAsync(r => Math.Abs(r.Sh) == 3);
     }
+
+    [Fact]
+    public async Task Rounding_up_does_not_overflow()
+    {
+        await SameAsync(r => new { A = Math.Round(r.D5), B = Math.Round(r.D5, 1), C = Math.Ceiling(r.D5), D = Math.Floor(r.D5), E = Convert.ToInt32(r.D5) });
+        await SameAsync(r => decimal.Round(r.D4, 2));
+    }
 }
 
 [Collection(TypesPostgreSqlCollection.Name)]
