@@ -159,7 +159,19 @@ internal sealed class QueryCompilationContext(ContextServices services)
     /// Per filter, not per entity type, so the entity type's other filters (the tenant's) still apply inside it. The
     /// nesting is finite, because each level adds a filter.
     /// </summary>
-    public bool TryEnterFilter(IQueryFilter filter) => _filtersInProgress.Add(filter);
+    public bool TryEnterFilter(IQueryFilter filter)
+    {
+        if (_filtersInProgress.Add(filter))
+        {
+            return true;
+        }
+
+        FiltersLeftOut++;
+        return false;
+    }
+
+    /// <summary>How often <see cref="TryEnterFilter"/> left out a filter so far.</summary>
+    public int FiltersLeftOut { get; private set; }
 
     public void ExitFilter(IQueryFilter filter) => _filtersInProgress.Remove(filter);
 }

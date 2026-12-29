@@ -71,6 +71,8 @@ internal sealed partial class QueryTranslator
             {
                 _context.ExitFilter(filter);
             }
+
+            binding.DropReferencesWithoutAllFilters();
         }
 
         return predicate;
@@ -149,6 +151,7 @@ internal sealed partial class QueryTranslator
         var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired;
         TableExpressionBase table;
         IReadOnlyDictionary<IProperty, SqlExpression> columns;
+        var leftOut = _context.FiltersLeftOut;
         if (filtered)
         {
             var root = Pushdown(CreateRoot(targetType), keepOrderings: false);
@@ -178,6 +181,7 @@ internal sealed partial class QueryTranslator
             owner.Select = owner.Select.WithGroupBy([.. owner.Select.GroupBy, .. target.Columns.Values], owner.Select.Having);
         }
 
+        target.LacksFilters = _context.FiltersLeftOut != leftOut;
         source.JoinedReferences[navigation] = target;
         return WithIncludesOf(source, navigation, target);
     }

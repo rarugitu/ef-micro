@@ -74,6 +74,25 @@ public abstract class InfraFilterTests(InfraFixture fixture)
         await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
         Assert.Equal(3, await db.Docs.ExecuteDeleteAsync(Ct));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_query_reads_a_navigation_of_its_filter_with_all_filters(bool split)
+    {
+        await using var db = new InfraOneFilterDb(fixture.Options<InfraOneFilterDb>()) { TenantId = 1 };
+        var docs = split ? db.Docs.AsSplitQuery() : db.Docs;
+        int?[] parents = [null, null, null, 4];
+
+        // The parent of document 2 belongs to tenant 2: the filter may test it, but the query may not return it.
+        Assert.Equal(parents, (await docs.Include(d => d.Parent).OrderBy(d => d.Id).ToListAsync(Ct)).Select(d => d.Parent?.Id));
+        Assert.Equal(parents, (await docs.OrderBy(d => d.Id).Take(9).Include(d => d.Parent).ToListAsync(Ct)).Select(d => d.Parent?.Id));
+        Assert.Equal(parents, await docs.OrderBy(d => d.Id).Select(d => (int?)d.Parent!.Id).ToListAsync(Ct));
+        Assert.Equal(parents, (await docs.OrderBy(d => d.Id).Select(d => d.Parent).ToListAsync(Ct)).Select(p => p?.Id));
+        Assert.Empty(await docs.Where(d => d.Parent!.TenantId == 2).ToListAsync(Ct));
+        await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
+        Assert.Equal(0, await db.Docs.Where(d => d.Parent!.TenantId == 2).ExecuteDeleteAsync(Ct));
+    }
 }
 
 [Collection(PostgreSqlInfraCollection.Name)]
@@ -165,5 +184,16 @@ public sealed class InfraParentNavigationDb(MicroContextOptions<InfraParentNavig
         modelBuilder.Entity<InfraDoc>()
             .HasQueryFilter("Parent", d => d.ParentId == null || d.Parent!.Status == InfraStatus.Public)
             .HasQueryFilter("Tenant", d => d.TenantId == TenantId);
+    }
+}
+
+/// <summary>The tenant condition and a condition on the parent in one filter.</summary>
+public sealed class InfraOneFilterDb(MicroContextOptions<InfraOneFilterDb> options) : InfraDocDb(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<InfraDoc>()
+            .HasQueryFilter(d => d.TenantId == TenantId && (d.ParentId == null || d.Parent!.Status == InfraStatus.Public));
     }
 }
