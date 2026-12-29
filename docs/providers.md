@@ -95,7 +95,7 @@ Integer division truncates as in C#, also for `ulong`, which is stored as a deci
 
 On PostgreSQL the members above do not depend on the session's `TimeZone`: `timestamp with time zone` values count in UTC, `timestamp` and `date` values as they are stored. A time computed from a `date` column (`x.Day.AddHours(1)`, `x.Day + span`) is a `timestamp`; it can be compared with a `DateTime` of any `Kind`, like the column.
 
-On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue` are stored and compared as `-infinity`/`infinity`, in parameters (Npgsql's behavior) and in literals alike, unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set.
+On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue` are stored and compared as `-infinity`/`infinity`, in parameters (Npgsql's behavior) and in literals alike, unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set. They compare and sort correctly, but have no parts: reading one in SQL (`x.At.Year`) or subtracting such a value (`x.End - x.Start`) fails for a row that holds one, and `x.At.AddDays(1)` or `x.At.Date` stays infinite. Exclude such rows in the query (`x.At != DateTime.MaxValue`), or store `null` for "no date".
 
 `DateTime.Now`, `DateTime.UtcNow`, `DateTimeOffset.UtcNow` and other expressions that do not depend on a row are evaluated once each time the query runs, before it, and sent as parameters (this is not the client evaluation of EFM1012). EF Core translates `DateTime.Now`/`UtcNow` to the database clock (`now()`, `GETDATE()`); EF Micro uses the application's clock.
 
