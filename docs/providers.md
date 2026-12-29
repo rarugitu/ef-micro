@@ -75,6 +75,8 @@ The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`
 | `Convert.ToInt32`, `ToInt64`, `ToInt16`, `ToDecimal`, `ToDouble`, `ToBoolean`, `ToString` | `CAST` | `CAST` |
 | `Convert.ToByte` | not translated | `CAST` |
 
+`%` is translated for integers and `decimal`. For `double` and `float` it is a translation error, because neither database has it: write `x - y * Math.Truncate(x / y)`.
+
 Integer division truncates as in C#, also for `ulong`, which is stored as a decimal: `div(a, b)` on PostgreSQL, `ROUND(a / b, 0, 1)` on SQL Server.
 
 `MathF` and the static `decimal` methods translate like `Math`. `Convert.ToInt32` (and the other integer targets) from `decimal`, `double` or `float` rounds half to even, as .NET does. `Convert.ToString(bool)` gives `True`/`False`. Between `bool` and the number types, PostgreSQL uses `x::int` and `x <> 0`. `Convert.ToDecimal` leaves a `decimal` as it is; on SQL Server it reads a `string` as `decimal(38,18)`. `Math.Round` follows the database: SQL Server and PostgreSQL `numeric` round half away from zero, while .NET rounds half to even by default.

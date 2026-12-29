@@ -553,6 +553,11 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(binary, "a TimeSpan cannot be multiplied or divided in SQL.", "Compute with span.TotalSeconds or another unit instead.");
         }
 
+        if (binary.NodeType is ExpressionType.Modulo && (Is<double>(binary.Left) || Is<float>(binary.Left)))
+        {
+            throw TranslationErrors.Untranslatable(binary, "SQL has no remainder operator for floating-point numbers.", "Compute it as x - y * Math.Truncate(x / y).");
+        }
+
         if (binary.NodeType is ExpressionType.Subtract && Is<TimeOnly>(binary.Left))
         {
             throw TranslationErrors.Untranslatable(binary, "the difference of two TimeOnly values counts forward across midnight in C#, but not in SQL.");
