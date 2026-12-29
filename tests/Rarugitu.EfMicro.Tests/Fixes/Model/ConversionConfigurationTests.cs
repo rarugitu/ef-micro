@@ -7,6 +7,40 @@ namespace Rarugitu.EfMicro.Tests.Fixes.Model;
 public class ConversionConfigurationTests
 {
     [Fact]
+    public void A_foreign_key_stores_what_its_principal_key_stores()
+    {
+        var model = BuildModel(b =>
+        {
+            b.Entity<MfConvKind>().Property(k => k.Id).HasConversion<string>().HasColumnType("varchar(20)");
+            b.Entity<MfConvPart>().HasOne<MfConvKind>().WithOne().HasForeignKey<MfConvPart>(p => p.Id);
+            b.Entity<MfConvDetail>().HasOne<MfConvPart>().WithMany().HasForeignKey(d => d.PartId);
+        });
+
+        // Also through the chain MfConvDetail -> MfConvPart (whose key is a foreign key) -> MfConvKind.
+        foreach (var property in new[] { Property<MfConvPart>(model, "Id"), Property<MfConvDetail>(model, "PartId") })
+        {
+            Assert.Equal(typeof(string), property.TypeMapping.ProviderClrType);
+            Assert.Equal("varchar(20)", property.TypeMapping.StoreType);
+            Assert.Equal("Blue", property.TypeMapping.ToProviderValue(MfConvColor.Blue));
+        }
+    }
+
+    [Fact]
+    public void A_foreign_key_keeps_its_own_configuration()
+    {
+        var model = BuildModel(b =>
+        {
+            b.Entity<MfConvKind>().Property(k => k.Id).HasConversion<string>().HasMaxLength(20);
+            b.Entity<MfConvDetail>().HasOne<MfConvKind>().WithMany().HasForeignKey(d => d.PartId);
+            b.Entity<MfConvDetail>().Property(d => d.PartId).HasConversion<long>();
+        });
+
+        var property = Property<MfConvDetail>(model, "PartId");
+        Assert.Equal(typeof(long), property.TypeMapping.ProviderClrType);
+        Assert.Null(property.MaxLength);
+    }
+
+    [Fact]
     public void A_property_can_opt_out_of_a_model_wide_conversion()
     {
         var model = BuildModel(

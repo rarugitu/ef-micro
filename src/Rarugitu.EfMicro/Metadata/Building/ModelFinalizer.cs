@@ -58,6 +58,7 @@ internal sealed class ModelFinalizer
         ClassifyMembers();
         ConfigureKeys();
         ConfigureRelationships();
+        InheritKeyMappings();
         foreach (var entityType in _model.EntityTypeList)
         {
             FinalizeProperties(entityType, []);
@@ -872,6 +873,58 @@ internal sealed class ModelFinalizer
         }
 
         return properties;
+    }
+
+    /// <summary>
+    /// A foreign key property stores what its principal key property stores: without a conversion of its own, it gets the
+    /// conversion and the column facets of the key, through any chain of keys that are foreign keys themselves.
+    /// </summary>
+    private void InheritKeyMappings()
+    {
+        var done = new HashSet<Property>();
+        foreach (var foreignKey in _relationships.Keys)
+        {
+            foreach (var property in foreignKey.PropertyList)
+            {
+                Inherit(property);
+            }
+        }
+
+        void Inherit(Property property)
+        {
+            if (!done.Add(property))
+            {
+                return;
+            }
+
+            var typeConfiguration = _model.Configuration.Find(property.ClrType);
+            var hasOwnConversion = property.IsConversionConfigured || typeConfiguration is { Converter: not null } or { ConversionError: not null };
+            foreach (var foreignKey in _relationships.Keys)
+            {
+                for (var i = 0; i < foreignKey.PropertyList.Count; i++)
+                {
+                    if (foreignKey.PropertyList[i] != property)
+                    {
+                        continue;
+                    }
+
+                    var key = foreignKey.PrincipalKeyInternal.PropertyList[i];
+                    Inherit(key);
+                    if (hasOwnConversion)
+                    {
+                        continue;
+                    }
+
+                    property.ConfiguredConverter ??= key.ConfiguredConverter;
+                    property.IsConversionConfigured |= property.ConfiguredConverter is not null;
+                    property.ConfiguredColumnType ??= typeConfiguration?.ColumnType ?? key.ConfiguredColumnType;
+                    property.ConfiguredMaxLength ??= typeConfiguration?.MaxLength ?? key.ConfiguredMaxLength;
+                    property.ConfiguredPrecision ??= typeConfiguration?.Precision ?? key.ConfiguredPrecision;
+                    property.ConfiguredScale ??= typeConfiguration?.Scale ?? key.ConfiguredScale;
+                    property.ConfiguredIsUnicode ??= typeConfiguration?.IsUnicode ?? key.ConfiguredIsUnicode;
+                }
+            }
+        }
     }
 
     private void FinalizeRelationships()

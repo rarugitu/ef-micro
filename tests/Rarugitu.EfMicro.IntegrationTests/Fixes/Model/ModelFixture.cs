@@ -154,6 +154,10 @@ internal static class ModelSchema
         CREATE TABLE "mf_invoices" ("Id" serial PRIMARY KEY, "Code" text NOT NULL, "Version" int NOT NULL);
         CREATE TABLE "mf_people" ("Id" serial PRIMARY KEY, "First" text NOT NULL, "Last" text NOT NULL);
         CREATE TABLE "mf_flags" ("Id" serial PRIMARY KEY, "Marker" text NOT NULL, "Flag" text NOT NULL, "Status" text NOT NULL, "Active" integer NOT NULL DEFAULT 0, "Perms" text NOT NULL DEFAULT 'None', "Note" text NULL);
+        CREATE TABLE "mf_kinds" ("Id" text PRIMARY KEY, "Name" text NOT NULL);
+        CREATE TABLE "mf_kind_parts" ("Id" serial PRIMARY KEY, "KindId" text NULL);
+        CREATE TABLE "mf_text_guids" ("Id" text PRIMARY KEY, "Name" text NOT NULL);
+        CREATE TABLE "mf_byte_guids" ("Id" bytea PRIMARY KEY, "Name" text NOT NULL);
 
         """;
 
@@ -163,6 +167,10 @@ internal static class ModelSchema
         CREATE TABLE [mf_invoices] ([Id] int IDENTITY PRIMARY KEY, [Code] nvarchar(100) NOT NULL, [Version] int NOT NULL);
         CREATE TABLE [mf_people] ([Id] int IDENTITY PRIMARY KEY, [First] nvarchar(100) NOT NULL, [Last] nvarchar(100) NOT NULL);
         CREATE TABLE [mf_flags] ([Id] int IDENTITY PRIMARY KEY, [Marker] nvarchar(100) NOT NULL, [Flag] nvarchar(20) NOT NULL, [Status] nvarchar(20) NOT NULL, [Active] int NOT NULL DEFAULT 0, [Perms] nvarchar(50) NOT NULL DEFAULT 'None', [Note] nvarchar(100) NULL);
+        CREATE TABLE [mf_kinds] ([Id] varchar(20) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
+        CREATE TABLE [mf_kind_parts] ([Id] int IDENTITY PRIMARY KEY, [KindId] varchar(20) NULL);
+        CREATE TABLE [mf_text_guids] ([Id] varchar(36) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
+        CREATE TABLE [mf_byte_guids] ([Id] varbinary(16) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
 
         """;
 }
