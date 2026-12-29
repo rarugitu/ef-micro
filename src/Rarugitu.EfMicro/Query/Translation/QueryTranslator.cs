@@ -789,7 +789,7 @@ internal sealed partial class QueryTranslator
     private Expression NullWhenMissing(ShapedQuery pushed)
     {
         if (pushed.Projection is not (NewExpression or MemberInitExpression) || pushed.Projection.Type.IsValueType
-            || HasCollections(pushed.Projection) || pushed.Select.Tables is not [SelectExpression derived])
+            || pushed.Select.Tables is not [SelectExpression derived])
         {
             return pushed.Projection;
         }
