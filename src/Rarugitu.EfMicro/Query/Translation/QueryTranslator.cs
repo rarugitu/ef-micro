@@ -21,6 +21,9 @@ internal sealed partial class QueryTranslator
     /// <summary>The query whose rows (or groups) the operator being translated reads: the innermost one.</summary>
     private ShapedQuery? _rows;
 
+    /// <summary>An operator on the groups of the GroupBy translated next has a subquery in its lambda, which can read the key.</summary>
+    private bool _groupsReadInSubquery;
+
     public QueryTranslator(QueryCompilationContext context) => _context = context;
 
     public QueryCompilationContext Context => _context;
@@ -103,7 +106,11 @@ internal sealed partial class QueryTranslator
             }
         }
 
+        var groupsReadInSubquery = _groupsReadInSubquery;
+        _groupsReadInSubquery = IsSequenceOfGroups(call.Arguments[0].Type)
+                                && (groupsReadInSubquery || Enumerable.Range(1, call.Arguments.Count - 1).Any(i => IsLambda(call, i, 1) && HasSubquery(GetLambda(call, i), overGroups: true)));
         var source = TranslateSequence(call.Arguments[0]);
+        _groupsReadInSubquery = groupsReadInSubquery && name == nameof(Queryable.GroupBy);
         if (source.Cardinality != ResultCardinality.Enumerable)
         {
             throw TranslationErrors.Untranslatable(call, $"'{name}' cannot follow a single-result operator.");
@@ -325,23 +332,47 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    /// <summary>Whether <paramref name="lambda"/> reads another set or a collection navigation (<c>x.Key.Orders.Count()</c>).</summary>
-    private bool HasSubquery(LambdaExpression lambda)
+    /// <summary>
+    /// Whether <paramref name="lambda"/> reads another set or a collection navigation (<c>x.Key.Orders.Count()</c>).
+    /// <paramref name="overGroups"/>: only where it can read the key, so not in an aggregate over the elements
+    /// (<c>g.Sum(x => x.Orders.Count)</c>) that does not name it.
+    /// </summary>
+    private bool HasSubquery(LambdaExpression lambda, bool overGroups = false)
     {
-        var finder = new SubqueryInLambdaFinder(_context.Model);
+        var finder = new SubqueryInLambdaFinder(_context.Model, overGroups);
         finder.Visit(lambda.Body);
         return finder.Found;
     }
 
-    private sealed class SubqueryInLambdaFinder(IModel model) : ExpressionVisitor
+    private sealed class SubqueryInLambdaFinder(IModel model, bool overGroups) : ExpressionVisitor
     {
         private bool _found;
+        private bool _readsKey;
 
         public bool Found => _found;
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (!overGroups || node.Arguments is not [var source, ..] || !IsGroup(source.Type))
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            foreach (var argument in node.Arguments.Skip(1))
+            {
+                var (found, readsKey) = (_found, _readsKey);
+                (_found, _readsKey) = (false, false);
+                Visit(argument);
+                (_found, _readsKey) = (found || (_found && _readsKey), readsKey || _readsKey);
+            }
+
+            return node;
+        }
 
         protected override Expression VisitMember(MemberExpression node)
         {
             _found |= node.Expression is not null && model.FindEntityType(node.Expression.Type)?.FindNavigation(node.Member.Name) is { IsCollection: true };
+            _readsKey |= node is { Expression: not null, Member.Name: "Key" } && IsGroup(node.Expression.Type);
             return base.VisitMember(node);
         }
 
@@ -954,8 +985,15 @@ internal sealed partial class QueryTranslator
 
     // ------------------------------------------------------------------ grouping
 
+    private static bool IsSequenceOfGroups(Type type) => type.IsGenericType && type.GetGenericArguments() is [var element] && IsGroup(element);
+
+    private static bool IsGroup(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IGrouping<,>);
+
     private ShapedQuery TranslateGroupBy(ShapedQuery source, MethodCallExpression call)
     {
+        var readInSubquery = _groupsReadInSubquery
+                             || Enumerable.Range(2, call.Arguments.Count - 2).Any(i => IsLambda(call, i, 2) && HasSubquery(GetLambda(call, i)));
+        _groupsReadInSubquery = false;
         if (source.Select.Limit is not null || source.Select.Offset is not null || source.Select.IsDistinct || source.Select.GroupBy.Count > 0)
         {
             source = Pushdown(source);
@@ -965,9 +1003,11 @@ internal sealed partial class QueryTranslator
         var key = TranslateProjection(Bind(keySelector, source.Projection));
         var groupBy = new List<SqlExpression>();
         var keyParts = Flatten(key, keySelector);
-        if (!_context.Provider.SupportsSubqueriesInAggregates && keyParts.Any(p => SubqueryFinder.Contains(p.Sql)))
+        if ((!_context.Provider.SupportsSubqueriesInAggregates && keyParts.Any(p => SubqueryFinder.Contains(p.Sql)))
+            || (readInSubquery && keyParts.Any(p => p.Sql is not (ColumnExpression or SqlConstantExpression or SqlParameterExpression))))
         {
-            // SQL Server cannot group by a subquery (Msg 144): a derived table computes the key first.
+            // SQL Server cannot group by a subquery (Msg 144), and a subquery over the groups can only read a key that is
+            // a column: a derived table computes the key first.
             var values = Flatten(key, keySelector, forDistinct: true).Select(p => Sql.ApplyDefaultTypeMapping(p.Sql)).ToList();
             if (values.All(v => v.TypeMapping is not null))
             {

@@ -53,4 +53,13 @@ public abstract partial class QshapeTests
         await AssertSameAsLinqAsync(r => r.Parts.GroupBy(p => p.Item).Select(g => new { g.Key.Id, C = g.Count() })
             .Select(x => new { x.Id, N = r.Parts.Count(p => p.Q == x.C) }));
     }
+
+    [Fact]
+    public async Task Computed_key_of_a_group_can_be_read_in_a_subquery()
+    {
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.H % 3).Select(g => new { g.Key, N = g.Count(), S = g.Sum(i => i.C), V = r.Parts.Count(p => p.Q > g.Key) }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.H % 3).Where(g => r.Parts.Count(p => p.Q > g.Key) > 3).Select(g => g.Key));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => new { R = i.H % 3, i.G }).Where(g => g.Count() < 3).OrderBy(g => r.Parts.Count(p => p.Q > g.Key.R)).Select(g => new { g.Key.R, g.Key.G, M = g.Max(i => i.M) }));
+        await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.H % 3, (key, g) => new { Key = key, N = g.Count(), V = r.Parts.Count(p => p.Q > key) }));
+    }
 }
