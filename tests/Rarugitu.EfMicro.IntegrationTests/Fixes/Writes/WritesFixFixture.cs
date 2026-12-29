@@ -170,6 +170,15 @@ public abstract class WritesFixFixture : IAsyncLifetime
             "Name" text NOT NULL
         );
 
+        -- WriteFilterSubqueryTests: tables named like generated aliases, also in a schema.
+        CREATE SCHEMA wfs;
+        CREATE TABLE "Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE "w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE "W" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE wfs."Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE wfs."w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        CREATE TABLE "WfsMembers" ("Id" integer PRIMARY KEY, "UserId" integer NOT NULL, "TenantId" integer NULL);
+
         CREATE FUNCTION wfx_slow() RETURNS trigger AS $$
         BEGIN
             IF NEW."Name" = 'slow' THEN
@@ -255,6 +264,15 @@ public abstract class WritesFixFixture : IAsyncLifetime
             [Id] int IDENTITY(1,1) NOT NULL PRIMARY KEY,
             [Name] nvarchar(200) NOT NULL
         );
+        GO
+        -- WriteFilterSubqueryTests: tables named like generated aliases, also in a schema.
+        CREATE SCHEMA [wfs];
+        GO
+        CREATE TABLE [Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        CREATE TABLE [w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        CREATE TABLE [wfs].[Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        CREATE TABLE [wfs].[w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        CREATE TABLE [WfsMembers] ([Id] int NOT NULL PRIMARY KEY, [UserId] int NOT NULL, [TenantId] int NULL);
         GO
         CREATE TRIGGER [wfx_slow] ON [WfxSlow] AFTER UPDATE AS
         BEGIN

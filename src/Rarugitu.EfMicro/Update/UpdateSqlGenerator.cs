@@ -6,8 +6,8 @@ namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
 /// Renders single-row write commands with read-back of generated values (WRT-1, WRT-3, WRT-4), and batches of inserts
-/// (WRT-2). Columns in write predicates have an empty table alias and render unqualified. Providers override the
-/// read-back clauses. Stateless and thread-safe: every call creates its own <see cref="RenderContext"/>.
+/// (WRT-2). Columns in write predicates have an empty table alias and render unqualified, except in write filters, which
+/// qualify them with the table's name. Providers override the read-back clauses. Stateless and thread-safe: every call creates its own <see cref="RenderContext"/>.
 /// </summary>
 [Experimental("EFMICRO001")]
 public abstract class UpdateSqlGenerator

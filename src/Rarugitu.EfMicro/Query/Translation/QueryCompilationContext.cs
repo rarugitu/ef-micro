@@ -22,7 +22,7 @@ internal sealed class RuntimeParameter(string name, Func<MicroContext, IReadOnly
 /// <summary>State shared by the translators while compiling one query.</summary>
 internal sealed class QueryCompilationContext(ContextServices services)
 {
-    private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usedAliases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IQueryFilter> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<string> _filterNamesInQuery = new(StringComparer.Ordinal);
@@ -60,6 +60,12 @@ internal sealed class QueryCompilationContext(ContextServices services)
 
     /// <summary>Parameters computed per execution, by name.</summary>
     public Dictionary<string, RuntimeParameter> RuntimeParameters { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Keeps <paramref name="name"/> from being generated as an alias, because SQL already uses it for a table (compared
+    /// without case, as SQL Server usually compares identifiers).
+    /// </summary>
+    public void ReserveTableAlias(string name) => _usedAliases.Add(name);
 
     /// <summary>Creates a unique table alias from the first letter of the entity type name, like EF (<c>c</c>, <c>c0</c>, ...).</summary>
     public string CreateTableAlias(string name)

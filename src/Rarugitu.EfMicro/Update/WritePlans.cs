@@ -33,7 +33,9 @@ internal sealed class EntityWritePlans(IEntityType entityType)
         var holder = _filter;
         if (holder is null)
         {
-            holder = new WriteFilterHolder(translator.Translate(EntityType, string.Empty, context));
+            // Qualified with the table's name: unqualified, a column inside a subquery of the filter would be the
+            // subquery's own column of that name, and the filter would not test the written row.
+            holder = new WriteFilterHolder(translator.Translate(EntityType, EntityType.TableName, context));
             _filter = holder;
         }
 

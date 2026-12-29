@@ -199,7 +199,7 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     /// <summary>
     /// FLT-5: translates the entity type's filters that apply to writes into a predicate over a single table with the
-    /// given alias (an empty alias renders unqualified columns). Captured context members become parameters whose values
+    /// given alias (or its own name, when the command gives it no alias). Captured context members become parameters whose values
     /// <see cref="Update.WriteFilter.AddParameterValues"/> computes from the executing context. Returns <see langword="null"/> when
     /// no write filter is active. Cached per entity type and alias.
     /// </summary>

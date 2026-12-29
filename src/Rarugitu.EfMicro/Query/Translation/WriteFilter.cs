@@ -46,7 +46,9 @@ internal sealed class QueryWriteFilter : Update.WriteFilter
             NavigationFinder.ThrowIfUsesNavigations(filter);
         }
 
+        // A table of a subquery with the same name would capture the filter's references to the written row.
         var context = new QueryCompilationContext(services);
+        context.ReserveTableAlias(tableAlias);
         var translator = new QueryTranslator(context);
         var owner = new ShapedQuery(new SelectExpression([], [new TableExpression(entityType.TableName, entityType.Schema, tableAlias)]), Expression.Empty());
         var columns = new Dictionary<IProperty, SqlExpression>(ReferenceEqualityComparer.Instance);
