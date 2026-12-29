@@ -200,7 +200,8 @@ internal abstract class TypeBase : ITypeBase
     /// <summary>
     /// The field set for a property without a setter: the compiler-generated backing field of an auto-property (on the
     /// property's declaring type, which may be a base class), then <c>_camel</c>, <c>_Name</c>, <c>m_camel</c> (on the
-    /// type, or a non-private field of a base type) with the property's type, as the generator does.
+    /// type, or a non-private field of a base type) with the property's type or a more specific one. The generator finds the
+    /// same field, and leaves one of a more specific type to reflection.
     /// </summary>
     private FieldInfo? FindBackingField(PropertyInfo property)
     {

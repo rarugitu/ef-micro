@@ -671,8 +671,13 @@ namespace Rarugitu.EfMicro.Generator
                 // Private members of types from other assemblies are invisible here: let the runtime reflect.
                 return null;
             }
-            else if (FindField(type, property) is not { } field)
+            else if (FindField(type, property, compilation, out var isMoreSpecific) is not { } field)
             {
+                if (isMoreSpecific)
+                {
+                    return null;
+                }
+
                 if (!SymbolEqualityComparer.Default.Equals(declaring.ContainingAssembly, compilation.Assembly))
                 {
                     // Declared on a base class from another assembly: its private setter or backing field is invisible here
@@ -834,9 +839,14 @@ namespace Rarugitu.EfMicro.Generator
                 : null;
         }
 
-        /// <summary>The field the runtime would use for a property without a setter (backing field, then _camel, _Name, m_camel).</summary>
-        private static IFieldSymbol? FindField(INamedTypeSymbol type, IPropertySymbol property)
+        /// <summary>
+        /// The field the runtime would use for a property without a setter (backing field, then _camel, _Name, m_camel), or
+        /// <see langword="null"/>. <paramref name="isMoreSpecific"/> says that there is one, but of a more specific type
+        /// (<c>List&lt;string&gt; _tags</c> for <c>IReadOnlyList&lt;string&gt; Tags</c>): only the runtime sets such fields.
+        /// </summary>
+        private static IFieldSymbol? FindField(INamedTypeSymbol type, IPropertySymbol property, Compilation compilation, out bool isMoreSpecific)
         {
+            isMoreSpecific = false;
             foreach (var member in property.ContainingType.GetMembers())
             {
                 if (member is IFieldSymbol { IsStatic: false } field && SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property))
@@ -849,21 +859,52 @@ namespace Rarugitu.EfMicro.Generator
             var camel = char.ToLowerInvariant(name[0]) + name.Substring(1);
             foreach (var candidate in new[] { "_" + camel, "_" + name, "m_" + camel })
             {
-                for (var current = type; current is not null; current = current.BaseType)
+                if (FindInstanceField(type, candidate) is not { } field)
                 {
-                    foreach (var member in current.GetMembers(candidate))
+                    continue;
+                }
+
+                if (SymbolEqualityComparer.Default.Equals(field.Type.WithNullableAnnotation(NullableAnnotation.None), property.Type.WithNullableAnnotation(NullableAnnotation.None)))
+                {
+                    return field;
+                }
+
+                if (IsAssignable(field.Type, property.Type, compilation))
+                {
+                    isMoreSpecific = true;
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The most derived instance field of this name, like <c>Type.GetField</c>: private ones only on the type itself.</summary>
+        private static IFieldSymbol? FindInstanceField(INamedTypeSymbol type, string name)
+        {
+            for (var current = type; current is not null; current = current.BaseType)
+            {
+                foreach (var member in current.GetMembers(name))
+                {
+                    if (member is IFieldSymbol { IsStatic: false } field
+                        && (SymbolEqualityComparer.Default.Equals(current, type) || field.DeclaredAccessibility != Accessibility.Private))
                     {
-                        if (member is IFieldSymbol { IsStatic: false, IsConst: false } field
-                            && (SymbolEqualityComparer.Default.Equals(current, type) || field.DeclaredAccessibility != Accessibility.Private)
-                            && SymbolEqualityComparer.Default.Equals(field.Type.WithNullableAnnotation(NullableAnnotation.None), property.Type.WithNullableAnnotation(NullableAnnotation.None)))
-                        {
-                            return field;
-                        }
+                        return field;
                     }
                 }
             }
 
             return null;
+        }
+
+        /// <summary>Whether a value of <paramref name="from"/> is one of <paramref name="to"/>, like <c>Type.IsAssignableFrom</c>: without conversions that make another value.</summary>
+        private static bool IsAssignable(ITypeSymbol from, ITypeSymbol to, Compilation compilation)
+        {
+            var conversion = compilation.ClassifyCommonConversion(from, to);
+            return conversion.IsImplicit
+                   && !conversion.IsUserDefined
+                   && !conversion.IsNumeric
+                   && (!conversion.IsNullable || SymbolEqualityComparer.Default.Equals(from, SymbolHelpers.Unwrap(to)));
         }
 
         private static bool IsAccessible(ISymbol symbol, Compilation compilation)

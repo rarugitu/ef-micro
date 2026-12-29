@@ -157,6 +157,7 @@ internal static class ModelSchema
         CREATE TABLE "mf_kinds" ("Id" text PRIMARY KEY, "Name" text NOT NULL);
         CREATE TABLE "mf_kind_parts" ("Id" serial PRIMARY KEY, "KindId" text NULL);
         CREATE TABLE "mf_text_guids" ("Id" text PRIMARY KEY, "Name" text NOT NULL);
+        CREATE TABLE "mf_players" ("Id" serial PRIMARY KEY, "Name" text NOT NULL, "Score" int NULL, "Tags" text NULL);
         CREATE TABLE "mf_byte_guids" ("Id" bytea PRIMARY KEY, "Name" text NOT NULL);
 
         """;
@@ -170,6 +171,7 @@ internal static class ModelSchema
         CREATE TABLE [mf_kinds] ([Id] varchar(20) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
         CREATE TABLE [mf_kind_parts] ([Id] int IDENTITY PRIMARY KEY, [KindId] varchar(20) NULL);
         CREATE TABLE [mf_text_guids] ([Id] varchar(36) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
+        CREATE TABLE [mf_players] ([Id] int IDENTITY PRIMARY KEY, [Name] nvarchar(100) NOT NULL, [Score] int NULL, [Tags] nvarchar(100) NULL);
         CREATE TABLE [mf_byte_guids] ([Id] varbinary(16) PRIMARY KEY, [Name] nvarchar(100) NOT NULL);
 
         """;
