@@ -654,15 +654,18 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// W-13: the exception to throw instead of <paramref name="exception"/>, raised while executing a command of
-    /// <paramref name="operation"/>, when it may mean that the user-supplied connection has a transaction EF Micro was
+    /// The exception to throw instead of <paramref name="exception"/>, raised while executing a command of
+    /// <paramref name="operation"/>: an <see cref="OperationCanceledException"/> when the caller cancelled it. W-13: or an
+    /// explanation when it may mean that the user-supplied connection has a transaction EF Micro was
     /// not given (<c>UseTransaction</c>): an <see cref="InvalidOperationException"/> on a connection that was
     /// already open, outside any transaction EF Micro knows about, from a provider that requires the transaction on
     /// every command (<see cref="Providers.DatabaseProvider.RequiresTransactionOnCommands"/>, SqlClient). Otherwise
     /// <see langword="null"/>. Costs nothing until a command fails.
     /// </summary>
-    public Exception? ExplainCommandError(Exception exception, string operation)
-        => exception is InvalidOperationException
+    public Exception? ExplainCommandError(Exception exception, string operation, CancellationToken cancellationToken = default)
+        => CommandCancellation.Explain(exception, operation, cancellationToken) is { } canceled
+            ? canceled
+            : exception is InvalidOperationException
            && _kind == LeaseKind.Shared
            && Transaction is null
            && _enlistment == AmbientEnlistment.None

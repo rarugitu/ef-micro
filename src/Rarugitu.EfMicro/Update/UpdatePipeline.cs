@@ -220,7 +220,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync") is { } explained)
+            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken) is { } explained)
             {
                 throw explained;
             }
@@ -232,7 +232,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                     failed >= 0 ? entities[failed] : null,
                     "inserting",
                     context.Options.IsSensitiveDataLoggingEnabled,
-                    cancellationToken,
                     error => StoreGeneratedKeyHint(context, entityType, plan, error),
                     failed >= 0 ? rangeOffset + failed : null) is { } wrapped)
             {
@@ -649,12 +648,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             savepoint.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync") is { } explained)
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync", cancellationToken) is { } explained)
             {
                 throw explained;
             }
 
-            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
+            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -932,17 +931,13 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         return builder.ToString();
     }
 
-    /// <summary>
-    /// Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved. A provider error
-    /// caused by cancellation becomes <see cref="OperationCanceledException"/>.
-    /// </summary>
+    /// <summary>Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved.</summary>
     private static Exception? Wrap(
         Exception exception,
         IEntityType entityType,
         object? entity,
         string verb,
         bool includeProviderMessage,
-        CancellationToken cancellationToken,
         Func<DbException, string?>? hint = null,
         int? entityIndex = null)
     {
@@ -955,7 +950,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             entityType.ClrType,
             KeyValues(entityType, entity),
             includeProviderMessage,
-            cancellationToken,
             hint,
             entityIndex);
     }

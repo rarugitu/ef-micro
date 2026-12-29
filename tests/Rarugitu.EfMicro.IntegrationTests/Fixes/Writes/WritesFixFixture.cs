@@ -220,6 +220,9 @@ public abstract class WritesFixFixture : IAsyncLifetime
         CREATE TABLE "W" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        -- CancelledQueryTests: cross-joined with itself.
+        CREATE TABLE "WfxSeeds" ("Id" integer PRIMARY KEY, "Text" text NOT NULL, "ParentId" integer NULL);
+        INSERT INTO "WfxSeeds" VALUES (1, 'seed 1', 1), (2, 'seed 2', 1), (3, 'seed 3', 2), (4, 'seed 4', 2), (5, 'seed 5', 3), (6, 'seed 6', 3), (7, 'seed 7', 4), (8, 'seed 8', 4);
         CREATE TABLE "WfcDocs" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE "WfsMembers" ("Id" integer PRIMARY KEY, "UserId" integer NOT NULL, "TenantId" integer NULL);
 
@@ -372,6 +375,9 @@ public abstract class WritesFixFixture : IAsyncLifetime
         CREATE TABLE [w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        -- CancelledQueryTests: cross-joined with itself.
+        CREATE TABLE [WfxSeeds] ([Id] int NOT NULL PRIMARY KEY, [Text] nvarchar(200) NOT NULL, [ParentId] int NULL);
+        INSERT INTO [WfxSeeds] VALUES (1, 'seed 1', 1), (2, 'seed 2', 1), (3, 'seed 3', 2), (4, 'seed 4', 2), (5, 'seed 5', 3), (6, 'seed 6', 3), (7, 'seed 7', 4), (8, 'seed 8', 4);
         CREATE TABLE [WfcDocs] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [WfsMembers] ([Id] int NOT NULL PRIMARY KEY, [UserId] int NOT NULL, [TenantId] int NULL);
         GO

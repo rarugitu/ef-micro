@@ -4,8 +4,8 @@ namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
 /// Turns provider errors of writes (entity writes and ExecuteUpdate/ExecuteDelete) into <see cref="MicroUpdateException"/>
-/// with the provider exception as the inner exception (ARCHITECTURE §7). A provider error caused by cancellation becomes
-/// <see cref="OperationCanceledException"/>; any other exception is left alone.
+/// with the provider exception as the inner exception (ARCHITECTURE §7). Any other exception is left alone. Cancellations
+/// are handled before (<see cref="Storage.ConnectionLease.ExplainCommandError"/>).
 /// </summary>
 internal static class WriteErrors
 {
@@ -17,7 +17,6 @@ internal static class WriteErrors
     /// Whether to copy the provider message: it can contain data (e.g. SQL Server's "The duplicate key value is (...)"),
     /// so only with sensitive data logging.
     /// </param>
-    /// <param name="cancellationToken">The operation's token.</param>
     /// <param name="hint">A sentence appended to the message, computed from the provider error (never data).</param>
     /// <param name="entityIndex">The failing entity's index in an <c>InsertRangeAsync</c> range, when known.</param>
     /// <returns>The exception to throw instead, or <see langword="null"/> to rethrow <paramref name="exception"/>.</returns>
@@ -27,18 +26,12 @@ internal static class WriteErrors
         Type? entityType,
         IReadOnlyList<object?>? keyValues,
         bool includeProviderMessage,
-        CancellationToken cancellationToken,
         Func<DbException, string?>? hint = null,
         int? entityIndex = null)
     {
         if (exception is not DbException dbException)
         {
             return null;
-        }
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return new OperationCanceledException("EF Micro: the write was canceled.", dbException, cancellationToken);
         }
 
         var message = includeProviderMessage
