@@ -242,6 +242,9 @@ An error that names a part of a query shows its text, date, `Guid`, `decimal` an
 | A string method with a `StringComparison` argument. | The database compares with the column's collation. |
 | `IgnoreQueryFilters(names)` with a name no entity type in the query has as a filter. | The message lists the named filters of the entity types in the query. |
 | A bitwise operator (`&`, `|`, `^`, `~`) on a value stored through a converter in a non-integer column. | Store the flags as a number, or compare whole values. |
+| `Where`, `Any`, `Count` or `All` with a condition on groups after `Take` or `Skip`. | Project the groups first: `GroupBy(...).OrderBy(...).Take(n).Select(g => new { g.Key, ... }).Where(...)`. |
+| `new P { X = ..., Y = ... }` on both sides of a set operation, a join key or `==`, with different members or constructors. | Set the same members on both sides, in any order. |
+| A value computed after `Distinct()` on the elements of a group: `g.Select(x => x.Name).Distinct().Sum(n => n.Length)`. | Compute it before `Distinct()` if equal results count once, or load the distinct values. `g.Distinct()` on the grouped entities themselves changes nothing and is ignored. |
 | Two values stored through different value conversions are compared or combined (a `decimal` stored as hundredths with one stored as is, an enum stored as text with one stored as a number). | Configure the same conversion for both. What counts as the same: [PRD section 11](PRD.md#11-behavioral-differences-from-ef-core). |
 | `Min`/`Max` of `Guid` or `byte[]`; on SQL Server a subquery in an aggregate over group rows; on SQL Server date arithmetic with `TimeSpan` values. | See [providers.md](providers.md). |
 | `GetValueOrDefault()` on a type whose default can't be written through its mapping. | Use `GetValueOrDefault(value)` or `??`. |
