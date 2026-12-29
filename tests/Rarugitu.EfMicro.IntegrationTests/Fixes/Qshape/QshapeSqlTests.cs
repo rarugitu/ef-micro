@@ -148,4 +148,19 @@ public sealed partial class QshapeSqlTests
             }
         }
     }
+
+    [Fact]
+    public void Aggregate_over_a_navigation_of_the_elements_does_not_group_by_its_table()
+    {
+        // The related table can have a column that can't be grouped by (json).
+        foreach (var (db, sqlServer) in Both())
+        {
+            using (db)
+            {
+                var sql = db.QsOrders.GroupBy(o => o.Id).Select(g => new { g.Key, Name = g.Max(o => o.Customer.Name) }).ToQueryString();
+
+                Assert.EndsWith(sqlServer ? "GROUP BY [q].[Id]" : "GROUP BY \"q\".\"Id\"", sql.TrimEnd());
+            }
+        }
+    }
 }
