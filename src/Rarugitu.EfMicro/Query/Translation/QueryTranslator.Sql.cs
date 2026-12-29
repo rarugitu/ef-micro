@@ -94,11 +94,18 @@ internal sealed partial class QueryTranslator
         {
             if (!IsPredicate(operand) && operand.TypeMapping is { } mapping && IsConvertedBoolean(mapping))
             {
-                operand = AsCondition(operand);
+                operand = operand.Type == typeof(bool?) ? IsTrueOrNull(operand) : AsCondition(operand);
             }
 
             return AsValue(operand);
         }
+    }
+
+    /// <summary>A value-converted <c>bool?</c> as <c>x = 1</c>, typed <c>bool?</c>, so that it keeps its NULL as a value.</summary>
+    private SqlBinaryExpression IsTrueOrNull(SqlExpression converted)
+    {
+        var isTrue = (SqlBinaryExpression)AsCondition(converted);
+        return new SqlBinaryExpression(isTrue.OperatorType, isTrue.Left, isTrue.Right, typeof(bool?), isTrue.TypeMapping);
     }
 
     /// <summary>
@@ -514,9 +521,7 @@ internal sealed partial class QueryTranslator
                 var right = AsValue(TranslateSql(binary.Right));
                 if (left.TypeMapping is { } stored && IsConvertedBoolean(stored) && right.TypeMapping is { Converter: null })
                 {
-                    // A boolean stored as 0/1 meets a boolean: compared with its true, typed bool? to keep its NULL.
-                    var isTrue = (SqlBinaryExpression)AsCondition(left);
-                    left = new SqlBinaryExpression(isTrue.OperatorType, isTrue.Left, isTrue.Right, typeof(bool?), isTrue.TypeMapping);
+                    left = IsTrueOrNull(left); // a boolean stored as 0/1 meets a boolean
                 }
 
                 right = InSameConversion(left, right, binary);

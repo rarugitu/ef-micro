@@ -55,6 +55,19 @@ public abstract class NullOperandTests(QexprFixture fixture) : CastTestBase(fixt
     }
 
     [Fact]
+    public async Task A_converted_boolean_meets_a_boolean_with_its_null()
+    {
+        await SameRowsAsync(
+            c => c.NumFlag == c.Flag,
+            c => c.Flag != c.NumFlag,
+            c => c.NumFlag == (c.M > 1),
+            c => c.NumFlag != (c.M > 1),
+            c => (c.NumFlag ^ c.Flag) == null,
+            c => (c.NumFlag ^ (c.M > 1)) == null);
+        await SameValuesAsync(q => q.Select(c => new { A = c.NumFlag == c.Flag, B = c.NumFlag ^ (c.M > 1) }));
+    }
+
+    [Fact]
     public async Task ToString_of_a_null_value_is_empty()
     {
         await SameRowsAsync(
