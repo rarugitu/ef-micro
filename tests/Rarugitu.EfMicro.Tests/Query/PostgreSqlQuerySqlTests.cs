@@ -237,7 +237,7 @@ public sealed class PostgreSqlQuerySqlTests
 
             SELECT date_part('month', ("b"."PublishedAt" AT TIME ZONE 'UTC'))::int
             FROM "Books" AS "b"
-            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND date_part('year', ("b"."PublishedAt" AT TIME ZONE 'UTC'))::int = 2020 AND ("b"."PublishedAt" + make_interval(days => 3)) > @__cutoff_0
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND date_part('year', ("b"."PublishedAt" AT TIME ZONE 'UTC'))::int = 2020 AND (("b"."PublishedAt" AT TIME ZONE 'UTC' + make_interval(days => 3)) AT TIME ZONE 'UTC') > @__cutoff_0
             """);
 
     [Fact]
@@ -1337,7 +1337,7 @@ public sealed class PostgreSqlQuerySqlTests
 
             SELECT "b"."Id"
             FROM "Books" AS "b"
-            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND ("b"."PublishedAt" + make_interval(secs => @__days_0 * 86400)) < @__cutoff_1 AND ("b"."PublishedAt" + make_interval(secs => @__hours_2 * 3600)) > @__cutoff_3 AND ("b"."PublishedAt" + make_interval(days => 2)) > @__cutoff_4
+            WHERE NOT ("b"."IsDeleted") AND "b"."TenantId" = @__ef_filter_TenantId_0 AND ("b"."PublishedAt" + make_interval(secs => @__days_0 * 86400)) < @__cutoff_1 AND ("b"."PublishedAt" + make_interval(secs => @__hours_2 * 3600)) > @__cutoff_3 AND (("b"."PublishedAt" AT TIME ZONE 'UTC' + make_interval(days => 2)) AT TIME ZONE 'UTC') > @__cutoff_4
             """);
 
     [Fact]

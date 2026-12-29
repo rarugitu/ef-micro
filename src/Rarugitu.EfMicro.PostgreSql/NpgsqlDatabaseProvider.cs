@@ -17,6 +17,7 @@ namespace Rarugitu.EfMicro.PostgreSql;
 public sealed class NpgsqlDatabaseProvider : DatabaseProvider
 {
     private readonly NpgsqlOptionsBuilder _options;
+    private SqlExpressionFactory? _sqlExpressionFactory;
 
     internal NpgsqlDatabaseProvider(NpgsqlOptionsBuilder options) => _options = options;
 
@@ -55,6 +56,8 @@ public sealed class NpgsqlDatabaseProvider : DatabaseProvider
             : new NpgsqlConnection(_options.ConnectionString);
 
     public override QuerySqlGenerator CreateQuerySqlGenerator() => new NpgsqlQuerySqlGenerator();
+
+    public override SqlExpressionFactory SqlExpressionFactory => _sqlExpressionFactory ??= new NpgsqlSqlExpressionFactory(TypeMappings);
 
     public override IReadOnlyList<IMethodCallTranslator> MethodTranslators { get; } = [NpgsqlTranslators.Instance];
 

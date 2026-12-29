@@ -65,7 +65,7 @@ public sealed class DatabaseFailureSqlTests
         var sql = db.Nums.Where(n => n.At + day > n.At - n.Span).ToQueryString();
 
         Assert.Contains("-- @__day_0='1.00:00:00'", sql);
-        Assert.Contains("WHERE \"q\".\"At\" + @__day_0 > \"q\".\"At\" - \"q\".\"Span\"", sql);
+        Assert.Contains("WHERE ((\"q\".\"At\" AT TIME ZONE 'UTC' + @__day_0) AT TIME ZONE 'UTC') > ((\"q\".\"At\" AT TIME ZONE 'UTC' - \"q\".\"Span\") AT TIME ZONE 'UTC')", sql);
     }
 
     [Fact]

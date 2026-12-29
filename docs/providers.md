@@ -32,7 +32,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `(decimal)x` | `CAST(x AS numeric)` | integers: `decimal(3\|5\|10\|19\|20, 0)` by type; `float`/`double`: `decimal(38,18)` | No digits lost to a default scale. On SQL Server a double keeps its exact binary digits (`0.1` becomes `0.100000000000000006`). |
 | `(char)n` | `chr(n)` | `NCHAR(n)` | |
 | `(int)c` on a `char` column | `ascii(c)` | `UNICODE(c)` | |
-| `DateTime ± TimeSpan`, `DateTime - DateTime`, `TimeSpan ± TimeSpan` (and the `DateTimeOffset` forms) | `interval` arithmetic | not translated | SQL Server has no interval type: use `AddDays`… or `(a - b).TotalDays`… |
+| `DateTime ± TimeSpan`, `DateTime - DateTime`, `TimeSpan ± TimeSpan` (and the `DateTimeOffset` forms) | `interval` arithmetic, on `timestamp with time zone` values at UTC | not translated | SQL Server has no interval type: use `AddDays`… or `(a - b).TotalDays`… |
 | `TimeSpan * n`, `TimeSpan / n`, `TimeOnly - TimeOnly` | not translated | not translated | Compute with `TotalSeconds`…. A `TimeOnly` difference counts forward across midnight in C#, but not in SQL. |
 
 ## Strings
@@ -82,12 +82,14 @@ The characters of `Trim('a', 'b')` are sent as one string parameter (`@__0='ab'`
 | Member | PostgreSQL | SQL Server |
 |---|---|---|
 | `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, `DayOfYear`, `DayOfWeek` (`DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`) | `date_part(...)`; `timestamp with time zone` values are read at UTC | `DATEPART(...)`; `DayOfWeek` is `(DATEPART(weekday, x) + @@DATEFIRST - 1) % 7` |
-| `DateTime.Date`, `DateTimeOffset.Date` | `date_trunc('day', x, 'UTC')` | `CONVERT(date, x)` |
+| `DateTime.Date`, `DateTimeOffset.Date` | `date_trunc('day', x, 'UTC')`; `timestamp` and `date` columns: `date_trunc('day', x::timestamp)` | `CONVERT(date, x)` |
 | `DateTimeOffset.UtcDateTime` | the value itself | `CONVERT(datetime2, x AT TIME ZONE 'UTC')` |
-| `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds`, `AddMilliseconds` | `x + make_interval(...)`; a fractional amount is kept (`AddDays(1.5)` adds 36 hours) | `DATEADD(...)`; a fractional amount is added in whole milliseconds |
+| `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds`, `AddMilliseconds` | `x + make_interval(...)`; days, months and years are added to a `timestamp with time zone` at UTC: `(x AT TIME ZONE 'UTC' + make_interval(...)) AT TIME ZONE 'UTC'`; a fractional amount is kept (`AddDays(1.5)` adds 36 hours) | `DATEADD(...)`; a fractional amount is added in whole milliseconds |
 | `DateOnly.AddYears/AddMonths/AddDays` | as above, cast back to `date` | `DATEADD` |
 | `TimeOnly.AddHours/AddMinutes` | as above | `DATEADD` |
 | `span.TotalDays`, `TotalHours`, `TotalMinutes`, `TotalSeconds`, `TotalMilliseconds`, also `(a - b).TotalDays`… | `date_part('epoch', x) / n` | `CAST(DATEDIFF_BIG(microsecond, b, a) AS float) / 1e6 / n`; differences are counted in whole microseconds |
+
+On PostgreSQL the members above do not depend on the session's `TimeZone`: `timestamp with time zone` values count in UTC, `timestamp` and `date` values as they are stored. A time computed from a `date` column (`x.Day.AddHours(1)`, `x.Day + span`) is a `timestamp`; it can be compared with a `DateTime` of any `Kind`, like the column.
 
 On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue` are stored and compared as `-infinity`/`infinity`, in parameters (Npgsql's behavior) and in literals alike, unless the `Npgsql.DisableDateTimeInfinityConversions` switch is set.
 

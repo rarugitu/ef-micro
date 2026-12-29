@@ -158,7 +158,7 @@ public sealed class MissingTranslationSqlTests
     }
 
     [Theory]
-    [InlineData("PostgreSql", "SELECT @__start_0 + make_interval(months => \"q\".\"I\") AS \"A\", CAST(@__day_1 + make_interval(days => \"q\".\"I\") AS date) AS \"B\"")]
+    [InlineData("PostgreSql", "SELECT (@__start_0 AT TIME ZONE 'UTC' + make_interval(months => \"q\".\"I\")) AT TIME ZONE 'UTC' AS \"A\", CAST(@__day_1 + make_interval(days => \"q\".\"I\") AS date) AS \"B\"")]
     [InlineData("SqlServer", "SELECT DATEADD(month, [q].[I], @__start_0) AS [A], DATEADD(day, [q].[I], @__day_1) AS [B]")]
     public void Date_functions_take_values_from_outside_the_query(string provider, string expected)
     {
