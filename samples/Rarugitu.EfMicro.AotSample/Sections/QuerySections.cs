@@ -41,6 +41,12 @@ internal sealed class ProjectionSection : ISampleSection
             summaries,
             "positional record constructor with collection aggregates");
 
+        var spenders = await db.Customers
+            .Select(c => new CustomerSummary(c.Id, c.Name, c.Orders.Count(), c.Orders.Sum(o => o.Total)))
+            .Where(s => s.OrderCount > 1 && s.Name == "Bob")
+            .ToListAsync();
+        runner.Sequence([new CustomerSummary(bob, "Bob", 2, 35.50m)], spenders, "filter on the members of a positional record");
+
         var rows = await db.Orders
             .Where(o => o.Customer!.Name == "Bob")
             .OrderBy(o => o.Total)

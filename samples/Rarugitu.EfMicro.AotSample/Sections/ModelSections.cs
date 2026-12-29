@@ -94,3 +94,40 @@ internal sealed class QueryStringSection : ISampleSection
         return Task.CompletedTask;
     }
 }
+
+/// <summary>
+/// Members of positional records that a query constructs are their constructor arguments; those of other classes are not
+/// known. The records are recognized by reflection, for which the source generator keeps what trimming would remove.
+/// </summary>
+internal sealed class ConstructedRecordSection : ISampleSection
+{
+    public string Name => "Members of constructed records";
+
+    public bool NeedsDatabase => false;
+
+    public async Task RunAsync(SampleRunner runner)
+    {
+        await using var db = runner.CreateContext();
+        var expected = db.Products.Where(p => p.Name == "Lamp").OrderBy(p => p.Id).Select(p => p.Id).ToQueryString();
+
+        runner.Equal(expected, db.Products.Select(p => new PricedProduct(p.Id, p.Name, p.Price)).Where(r => r.Name == "Lamp").OrderBy(r => r.Id).Select(r => r.Id).ToQueryString(), "positional record");
+        runner.Equal(expected, db.Products.Select(p => new RankedProduct(p.Id, p.Name, p.Price, 1)).Where(r => r.Name == "Lamp").OrderBy(r => r.Id).Select(r => r.Id).ToQueryString(), "inherited members");
+        runner.Equal(expected, db.Products.Select(p => new OverridingRow(p.Id, p.Name)).Where(r => r.Name == "Lamp").OrderBy(r => r.Id).Select(r => r.Id).ToQueryString(), "overridden member");
+        runner.Equal(expected, db.Products.Select(p => new Keyed<int>(p.Id, p.Name)).Where(r => r.Name == "Lamp").OrderBy(r => r.Key).Select(r => r.Key).ToQueryString(), "generic record struct");
+        runner.Equal(expected, db.Products.Select(p => new Private(p.Id, p.Name)).Where(r => r.Name == "Lamp").OrderBy(r => r.Id).Select(r => r.Id).ToQueryString(), "private nested record");
+        runner.Equal(expected, db.Products.Select(p => new KeyValuePair<int, string>(p.Id, p.Name)).Where(r => r.Value == "Lamp").OrderBy(r => r.Key).Select(r => r.Key).ToQueryString(), "KeyValuePair");
+        runner.Equal(expected, db.Products.Select(p => new ValueTuple<int, string>(p.Id, p.Name)).Where(r => r.Item2 == "Lamp").OrderBy(r => r.Item1).Select(r => r.Item1).ToQueryString(), "ValueTuple");
+        runner.Check(db.Products.GroupBy(p => new Keyed<decimal>(p.Price, p.Name)).Select(g => g.Key.Name).ToQueryString().Contains("GROUP BY", StringComparison.Ordinal), "record as a grouping key");
+
+        await RejectedAsync(() => db.Products.Select(p => new TrimmedRecord(p.Id, p.Name)).Where(r => r.Name == "Lamp").ToListAsync(), "TrimmedRecord.Name");
+        await RejectedAsync(() => db.Products.Select(p => new TrimmedClass(p.Id, p.Name)).Where(r => r.Name == "Lamp").ToListAsync(), "TrimmedClass.Name");
+
+        async Task RejectedAsync(Func<Task> query, string member)
+        {
+            var error = await runner.ThrowsAsync<InvalidOperationException>(query, $"{member} throws");
+            runner.Check(error?.Message.Contains($"the value of '{member}' is not known", StringComparison.Ordinal) == true, $"the error names {member}");
+        }
+    }
+
+    private sealed record Private(int Id, string Name);
+}

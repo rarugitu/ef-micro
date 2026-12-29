@@ -309,6 +309,13 @@ Collection elements: one EfMicro.CollectionElements.g.cs per assembly calls Regi
   that names this method. Not registered: types with a type parameter anywhere in their name (nested in a
   generic type), file-local, inaccessible or [Obsolete(error: true)] types. The file suppresses the
   experimental and obsolete diagnostic IDs of the element types it names.
+Records: queries read the constructor arguments of positional records as their members (ConstructedObject). The
+  runtime recognizes a positional record by its compiler-generated Deconstruct method. One
+  EfMicro.ConstructedRecords.g.cs per assembly keeps that method through trimming ([DynamicDependency] on an empty
+  module initializer) for every record that a query expression constructs and for its base records, and the
+  properties that override an abstract one. EfMicro.RecordMembers.g.cs has an [assembly: GeneratedRecordMember]
+  for every parameter of a positional record of the assembly whose member the record declares itself or changes
+  on its way to the base record: compiled code does not show that.
 ```
 
 **Consumption.** `TypeBase.CreateAccessor` takes the generated accessor and otherwise falls back to `ReflectionPropertyAccessor`. Two more consumers work the same way: `ModelFinalizer.BindConstructors` (generated constructors, same selection rules) and nullability. `ContextServices` uses the generated set list and initializer, then applies the configurations. `NavigationCollectionAccessor` (`Internal/NavigationCollections.cs`) is the Include fix-up helper, one per navigation: it fills an existing collection that can be added to, creates a missing one with the declared shape (`List<T>` for list and read-only interfaces, `HashSet<T>` for set interfaces), and replaces one that can't be added to (an array, `[]` for an interface type, a read-only wrapper) through the setter, init accessor or backing field (`_kids`, `_Kids`, `m_kids`, or the compiler backing field). It uses the generated factory when there is one and the same shapes through shared generic code otherwise. Arrays are written once per result. `TypeDiscovery.ResolveMapped` returns the `[DynamicallyAccessedMembers]`-annotated `Type` from the registry. That is why the generated path needs no trimming suppressions. Only the reflection fallback (`AssumeMappedWithoutGeneratedCode`) still carries one.

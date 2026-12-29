@@ -17,8 +17,10 @@ namespace Rarugitu.EfMicro.Generator
     /// <c>IEntityTypeConfiguration&lt;T&gt;</c> classes for the types the context reaches;</item>
     /// <item>one registration per value type that queries may project into collections (NativeAOT, see
     /// <see cref="CollectionElementExtractor"/>).</item>
+    /// <item>what identifies the positional records that queries construct, and their members that are not a constructor
+    /// argument (see <see cref="RecordExtractor"/>).</item>
     /// </list>
-    /// Everything registers with <c>Rarugitu.EfMicro.Internal.GeneratedCodeRegistry</c> from <c>[ModuleInitializer]</c>s.
+    /// Everything else registers with <c>Rarugitu.EfMicro.Internal.GeneratedCodeRegistry</c> from <c>[ModuleInitializer]</c>s.
     /// </summary>
     [Generator(LanguageNames.CSharp)]
     public sealed class MicroSourceGenerator : IIncrementalGenerator
@@ -120,6 +122,50 @@ namespace Rarugitu.EfMicro.Generator
                 if (pair.Right && pair.Left.Types.Count > 0)
                 {
                     spc.AddSource(SourceEmitter.CollectionElementsHintName, SourceEmitter.EmitCollectionElements(pair.Left));
+                }
+            });
+
+            // Positional records that queries construct: what identifies them must survive trimming.
+            var constructedRecords = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => RecordExtractor.IsConstructionCandidate(node),
+                    static (syntaxContext, cancellationToken) => RecordExtractor.ExtractConstructed(syntaxContext, cancellationToken))
+                .Where(static members => members.Count > 0)
+                .Collect()
+                .Select(static (found, _) => found
+                    .SelectMany(m => m)
+                    .Distinct()
+                    .OrderBy(m => m.AssemblyName, StringComparer.Ordinal).ThenBy(m => m.TypeName, StringComparer.Ordinal).ThenBy(m => m.Name, StringComparer.Ordinal)
+                    .ToEquatableArray())
+                .Combine(enabled);
+
+            context.RegisterSourceOutput(constructedRecords, static (spc, pair) =>
+            {
+                if (pair.Right && pair.Left.Count > 0)
+                {
+                    spc.AddSource(SourceEmitter.ConstructedRecordsHintName, SourceEmitter.EmitConstructedRecords(pair.Left.Items));
+                }
+            });
+
+            // Members of positional records that may not be the constructor argument of their name.
+            var recordMembers = context.SyntaxProvider
+                .CreateSyntaxProvider(
+                    static (node, _) => RecordExtractor.IsDeclarationCandidate(node),
+                    static (syntaxContext, cancellationToken) => RecordExtractor.ExtractChangedMembers(syntaxContext, cancellationToken))
+                .Where(static members => members.Count > 0)
+                .Collect()
+                .Select(static (found, _) => found
+                    .SelectMany(m => m)
+                    .Distinct()
+                    .OrderBy(m => m.TypeName, StringComparer.Ordinal).ThenBy(m => m.MemberName, StringComparer.Ordinal)
+                    .ToEquatableArray())
+                .Combine(enabled);
+
+            context.RegisterSourceOutput(recordMembers, static (spc, pair) =>
+            {
+                if (pair.Right && pair.Left.Count > 0)
+                {
+                    spc.AddSource(SourceEmitter.RecordMembersHintName, SourceEmitter.EmitRecordMembers(pair.Left.Items));
                 }
             });
         }

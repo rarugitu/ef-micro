@@ -58,7 +58,8 @@ internal sealed partial class QueryTranslator
                 return TranslateSequence(convert.Operand);
         }
 
-        switch (Resolve(expression))
+        var resolved = Resolve(expression);
+        switch (resolved)
         {
             case CollectionNavigationBinding navigation:
                 return CreateNavigationQuery(navigation);
@@ -79,6 +80,7 @@ internal sealed partial class QueryTranslator
                     "Use 'collection.Contains(x.Property)', which becomes IN (…).");
         }
 
+        ThrowIfUnknownMember(resolved);
         throw TranslationErrors.Untranslatable(expression, "it is not a query EF Micro can translate to SQL.");
     }
 
@@ -794,6 +796,8 @@ internal sealed partial class QueryTranslator
 
     private SqlExpression? JoinKeyPredicate(Expression outerKey, Expression innerKey, Expression origin)
     {
+        ThrowIfUnknownObject(outerKey, origin);
+        ThrowIfUnknownObject(innerKey, origin);
         var outerParts = JoinKeyParts(outerKey, origin).ToList();
         var innerParts = JoinKeyParts(AlignMembers(outerKey, innerKey, origin), origin).ToList();
         if (outerParts.Count != innerParts.Count)
@@ -1002,6 +1006,7 @@ internal sealed partial class QueryTranslator
 
         var keySelector = GetLambda(call, 1);
         var key = TranslateProjection(Bind(keySelector, source.Projection));
+        ThrowIfUnknownObject(key, keySelector);
         var groupBy = new List<SqlExpression>();
         var keyParts = Flatten(key, keySelector);
         if ((!_context.Provider.SupportsSubqueriesInAggregates && keyParts.Any(p => SubqueryFinder.Contains(p.Sql)))

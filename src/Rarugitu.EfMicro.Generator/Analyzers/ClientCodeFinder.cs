@@ -586,7 +586,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 return result;
             }
 
-            /// <summary>What is read of a member. Constructor parameters set the member of their name in any case, as in the translator.</summary>
+            /// <summary>What is read of a member. Constructor parameters are taken to set the member of their name, in any case.</summary>
             public Usage Member(string name) => _isAll ? All : _members is not null && _members.TryGetValue(name, out var usage) ? usage : None;
 
             public void Add(Usage other)

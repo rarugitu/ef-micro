@@ -224,6 +224,33 @@ public sealed class OrderRow
     public decimal Total { get; set; }
 }
 
+/// <summary>Positional records that queries construct and read again: inherited, overridden and generic members.</summary>
+public record PricedProduct(int Id, string Name, decimal Price);
+
+public sealed record RankedProduct(int Id, string Name, decimal Price, int Rank) : PricedProduct(Id, Name, Price);
+
+public abstract record NamedRow
+{
+    public abstract string Name { get; init; }
+}
+
+public sealed record OverridingRow(int Id, string Name) : NamedRow;
+
+public readonly record struct Keyed<TKey>(TKey Key, string Name);
+
+/// <summary>Not readable in SQL: a record that changes its argument, and a class with a constructor.</summary>
+public sealed record TrimmedRecord(int Id, string Name)
+{
+    public string Name { get; init; } = Name.Trim();
+}
+
+public sealed class TrimmedClass(int id, string name)
+{
+    public int Id { get; } = id;
+
+    public string Name { get; } = name.Trim();
+}
+
 /// <summary>Discovered by the source generator: no assembly scanning (MAP-3).</summary>
 internal sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 {

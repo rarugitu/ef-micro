@@ -70,6 +70,44 @@ namespace Rarugitu.EfMicro.Generator
 
         public const string EntityRegistrationsHintName = "EfMicro.Entities.g.cs";
 
+        public const string ConstructedRecordsHintName = "EfMicro.ConstructedRecords.g.cs";
+
+        public const string RecordMembersHintName = "EfMicro.RecordMembers.g.cs";
+
+        /// <summary>Keeps what identifies the positional records that queries construct (see <see cref="RecordExtractor"/>).</summary>
+        public static string EmitConstructedRecords(IEnumerable<PreservedMember> members)
+        {
+            var sb = Header([]);
+            sb.Append(ClassAttributes);
+            sb.Append("    internal static class ConstructedRecordInfo\n");
+            sb.Append("    {\n");
+            sb.Append("        [global::System.Runtime.CompilerServices.ModuleInitializer]\n");
+            foreach (var member in members)
+            {
+                sb.Append("        [global::System.Diagnostics.CodeAnalysis.DynamicDependency(").Append(Literal(member.Name)).Append(", ")
+                    .Append(Literal(member.TypeName)).Append(", ").Append(Literal(member.AssemblyName)).Append(")]\n");
+            }
+
+            sb.Append("        internal static void Preserve()\n        {\n        }\n");
+            sb.Append("    }\n}\n");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Reports the record members that may not be the constructor argument of their name. Attributes, not registrations:
+        /// they can be read before any code of the record's assembly has run.
+        /// </summary>
+        public static string EmitRecordMembers(IEnumerable<RecordMemberModel> members)
+        {
+            var sb = new StringBuilder(HeaderStart).Append('\n');
+            foreach (var member in members)
+            {
+                sb.Append("[assembly: ").Append(Internal).Append("GeneratedRecordMember(").Append(Literal(member.TypeName)).Append(", ").Append(Literal(member.MemberName)).Append(")]\n");
+            }
+
+            return sb.ToString();
+        }
+
         /// <summary>
         /// Registers the value types that queries may project into collections. The statically typed calls make NativeAOT
         /// compile the collection code for each type (see <see cref="CollectionElementExtractor"/>).

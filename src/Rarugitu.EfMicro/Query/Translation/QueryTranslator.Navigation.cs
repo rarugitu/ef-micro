@@ -903,6 +903,7 @@ internal sealed partial class QueryTranslator
                     result.Add((TranslateSql(node), name ?? "c"));
                     break;
                 default:
+                    ThrowIfUnknownMember(node);
                     throw TranslationErrors.Untranslatable(
                         origin,
                         "this projection contains values computed on the client or collections, which cannot be used here.",
@@ -1019,6 +1020,7 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(origin, "a whole entity cannot be used as a key.", "Use its properties, e.g. OrderBy(o => o.Customer.Name).");
         }
 
+        ThrowIfUnknownObject(key, origin);
         try
         {
             using var attempt = TranslationErrors.Attempt();

@@ -176,8 +176,6 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    internal bool TryTranslateSql(Expression expression, out SqlExpression? sql) => TryTranslateSql(expression, out sql, out _);
-
     /// <summary>Translates <paramref name="expression"/>, or returns <see langword="false"/> and the reason it has no translation.</summary>
     private bool TryTranslateSql(Expression expression, out SqlExpression? sql, out string? reason)
     {
@@ -289,36 +287,7 @@ internal sealed partial class QueryTranslator
             }
 
             case NewExpression @new:
-            {
-                if (@new.Members is not null)
-                {
-                    for (var i = 0; i < @new.Members.Count; i++)
-                    {
-                        if (SameMember(@new.Members[i], member))
-                        {
-                            return @new.Arguments[i];
-                        }
-                    }
-                }
-
-                if (@new.Type == typeof(TimeSpan))
-                {
-                    // Its constructors' hours and minutes are not its Hours and Minutes: new TimeSpan(0, 70, 0).Minutes is 10.
-                    return null;
-                }
-
-                // DTO/record constructors: match parameters by name.
-                var parameters = @new.Constructor?.GetParameters() ?? [];
-                for (var i = 0; i < parameters.Length; i++)
-                {
-                    if (string.Equals(parameters[i].Name, member.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return @new.Arguments[i];
-                    }
-                }
-
-                return null;
-            }
+                return ConstructedObject.FindArgument(@new, member);
 
             case MemberInitExpression init:
             {
@@ -347,7 +316,7 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    private static bool SameMember(MemberInfo a, MemberInfo b)
+    internal static bool SameMember(MemberInfo a, MemberInfo b)
         => a == b || (a.Name == b.Name && (a.DeclaringType == b.DeclaringType || a is MethodInfo || b is MethodInfo
                                             || a.DeclaringType?.IsAssignableFrom(b.DeclaringType) == true
                                             || b.DeclaringType?.IsAssignableFrom(a.DeclaringType) == true));
@@ -401,6 +370,8 @@ internal sealed partial class QueryTranslator
                 return total;
             }
 
+            ThrowIfUnknownMember(member);
+
             var declaringType = member.Expression.Type;
             if (Nullable.GetUnderlyingType(declaringType) is not null)
             {
@@ -430,6 +401,74 @@ internal sealed partial class QueryTranslator
             $"the member '{member.Member.DeclaringType?.Name}.{member.Member.Name}' has no SQL translation.",
             "Use it on a value computed before the query (it is sent as a parameter), or on the loaded rows (after ToListAsync()).");
     }
+
+    /// <summary>
+    /// Reports a member of an object that the query constructs whose value is not known (<see cref="ConstructedObject"/>):
+    /// taking a constructor argument for it could silently filter or sort by another value. The expression is resolved.
+    /// </summary>
+    private void ThrowIfUnknownMember(Expression expression)
+    {
+        if (expression is MemberExpression { Expression: { } instance, Member: var member } && ConstructedType(StripConvert(instance)) is { } type)
+        {
+            throw TranslationErrors.Untranslatable(
+                expression,
+                $"the value of '{type.Name}.{member.Name}' is not known, because the query does not set it and the constructor of '{type.Name}' can change its arguments. "
+                + $"Use a positional record that does not declare '{member.Name}' itself, an anonymous type, or an object initializer: new {type.Name} {{ {member.Name} = ... }}."
+                + ConstructedObject.TrimmingHint(type));
+        }
+    }
+
+    /// <summary>Reports an object in a key or comparison whose value is not that of its constructor's arguments (<see cref="ConstructedObject"/>).</summary>
+    private void ThrowIfUnknownObject(Expression projection, Expression origin)
+    {
+        switch (projection)
+        {
+            case NewExpression @new:
+                if (!ConstructedObject.IsKnownByArguments(@new))
+                {
+                    var name = @new.Type.Name;
+                    throw TranslationErrors.Untranslatable(
+                        origin,
+                        $"the value of 'new {name}(...)' is not known, because the constructor of '{name}' can change its arguments. "
+                        + (IsScalarType(@new.Type)
+                            ? "Use the values it is made of."
+                            : "Use a positional record that does not declare its properties itself, an anonymous type, or an object initializer." + ConstructedObject.TrimmingHint(@new.Type)));
+                }
+
+                foreach (var argument in @new.Arguments)
+                {
+                    ThrowIfUnknownObject(argument, origin);
+                }
+
+                break;
+            case MemberInitExpression init:
+                ThrowIfUnknownObject(init.NewExpression, origin);
+                foreach (var binding in init.Bindings.OfType<MemberAssignment>())
+                {
+                    ThrowIfUnknownObject(binding.Expression, origin);
+                }
+
+                break;
+            case UnaryExpression { NodeType: ExpressionType.Convert } convert:
+                ThrowIfUnknownObject(convert.Operand, origin);
+                break;
+            case ConditionalExpression optional when IsOptionalElement(optional, out _):
+                ThrowIfUnknownObject(optional.IfTrue, origin);
+                break;
+            default:
+                ThrowIfUnknownMember(projection);
+                break;
+        }
+    }
+
+    /// <summary>The type of an object that the query constructs, except a value that SQL may have a translation for.</summary>
+    private Type? ConstructedType(Expression expression)
+        => expression switch
+        {
+            NewExpression or MemberInitExpression when !IsScalarType(expression.Type) => expression.Type,
+            ConditionalExpression optional when IsOptionalElement(optional, out _) => ConstructedType(optional.IfTrue),
+            _ => null,
+        };
 
     /// <summary>
     /// A collection of the query whose <c>Count</c>/<c>Length</c> is a subquery: <c>c.Orders</c>, <c>c.Orders.ToList()</c>,
@@ -1483,6 +1522,7 @@ internal sealed partial class QueryTranslator
             case (NewExpression or MemberInitExpression, NewExpression or MemberInitExpression):
             {
                 var leftProjection = TranslateProjection(left);
+                ThrowIfUnknownObject(leftProjection, origin);
                 var leftParts = Flatten(leftProjection, origin, forDistinct: true);
                 var rightParts = Flatten(AlignMembers(leftProjection, TranslateProjection(right), origin), origin, forDistinct: true);
                 if (leftParts.Count != rightParts.Count)
@@ -2908,7 +2948,7 @@ internal sealed partial class QueryTranslator
     private SqlExpression ElementValue(Expression element, Expression origin)
         => element is ScalarBinding scalar
             ? scalar.Sql
-            : TryTranslateSql(element, out var sql) ? sql! : throw TranslationErrors.Untranslatable(origin, "the aggregated value must be a scalar.");
+            : TryTranslateSql(element, out var sql, out var reason) ? sql! : throw TranslationErrors.Untranslatable(origin, $"the aggregated value must be a scalar, but {reason}");
 
     private CaseExpression CaseWhen(SqlExpression predicate, SqlExpression value)
         => Sql.Case([new CaseWhenClause(predicate, Sql.ApplyDefaultTypeMapping(value))], null);
