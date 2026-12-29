@@ -146,11 +146,32 @@ public class RelationshipConfigurationTests
     }
 
     [Fact]
+    public void Several_properties_annotated_for_one_navigation_are_an_error()
+    {
+        var message = ModelError(b => b.Entity<MfRelAnnotatedLine>());
+
+        Assert.Contains("Several properties of 'MfRelAnnotatedLine' (HeadNo, HeadTenant) have [ForeignKey(\"Head\")]", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_composite_key_annotated_on_the_navigation_is_paired_in_its_order()
     {
         var db = BuildModel(b => b.Entity<MfRelLine>());
 
         Assert.Equal(["HeadTenant", "HeadNo"], Assert.Single(db.GetEntityType(typeof(MfRelLine)).ForeignKeys).Properties.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void A_convention_match_in_another_foreign_key_names_that_key()
+    {
+        var message = ModelError(b => b.Entity<MfRelTenantLine>());
+
+        Assert.Contains(
+            "(navigation 'MfRelTenantLine.Tenant') has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): "
+            + "'MfRelTenantLine.TenantId' matches by name but belongs to the foreign key (TenantId, HeadNo) of the relationship to 'MfRelHead'",
+            message,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("add 'TenantId'", message, StringComparison.Ordinal);
     }
 }
 

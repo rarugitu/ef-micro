@@ -195,6 +195,7 @@ These come from the model builder, the translator and the write pipeline at run 
 | A query filter uses a captured query typed `IEnumerable<T>` (`IEnumerable<int> allowed = Memberships.Where(...).Select(...)`). | Declare it `IQueryable<T>`: it is then inlined as a subquery that runs with the executing context's values. |
 | A query filter with `applyToWrites: true` uses a navigation (FLT-5). | Filter on the entity's own columns. |
 | A navigation has no FK property because the one its name matches is already the FK of another relationship. | Add a separate FK property (`PayerId`) or configure `HasForeignKey`. |
+| Several properties have `[ForeignKey("Order")]` for the same navigation. Their order in the composite foreign key is not known, so EF Micro refuses the model, as EF Core does. | Put `[ForeignKey("TenantId,OrderNo")]` on the navigation, in the order of the principal key, or use `HasForeignKey`. |
 | A navigation is configured in two relationships with different inverses. | Remove one of the `HasOne`/`HasMany` calls. |
 | A complex type contains itself, directly or through another complex type. | Map the type as an entity type with a navigation, or exclude the property. |
 | No usable constructor: a non-nullable constructor parameter is bound to a nullable property (`int score` for `int? Score`). | Make the parameter nullable. |
