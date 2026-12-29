@@ -593,6 +593,11 @@ internal sealed class ModelFinalizer
                 return;
             }
 
+            if (IsInOtherRelationship(dependent, toPrincipal))
+            {
+                return;
+            }
+
             member.Kind = MemberKind.Navigation;
             var navigation = new Navigation(member, dependent, principal, isCollection: false, foreignKey, isOnDependent: true, new LazyAccessor(dependent, member));
             dependent.NavigationList.Add(navigation);
@@ -611,6 +616,11 @@ internal sealed class ModelFinalizer
                 return;
             }
 
+            if (IsInOtherRelationship(principal, toDependent))
+            {
+                return;
+            }
+
             member.Kind = MemberKind.Navigation;
             var navigation = new Navigation(member, principal, dependent, isCollection, foreignKey, isOnDependent: false, new LazyAccessor(principal, member));
             principal.NavigationList.Add(navigation);
@@ -620,6 +630,21 @@ internal sealed class ModelFinalizer
         dependent.ForeignKeyList.Add(foreignKey);
         principal.ReferencingForeignKeyList.Add(foreignKey);
         _relationships[foreignKey] = configuration;
+    }
+
+    /// <summary>Reports a navigation that two configured relationships use with different inverses: only one of them could be loaded.</summary>
+    private bool IsInOtherRelationship(EntityType entityType, string navigation)
+    {
+        if (entityType.FindNavigation(navigation) is not Navigation existing)
+        {
+            return false;
+        }
+
+        _errors.Add(
+            $"The navigation '{entityType.DisplayName}.{navigation}' is configured in two relationships"
+            + (existing.Inverse is { } inverse ? $", one of them with the inverse '{((EntityType)inverse.DeclaringEntityType).DisplayName}.{inverse.Name}'" : string.Empty)
+            + ". A navigation belongs to one relationship: remove one of the two HasOne/HasMany calls.");
+        return true;
     }
 
     private void MarkConsumed(RelationshipConfiguration configuration)

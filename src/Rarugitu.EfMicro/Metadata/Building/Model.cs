@@ -75,6 +75,31 @@ internal sealed class Model : IModel
                $"EF Micro: the type '{clrType.Name}' is not an entity type in the model of '{ContextName}'. "
                + $"Add a MicroSet<{clrType.Name}> property to the context or call modelBuilder.Entity<{clrType.Name}>() in OnModelCreating.");
 
+    /// <summary>
+    /// The configuration for the relationship of <paramref name="added"/>'s navigations. Configuring a relationship again, from
+    /// either end, continues the first configuration, so that a later call wins (MAP-3).
+    /// </summary>
+    public RelationshipConfiguration ConfigureRelationship(RelationshipConfiguration added)
+    {
+        var existing = Relationships.FindAll(r => r.IsSameRelationship(added, out _));
+        if (existing.Count == 0)
+        {
+            Relationships.Add(added);
+            return added;
+        }
+
+        var result = existing[0];
+        result.Update(added);
+        foreach (var other in existing.Skip(1))
+        {
+            // The new call names both navigations of what were two configurations so far.
+            result.TakeDefaults(other);
+            Relationships.Remove(other);
+        }
+
+        return result;
+    }
+
     public void EnsureMutable()
     {
         if (IsReadOnly)
@@ -150,6 +175,61 @@ internal sealed class RelationshipConfiguration
     public IReadOnlyList<string>? PrincipalKeyProperties { get; set; }
 
     public bool? IsRequired { get; set; }
+
+    /// <summary>
+    /// Whether both configure the same relationship: they share a navigation and no other one contradicts it.
+    /// <paramref name="swapped"/>: <paramref name="other"/> names the ends the other way round.
+    /// </summary>
+    public bool IsSameRelationship(RelationshipConfiguration other, out bool swapped)
+    {
+        swapped = !HasEnds(other.Principal, other.Dependent, other.PrincipalToDependent, other.DependentToPrincipal);
+        return !swapped || HasEnds(other.Dependent, other.Principal, other.DependentToPrincipal, other.PrincipalToDependent);
+    }
+
+    /// <summary>Applies a later configuration of the same relationship.</summary>
+    public void Update(RelationshipConfiguration later)
+    {
+        IsSameRelationship(later, out var swapped);
+        if (swapped && (later.IsDependentKnown || Principal == Dependent))
+        {
+            // The other end is the dependent now (in a self-reference only the navigations tell): the keys do not apply to it.
+            SwapEnds();
+            ForeignKeyProperties = null;
+            PrincipalKeyProperties = null;
+            swapped = false;
+        }
+
+        DependentToPrincipal ??= swapped ? later.PrincipalToDependent : later.DependentToPrincipal;
+        PrincipalToDependent ??= swapped ? later.DependentToPrincipal : later.PrincipalToDependent;
+        IsUnique = later.IsUnique;
+        IsDependentKnown |= later.IsDependentKnown;
+    }
+
+    /// <summary>Takes from another configuration of the same relationship what this one does not configure.</summary>
+    public void TakeDefaults(RelationshipConfiguration other)
+    {
+        IsSameRelationship(other, out var swapped);
+        if (swapped && other.IsDependentKnown && !IsDependentKnown)
+        {
+            SwapEnds();
+            swapped = false;
+        }
+
+        if (!swapped)
+        {
+            IsDependentKnown |= other.IsDependentKnown;
+            ForeignKeyProperties ??= other.ForeignKeyProperties;
+            PrincipalKeyProperties ??= other.PrincipalKeyProperties;
+        }
+
+        IsRequired ??= other.IsRequired;
+    }
+
+    private bool HasEnds(EntityType principal, EntityType dependent, string? toDependent, string? toPrincipal)
+        => Principal == principal && Dependent == dependent
+           && ((toDependent is not null && PrincipalToDependent == toDependent) || (toPrincipal is not null && DependentToPrincipal == toPrincipal))
+           && (toDependent is null || PrincipalToDependent is null || PrincipalToDependent == toDependent)
+           && (toPrincipal is null || DependentToPrincipal is null || DependentToPrincipal == toPrincipal);
 
     public void SwapEnds()
     {
