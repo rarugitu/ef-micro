@@ -189,6 +189,10 @@ internal sealed class StatementPlan
                     case string s:
                         writer.WriteStringValue(s);
                         break;
+                    case byte[] bytes:
+                        // OPENJSON reads a binary column from base64.
+                        writer.WriteBase64StringValue(bytes);
+                        break;
                     case bool b:
                         writer.WriteBooleanValue(b);
                         break;

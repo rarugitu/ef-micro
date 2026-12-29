@@ -32,6 +32,18 @@ public abstract class LongListTests(TypesFixture fixture)
         Assert.Equal([2], await db.TypesValues.Where(v => offsets.Contains(v.AtOffset)).Select(v => v.Id).ToListAsync(Ct));
     }
 
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    public async Task Binary_values_are_sent_as_bytes(int length)
+    {
+        await using var db = Db();
+        List<byte[]> data = [.. Enumerable.Range(1, length - 1).Select(i => new byte[] { 1, (byte)i, (byte)(i >> 8), 1 }), [0xCA, 0xFE]];
+
+        Assert.Equal([1], await db.TypesValues.Where(v => data.Contains(v.Data)).Select(v => v.Id).ToListAsync(Ct));
+        Assert.Equal([2], await db.TypesValues.Where(v => !data.Contains(v.Data)).Select(v => v.Id).ToListAsync(Ct));
+    }
+
     [Fact]
     public async Task Decimal_values_are_not_rounded_to_the_column()
     {
