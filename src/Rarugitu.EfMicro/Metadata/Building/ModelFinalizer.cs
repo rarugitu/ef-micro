@@ -58,6 +58,7 @@ internal sealed class ModelFinalizer
         ClassifyMembers();
         ConfigureKeys();
         ConfigureRelationships();
+        InheritKeyMappings();
         foreach (var entityType in _model.EntityTypeList)
         {
             FinalizeProperties(entityType, []);
@@ -593,6 +594,11 @@ internal sealed class ModelFinalizer
                 return;
             }
 
+            if (IsInOtherRelationship(dependent, toPrincipal))
+            {
+                return;
+            }
+
             member.Kind = MemberKind.Navigation;
             var navigation = new Navigation(member, dependent, principal, isCollection: false, foreignKey, isOnDependent: true, new LazyAccessor(dependent, member));
             dependent.NavigationList.Add(navigation);
@@ -611,6 +617,11 @@ internal sealed class ModelFinalizer
                 return;
             }
 
+            if (IsInOtherRelationship(principal, toDependent))
+            {
+                return;
+            }
+
             member.Kind = MemberKind.Navigation;
             var navigation = new Navigation(member, principal, dependent, isCollection, foreignKey, isOnDependent: false, new LazyAccessor(principal, member));
             principal.NavigationList.Add(navigation);
@@ -620,6 +631,21 @@ internal sealed class ModelFinalizer
         dependent.ForeignKeyList.Add(foreignKey);
         principal.ReferencingForeignKeyList.Add(foreignKey);
         _relationships[foreignKey] = configuration;
+    }
+
+    /// <summary>Reports a navigation that two configured relationships use with different inverses: only one of them could be loaded.</summary>
+    private bool IsInOtherRelationship(EntityType entityType, string navigation)
+    {
+        if (entityType.FindNavigation(navigation) is not Navigation existing)
+        {
+            return false;
+        }
+
+        _errors.Add(
+            $"The navigation '{entityType.DisplayName}.{navigation}' is configured in two relationships"
+            + (existing.Inverse is { } inverse ? $", one of them with the inverse '{((EntityType)inverse.DeclaringEntityType).DisplayName}.{inverse.Name}'" : string.Empty)
+            + ". A navigation belongs to one relationship: remove one of the two HasOne/HasMany calls.");
+        return true;
     }
 
     private void MarkConsumed(RelationshipConfiguration configuration)
@@ -667,6 +693,15 @@ internal sealed class ModelFinalizer
                 .Where(m => m.Kind == MemberKind.Scalar && m.GetAttribute<ForeignKeyAttribute>()?.Name == navigationName)
                 .Select(m => m.Name)
                 .ToList();
+            if (annotated.Count > 1)
+            {
+                // Nothing tells their order in the composite key, and a wrong one joins unrelated rows.
+                _errors.Add(
+                    $"Several properties of '{dependent.DisplayName}' ({string.Join(", ", annotated)}) have [ForeignKey(\"{navigationName}\")], which does not say how they match the principal key of '{principal.DisplayName}'. "
+                    + $"For a composite foreign key, put the attribute on the navigation with the properties in key order ([ForeignKey(\"{string.Join(", ", annotated)}\")]), or use HasForeignKey.");
+                return null;
+            }
+
             if (annotated.Count > 0)
             {
                 names = annotated;
@@ -704,6 +739,7 @@ internal sealed class ModelFinalizer
         prefixes.Add(principal.ClrType.Name);
 
         string? taken = null;
+        ForeignKey? takenBy = null;
         string? primaryKeyMatch = null;
         foreach (var prefix in prefixes)
         {
@@ -723,9 +759,14 @@ internal sealed class ModelFinalizer
                 // existing foreign key uses it, or, when it was not found through this navigation's own name, when
                 // another navigation to the same principal claims it through its name (so declaration order does not
                 // decide which navigation keeps it).
-                if (IsForeignKeyPropertyTaken(configuration, principalKey, keyProperty, match))
+                var owner = dependent.ForeignKeyList.Find(fk => fk.PropertyList.Any(p => p.Name == match.Name));
+                if (owner is not null || IsClaimedByAnotherNavigation(configuration, principalKey, keyProperty, match))
                 {
-                    taken ??= match.Name;
+                    if (taken is null)
+                    {
+                        (taken, takenBy) = (match.Name, owner);
+                    }
+
                     break;
                 }
 
@@ -755,12 +796,15 @@ internal sealed class ModelFinalizer
             var advice = primaryKeyMatch is not null
                 ? $"'{dependent.DisplayName}.{primaryKeyMatch}' matches by name but is the primary key of '{dependent.DisplayName}', which cannot also be the foreign key of a one-to-many relationship (each principal could have only one dependent): "
                   + "add a separate foreign key property and configure it with HasForeignKey or [ForeignKey], or configure a one-to-one relationship."
+                : takenBy is not null && takenBy.Principal != principal
+                ? $"'{dependent.DisplayName}.{taken}' matches by name but belongs to the foreign key ({string.Join(", ", takenBy.PropertyList.Select(p => p.Name))}) of the relationship to '{takenBy.Principal.DisplayName}', "
+                  + "and a foreign key property is not shared by convention. To share it, configure this relationship with HasForeignKey or [ForeignKey] too; otherwise add a separate foreign key property."
                 : $"add {expected} to '{dependent.DisplayName}', or configure it with HasForeignKey or [ForeignKey].";
             _errors.Add(
                 $"The relationship between '{dependent.DisplayName}' and '{principal.DisplayName}'"
                 + (configuration.DependentToPrincipal is { } n ? $" (navigation '{dependent.DisplayName}.{n}')" : configuration.PrincipalToDependent is { } p ? $" (navigation '{principal.DisplayName}.{p}')" : string.Empty)
                 + $" has no foreign key property. EF Micro requires an explicit FK property (no shadow FKs, REL-1): {advice}"
-                + (taken is null ? string.Empty : $" ('{dependent.DisplayName}.{taken}' matches by name but is the foreign key of another navigation to '{principal.DisplayName}'; a foreign key property is not shared by convention.)"));
+                + (taken is null || (takenBy is not null && takenBy.Principal != principal) ? string.Empty : $" ('{dependent.DisplayName}.{taken}' matches by name but is the foreign key of another navigation to '{principal.DisplayName}'; a foreign key property is not shared by convention.)"));
         }
 
         return null;
@@ -782,14 +826,8 @@ internal sealed class ModelFinalizer
         return candidates;
     }
 
-    private bool IsForeignKeyPropertyTaken(RelationshipConfiguration configuration, Key principalKey, Property keyProperty, MemberEntry match)
+    private static bool IsClaimedByAnotherNavigation(RelationshipConfiguration configuration, Key principalKey, Property keyProperty, MemberEntry match)
     {
-        var dependent = configuration.Dependent;
-        if (dependent.ForeignKeyList.Any(fk => fk.PropertyList.Any(p => p.Name == match.Name)))
-        {
-            return true;
-        }
-
         bool NamedAfter(string navigation)
             => ForeignKeyCandidates(navigation, configuration.Principal, principalKey, keyProperty)
                 .Take(principalKey.PropertyList.Count == 1 ? 2 : 1)
@@ -800,11 +838,11 @@ internal sealed class ModelFinalizer
             return false;
         }
 
-        return dependent.Members.Any(m => m.Kind == MemberKind.Navigation
-                                          && m.Name != configuration.DependentToPrincipal
-                                          && !TypeDiscovery.TryGetCollectionElementType(m.ClrType, out _)
-                                          && NavigationTargetType(m.ClrType) == configuration.Principal.ClrType
-                                          && NamedAfter(m.Name));
+        return configuration.Dependent.Members.Any(m => m.Kind == MemberKind.Navigation
+                                                        && m.Name != configuration.DependentToPrincipal
+                                                        && !TypeDiscovery.TryGetCollectionElementType(m.ClrType, out _)
+                                                        && NavigationTargetType(m.ClrType) == configuration.Principal.ClrType
+                                                        && NamedAfter(m.Name));
     }
 
     private List<Property>? CheckForeignKey(RelationshipConfiguration configuration, Key principalKey, List<Property> properties, bool reportErrors)
@@ -835,6 +873,58 @@ internal sealed class ModelFinalizer
         }
 
         return properties;
+    }
+
+    /// <summary>
+    /// A foreign key property stores what its principal key property stores: without a conversion of its own, it gets the
+    /// conversion and the column facets of the key, through any chain of keys that are foreign keys themselves.
+    /// </summary>
+    private void InheritKeyMappings()
+    {
+        var done = new HashSet<Property>();
+        foreach (var foreignKey in _relationships.Keys)
+        {
+            foreach (var property in foreignKey.PropertyList)
+            {
+                Inherit(property);
+            }
+        }
+
+        void Inherit(Property property)
+        {
+            if (!done.Add(property))
+            {
+                return;
+            }
+
+            var typeConfiguration = _model.Configuration.Find(property.ClrType);
+            var hasOwnConversion = property.IsConversionConfigured || typeConfiguration is { Converter: not null } or { ConversionError: not null };
+            foreach (var foreignKey in _relationships.Keys)
+            {
+                for (var i = 0; i < foreignKey.PropertyList.Count; i++)
+                {
+                    if (foreignKey.PropertyList[i] != property)
+                    {
+                        continue;
+                    }
+
+                    var key = foreignKey.PrincipalKeyInternal.PropertyList[i];
+                    Inherit(key);
+                    if (hasOwnConversion)
+                    {
+                        continue;
+                    }
+
+                    property.ConfiguredConverter ??= key.ConfiguredConverter;
+                    property.IsConversionConfigured |= property.ConfiguredConverter is not null;
+                    property.ConfiguredColumnType ??= typeConfiguration?.ColumnType ?? key.ConfiguredColumnType;
+                    property.ConfiguredMaxLength ??= typeConfiguration?.MaxLength ?? key.ConfiguredMaxLength;
+                    property.ConfiguredPrecision ??= typeConfiguration?.Precision ?? key.ConfiguredPrecision;
+                    property.ConfiguredScale ??= typeConfiguration?.Scale ?? key.ConfiguredScale;
+                    property.ConfiguredIsUnicode ??= typeConfiguration?.IsUnicode ?? key.ConfiguredIsUnicode;
+                }
+            }
+        }
     }
 
     private void FinalizeRelationships()
@@ -897,8 +987,8 @@ internal sealed class ModelFinalizer
         }
 
         var typeConfiguration = _model.Configuration.Find(clrType);
-        var converter = property.ConfiguredConverter ?? typeConfiguration?.Converter;
-        var conversionError = property.ConversionError ?? (property.ConfiguredConverter is null ? typeConfiguration?.ConversionError : null);
+        var converter = property.IsConversionConfigured ? property.ConfiguredConverter : typeConfiguration?.Converter;
+        var conversionError = property.IsConversionConfigured ? property.ConversionError : typeConfiguration?.ConversionError;
         if (conversionError is not null)
         {
             _errors.Add($"The conversion configured for '{property.DisplayName}' is invalid: {conversionError}");
@@ -926,7 +1016,8 @@ internal sealed class ModelFinalizer
         {
             valueGenerated = ValueGenerated.OnAddOrUpdate;
         }
-        else if (property.IsPrimaryKey && key?.PropertyList.Count == 1 && !property.IsForeignKey && path.Count == 0 && converter is null
+        else if (property.IsPrimaryKey && key?.PropertyList.Count == 1 && !property.IsForeignKey && path.Count == 0
+                 && (converter is null || clrType == typeof(Guid)) // a Guid is generated here, before it is converted
                  && (clrType == typeof(int) || clrType == typeof(long) || clrType == typeof(short) || clrType == typeof(Guid)))
         {
             valueGenerated = ValueGenerated.OnAdd;
@@ -952,6 +1043,12 @@ internal sealed class ModelFinalizer
             else if ((clrType == typeof(int) || clrType == typeof(long)) && converter is null)
             {
                 property.ConcurrencyTokenKind = ConcurrencyTokenKind.VersionCounter;
+                if (property.IsNullable)
+                {
+                    _errors.Add(
+                        $"The version counter '{property.DisplayName}' can be null, and NULL cannot be incremented (CON-2). "
+                        + $"Declare it as '{TypeName(clrType)}', or as required ([Required] or IsRequired()), with a column that is NOT NULL.");
+                }
             }
             else
             {
@@ -1284,7 +1381,7 @@ internal sealed class ModelFinalizer
         if (unbindable is not null)
         {
             _errors.Add(
-                $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200)}', "
+                $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' reaches the context instance that built the model through '{Query.ExpressionPrinter.Print(unbindable, 200, hideValues: true)}', "
                 + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
                 + (hint ?? "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
                    + "not through a method, property getter or delegate of another object that holds it."));

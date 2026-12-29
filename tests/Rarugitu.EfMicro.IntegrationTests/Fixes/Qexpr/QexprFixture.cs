@@ -53,6 +53,21 @@ public abstract class QexprFixture : IAsyncLifetime
         {
             yield return $"INSERT INTO {Q("QxDocRefs")} VALUES ({Literal(r.Id)}, {Literal(r.DocId)}, {Literal(r.NumId)})";
         }
+
+        foreach (var c in CastSeed.Rows)
+        {
+            object?[] values =
+            [
+                c.Id, (int)c.State, (int?)c.OptState, c.TextState.ToString(), c.OptTextState?.ToString(), (long)c.LongState, (int)c.CastState, (int)c.Level, (int?)c.OptLevel,
+                (int)c.Shift, (long)c.Big, (int)c.Marks, c.Rank, c.OptRank, (int)c.SmallRank, c.Paid, c.M, c.Flag, c.NumFlag is { } flag ? flag ? 1 : 0 : null, c.OptDec, c.OptGuid, c.Note,
+            ];
+            yield return $"INSERT INTO {Q("QxCasts")} VALUES ({string.Join(", ", values.Select(Literal))})";
+        }
+
+        foreach (var i in CastSeed.Items)
+        {
+            yield return $"INSERT INTO {Q("QxCastItems")} VALUES ({i.Id}, {i.CastId}, {(int)i.Level})";
+        }
     }
 
     private string Q(string name) => IsSqlServer ? $"[{name}]" : $"\"{name}\"";
@@ -82,7 +97,14 @@ public abstract class QexprFixture : IAsyncLifetime
             "SB" smallint NOT NULL, "US" integer NOT NULL, "Grade" character varying(1) NOT NULL, "G" uuid NULL,
             "Opt_W" integer NULL, "Opt_H" integer NULL, "OptS" smallint NULL, "OptF" real NULL);
         CREATE TABLE "QxDocs" ("Id" integer PRIMARY KEY, "Title" text NOT NULL, "IsDeleted" boolean NOT NULL);
-        CREATE TABLE "QxDocRefs" ("Id" integer PRIMARY KEY, "DocId" integer NOT NULL REFERENCES "QxDocs" ("Id"), "NumId" integer NOT NULL REFERENCES "QxNums" ("Id"))
+        CREATE TABLE "QxDocRefs" ("Id" integer PRIMARY KEY, "DocId" integer NOT NULL REFERENCES "QxDocs" ("Id"), "NumId" integer NOT NULL REFERENCES "QxNums" ("Id"));
+        CREATE TABLE "QxCasts" (
+            "Id" integer PRIMARY KEY, "State" integer NOT NULL, "OptState" integer NULL, "TextState" character varying(20) NOT NULL,
+            "OptTextState" character varying(20) NULL, "LongState" bigint NOT NULL, "CastState" smallint NOT NULL, "Level" smallint NOT NULL,
+            "OptLevel" smallint NULL, "Shift" smallint NOT NULL, "Big" bigint NOT NULL, "Marks" smallint NOT NULL, "Rank" integer NOT NULL,
+            "OptRank" integer NULL, "SmallRank" smallint NOT NULL, "Paid" integer NOT NULL, "M" integer NULL, "Flag" boolean NULL,
+            "NumFlag" integer NULL, "OptDec" numeric(18,4) NULL, "OptGuid" uuid NULL, "Note" text NULL);
+        CREATE TABLE "QxCastItems" ("Id" integer PRIMARY KEY, "CastId" integer NOT NULL REFERENCES "QxCasts" ("Id") ON DELETE CASCADE, "Level" smallint NOT NULL)
         """;
 
     private const string SqlServerSchema = """
@@ -95,7 +117,14 @@ public abstract class QexprFixture : IAsyncLifetime
             [SB] smallint NOT NULL, [US] int NOT NULL, [Grade] nvarchar(1) NOT NULL, [G] uniqueidentifier NULL,
             [Opt_W] int NULL, [Opt_H] int NULL, [OptS] smallint NULL, [OptF] real NULL);
         CREATE TABLE [QxDocs] ([Id] int PRIMARY KEY, [Title] nvarchar(max) NOT NULL, [IsDeleted] bit NOT NULL);
-        CREATE TABLE [QxDocRefs] ([Id] int PRIMARY KEY, [DocId] int NOT NULL REFERENCES [QxDocs] ([Id]), [NumId] int NOT NULL REFERENCES [QxNums] ([Id]))
+        CREATE TABLE [QxDocRefs] ([Id] int PRIMARY KEY, [DocId] int NOT NULL REFERENCES [QxDocs] ([Id]), [NumId] int NOT NULL REFERENCES [QxNums] ([Id]));
+        CREATE TABLE [QxCasts] (
+            [Id] int PRIMARY KEY, [State] int NOT NULL, [OptState] int NULL, [TextState] nvarchar(20) NOT NULL,
+            [OptTextState] nvarchar(20) NULL, [LongState] bigint NOT NULL, [CastState] smallint NOT NULL, [Level] tinyint NOT NULL,
+            [OptLevel] tinyint NULL, [Shift] smallint NOT NULL, [Big] bigint NOT NULL, [Marks] tinyint NOT NULL, [Rank] int NOT NULL,
+            [OptRank] int NULL, [SmallRank] tinyint NOT NULL, [Paid] int NOT NULL, [M] int NULL, [Flag] bit NULL,
+            [NumFlag] int NULL, [OptDec] decimal(18,4) NULL, [OptGuid] uniqueidentifier NULL, [Note] nvarchar(max) NULL);
+        CREATE TABLE [QxCastItems] ([Id] int PRIMARY KEY, [CastId] int NOT NULL REFERENCES [QxCasts] ([Id]) ON DELETE CASCADE, [Level] tinyint NOT NULL)
         """;
 }
 

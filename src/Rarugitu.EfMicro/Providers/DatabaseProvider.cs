@@ -201,6 +201,18 @@ public abstract class DatabaseProvider
     public virtual string? GetNotNullViolationColumn(DbException exception) => null;
 
     /// <summary>
+    /// Whether <paramref name="exception"/>, thrown by a command whose token is cancelled, can be the way the driver reports
+    /// the cancellation; it is then thrown as an <see cref="OperationCanceledException"/> (QRY-5). An error with a cause of
+    /// its own, such as a violated constraint or a command timeout, is not. By default that is a <see cref="TimeoutException"/>
+    /// inside, and every SQLSTATE except 57014 (<c>query_canceled</c>).
+    /// </summary>
+    public virtual bool MayBeCancellation(DbException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception.SqlState is null or "" or "57014" && exception.InnerException is not TimeoutException;
+    }
+
+    /// <summary>
     /// The error code the database returned for a failed command, recorded as the OpenTelemetry <c>error.type</c> and
     /// <c>db.response.status_code</c> of spans and metrics (DIA-2), or <see langword="null"/> when there is none (the
     /// exception type is recorded then). The default is the SQLSTATE (<see cref="DbException.SqlState"/>), as PostgreSQL

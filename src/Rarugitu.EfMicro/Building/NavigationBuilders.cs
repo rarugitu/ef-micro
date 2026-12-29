@@ -25,14 +25,13 @@ public class ReferenceNavigationBuilder<TEntity, TRelatedEntity>
     {
         var inverse = navigationExpression is null ? null : ExpressionMembers.GetMemberName(navigationExpression, nameof(navigationExpression));
         EntityTypeBuilder<TEntity>.MarkNavigation(_related, inverse);
-        var configuration = new RelationshipConfiguration
+        var configuration = _declaring.Model.ConfigureRelationship(new RelationshipConfiguration
         {
             Principal = _related,
             Dependent = _declaring,
             DependentToPrincipal = _navigation,
             PrincipalToDependent = inverse,
-        };
-        _declaring.Model.Relationships.Add(configuration);
+        });
         return new ReferenceCollectionBuilder<TRelatedEntity, TEntity>(configuration);
     }
 
@@ -41,7 +40,7 @@ public class ReferenceNavigationBuilder<TEntity, TRelatedEntity>
     {
         var inverse = navigationExpression is null ? null : ExpressionMembers.GetMemberName(navigationExpression, nameof(navigationExpression));
         EntityTypeBuilder<TEntity>.MarkNavigation(_related, inverse);
-        var configuration = new RelationshipConfiguration
+        var configuration = _declaring.Model.ConfigureRelationship(new RelationshipConfiguration
         {
             Principal = _related,
             Dependent = _declaring,
@@ -49,8 +48,7 @@ public class ReferenceNavigationBuilder<TEntity, TRelatedEntity>
             PrincipalToDependent = inverse,
             IsUnique = true,
             IsDependentKnown = false,
-        };
-        _declaring.Model.Relationships.Add(configuration);
+        });
         return new ReferenceReferenceBuilder<TEntity, TRelatedEntity>(configuration);
     }
 }
@@ -76,14 +74,13 @@ public class CollectionNavigationBuilder<TEntity, TRelatedEntity>
     {
         var inverse = navigationExpression is null ? null : ExpressionMembers.GetMemberName(navigationExpression, nameof(navigationExpression));
         EntityTypeBuilder<TEntity>.MarkNavigation(_related, inverse);
-        var configuration = new RelationshipConfiguration
+        var configuration = _declaring.Model.ConfigureRelationship(new RelationshipConfiguration
         {
             Principal = _declaring,
             Dependent = _related,
             PrincipalToDependent = _navigation,
             DependentToPrincipal = inverse,
-        };
-        _declaring.Model.Relationships.Add(configuration);
+        });
         return new ReferenceCollectionBuilder<TEntity, TRelatedEntity>(configuration);
     }
 }

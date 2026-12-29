@@ -40,7 +40,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary>
     /// <c>CAST(x AS decimal(p,s))</c>. A C# <c>(decimal)x</c> has no precision or scale, and the default <c>decimal(18,2)</c>
     /// would silently drop digits (S-3): integers are cast to a decimal with no scale that holds every value of their
-    /// type, floating-point values to <c>decimal(38,18)</c> (values of 10^20 or more fail with an overflow error).
+    /// type, floating-point values and text to <c>decimal(38,18)</c> (values of 10^20 or more fail with an overflow error).
     /// </summary>
     protected override void GenerateConvert(SqlUnaryExpression node)
     {
@@ -67,7 +67,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             _ when operandType == typeof(int) || operandType == typeof(uint) => "decimal(10,0)",
             _ when operandType == typeof(long) => "decimal(19,0)",
             _ when operandType == typeof(ulong) => "decimal(20,0)",
-            _ when operandType == typeof(float) || operandType == typeof(double) => "decimal(38,18)",
+            _ when operandType == typeof(float) || operandType == typeof(double) || operandType == typeof(string) => "decimal(38,18)",
             _ => null,
         };
 
@@ -87,7 +87,8 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         {
             // OFFSET requires ORDER BY.
             AppendLine();
-            Append("ORDER BY (SELECT 1)");
+            Append("ORDER BY ");
+            AppendAnyOrder(node);
             return;
         }
 
@@ -133,10 +134,16 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             }
             else
             {
-                Append("(SELECT 1)");
+                AppendAnyOrder(node);
             }
         }
     }
+
+    /// <summary>
+    /// An ORDER BY item for rows in no particular order. With DISTINCT it must be in the select list, so its first column is
+    /// used there: the rows are sorted to find the distinct ones anyway.
+    /// </summary>
+    private void AppendAnyOrder(SelectExpression node) => Append(node.IsDistinct ? "1" : "(SELECT 1)");
 
     private static bool IsMadeOfValues(SqlExpression? expression)
         => expression switch
@@ -180,11 +187,11 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
 
     /// <summary>
     /// Whether a number literal must be cast to have its type: SQL Server reads <c>1</c> as an <c>int</c>, which SqlClient
-    /// does not return as a byte, short, float or long. A long needs it only when no other value makes the result a bigint.
+    /// does not return as a byte, short or long (a float is written with a cast). A long needs it only when no other value makes the result a bigint.
     /// </summary>
     private static bool NeedsType(SqlExpression? expression, bool isOnlyValue)
         => expression is SqlConstantExpression { Value: not null, TypeMapping.ProviderClrType: var type }
-           && (type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort) || type == typeof(float)
+           && (type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort)
                || (type == typeof(long) && isOnlyValue));
 
     private static SqlUnaryExpression WithType(SqlExpression literal) => new(SqlUnaryOperator.Convert, literal, literal.Type, literal.TypeMapping);
@@ -251,7 +258,7 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
     /// <summary>
     /// Lists too large for one parameter per element are sent as one JSON array and read with OPENJSON (QRY-9). The
     /// values are read with a type that keeps them as sent (Q-13): decimals with the facets of the list's values (like
-    /// scalar parameters, S-3), date/time types with 7 fractional digits, <c>datetime</c>/<c>smalldatetime</c> through
+    /// scalar parameters, S-3), text and binary values at any length, date/time types with 7 fractional digits, <c>datetime</c>/<c>smalldatetime</c> through
     /// <c>datetime2</c> then cast (their conversion from text rejects 7 digits).
     /// </summary>
     protected override void GenerateLargeCollectionIn(SqlParameterExpression parameter, Rarugitu.EfMicro.Storage.TypeMapping elementMapping)
@@ -321,11 +328,25 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             return ("datetime2", mapping.StoreType);
         }
 
+        if (mapping is SqlServerDateTimeTypeMapping dateTime)
+        {
+            return (dateTime.DeclaredStoreType(null), null);
+        }
+
+        // The column's length would cut longer values, which then match ("abcdeX" read as nvarchar(5) is "abcde").
+        if (mapping.ProviderClrType == typeof(string))
+        {
+            return (mapping.IsUnicode ? "nvarchar(max)" : "varchar(max)", null);
+        }
+
+        if (mapping.ProviderClrType == typeof(byte[]))
+        {
+            return ("varbinary(max)", null);
+        }
+
         var name = Rarugitu.EfMicro.Storage.StoreTypeName.Parse(mapping.StoreType);
         return name.BaseName switch
         {
-            "text" => ("varchar(max)", null),
-            "ntext" => ("nvarchar(max)", null),
             "time" or "datetime2" or "datetimeoffset" => (name.BaseName, null),
             _ => (mapping.StoreType, null),
         };

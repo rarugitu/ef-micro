@@ -208,6 +208,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         {
             connection = userConnection;
             ownsConnection = false;
+            ThrowIfInAmbientTransaction(provider, connection);
             if (userConnection.State != ConnectionState.Open)
             {
                 await userConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -220,6 +221,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             ownsConnection = true;
             try
             {
+                ThrowIfInAmbientTransaction(provider, connection);
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
@@ -246,6 +248,21 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         // connection): EF Micro cannot see whether those failed, so committing such a transaction checks it (W-2).
         var exposed = !ownsConnection || context.Options.Interceptors.Count > 0;
         return new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger, mayBeAborted: exposed);
+    }
+
+    /// <summary>
+    /// TX-5: no transaction of its own on a connection that takes part in a <see cref="System.Transactions.TransactionScope"/>
+    /// (as in EF Core). Npgsql refuses it, but SqlClient does not: rolling it back there ends the scope's transaction as
+    /// well, and the scope's later writes would commit on their own.
+    /// </summary>
+    private static void ThrowIfInAmbientTransaction(Providers.DatabaseProvider provider, DbConnection connection)
+    {
+        if (System.Transactions.Transaction.Current is not null && WillBeEnlisted(provider, connection))
+        {
+            throw new InvalidOperationException(
+                "EF Micro: BeginTransactionAsync cannot start a transaction inside a TransactionScope, whose transaction the operations of this context already run in (TX-5). "
+                + "Complete or dispose the scope first, begin the transaction in a scope created with TransactionScopeOption.Suppress, or use a connection with Enlist=false.");
+        }
     }
 
     public void UseTransaction(DbTransaction? transaction)
@@ -557,22 +574,39 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
 
         if (IsEnlistedInAmbientTransaction())
         {
-            if (Provider.SupportsSavepointsInAmbientTransaction)
-            {
-                try
-                {
-                    return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
-                }
-                catch (DbException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the
-                    // transaction be unusable instead, the range fails at its first statement and the scope rolls back.
-                }
-            }
-
-            return new AtomicWrite(this, null, AtomicWriteKind.RollbackScopeOnFailure);
+            return await TryBeginAmbientSavepointAsync(cancellationToken).ConfigureAwait(false)
+                   ?? new AtomicWrite(this, null, AtomicWriteKind.RollbackScopeOnFailure);
         }
 
+        return await BeginImplicitAsync("InsertRangeAsync", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A savepoint in the ambient transaction the connection is enlisted in, or <see langword="null"/> where there can be none.</summary>
+    private async ValueTask<AtomicWrite?> TryBeginAmbientSavepointAsync(CancellationToken cancellationToken)
+    {
+        if (!Provider.SupportsSavepointsInAmbientTransaction)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await AtomicWrite.BeginSavepointStatementAsync(this, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (CommandCancellation.Explain(e, "a write", Provider, cancellationToken) is { } canceled)
+        {
+            throw canceled;
+        }
+        catch (DbException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // SQL Server: "Cannot use SAVE TRANSACTION within a distributed transaction" (627). Should the transaction be
+            // unusable instead, the write fails at its first statement and the scope rolls back.
+            return null;
+        }
+    }
+
+    private async ValueTask<AtomicWrite> BeginImplicitAsync(string operation, CancellationToken cancellationToken)
+    {
         DbTransaction implicitTransaction;
         try
         {
@@ -581,7 +615,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         catch (InvalidOperationException e) when (_kind != LeaseKind.Owned)
         {
             // Npgsql: "A transaction is already in progress"; SqlClient: "does not support parallel transactions".
-            throw UnregisteredTransaction("InsertRangeAsync could not start its transaction", e);
+            throw UnregisteredTransaction(operation + " could not start its transaction", e);
         }
 
         Transaction = implicitTransaction;
@@ -596,12 +630,19 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// enlisted in an ambient <see cref="System.Transactions.TransactionScope"/>; there, without a
     /// <see cref="DbTransaction"/>, only providers that send savepoint statements can protect the write (SQL Server does
     /// not need it: a failed statement does not abort its transaction). Outside a transaction nothing is needed: one
-    /// statement is atomic on its own.
+    /// statement is atomic on its own, unless the command of <paramref name="operation"/> has a second one that must see
+    /// the row as the first left it (<paramref name="needsTransaction"/>): that gets an implicit transaction, or a savepoint
+    /// in the ambient one where there can be one.
     /// </summary>
-    public ValueTask<AtomicWrite> BeginStatementSavepointAsync(CancellationToken cancellationToken)
+    public ValueTask<AtomicWrite> BeginStatementSavepointAsync(bool needsTransaction, string operation, CancellationToken cancellationToken)
     {
         if (Transaction is not { } transaction)
         {
+            if (needsTransaction)
+            {
+                return IsEnlistedInAmbientTransaction() ? BeginAmbientAsync() : BeginImplicitAsync(operation, cancellationToken);
+            }
+
             return new ValueTask<AtomicWrite>(
                 Provider.SupportsSavepointStatements && IsEnlistedInAmbientTransaction()
                     ? new AtomicWrite(this, null, AtomicWriteKind.SavepointInCommand)
@@ -611,18 +652,24 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
         return Provider.SupportsSavepointStatements
             ? new ValueTask<AtomicWrite>(new AtomicWrite(this, transaction, AtomicWriteKind.SavepointInCommand))
             : BeginSavepointAsync(transaction, cancellationToken);
+
+        async ValueTask<AtomicWrite> BeginAmbientAsync()
+            => await TryBeginAmbientSavepointAsync(cancellationToken).ConfigureAwait(false) ?? AtomicWrite.None;
     }
 
     /// <summary>
-    /// W-13: the exception to throw instead of <paramref name="exception"/>, raised while executing a command of
-    /// <paramref name="operation"/>, when it may mean that the user-supplied connection has a transaction EF Micro was
+    /// The exception to throw instead of <paramref name="exception"/>, raised while executing a command of
+    /// <paramref name="operation"/>: an <see cref="OperationCanceledException"/> when the caller cancelled it. W-13: or an
+    /// explanation when it may mean that the user-supplied connection has a transaction EF Micro was
     /// not given (<c>UseTransaction</c>): an <see cref="InvalidOperationException"/> on a connection that was
     /// already open, outside any transaction EF Micro knows about, from a provider that requires the transaction on
     /// every command (<see cref="Providers.DatabaseProvider.RequiresTransactionOnCommands"/>, SqlClient). Otherwise
     /// <see langword="null"/>. Costs nothing until a command fails.
     /// </summary>
-    public Exception? ExplainCommandError(Exception exception, string operation)
-        => exception is InvalidOperationException
+    public Exception? ExplainCommandError(Exception exception, string operation, CancellationToken cancellationToken = default)
+        => CommandCancellation.Explain(exception, operation, Provider, cancellationToken) is { } canceled
+            ? canceled
+            : exception is InvalidOperationException
            && _kind == LeaseKind.Shared
            && Transaction is null
            && _enlistment == AmbientEnlistment.None
@@ -910,7 +957,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
     /// <summary>
     /// Nothing to do (no transaction, an ambient one, or no savepoint support). Shared by every operation on every
-    /// thread, so it never changes: <see cref="Fail"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
+    /// thread, so it never changes: <see cref="Fail"/>, <see cref="Executed"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
     /// </summary>
     internal static readonly AtomicWrite None = new(null, null, AtomicWriteKind.None);
 
@@ -918,6 +965,8 @@ internal sealed class AtomicWrite : IAsyncDisposable
     private readonly DbTransaction? _transaction;
     private readonly AtomicWriteKind _kind;
     private bool _completed;
+    private bool _releasesLater;
+    private bool _executed;
     private Exception? _failure;
 
     internal AtomicWrite(ConnectionLease? lease, DbTransaction? transaction, AtomicWriteKind kind)
@@ -935,7 +984,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
     }
 
     /// <summary>The command text to send: for <see cref="AtomicWriteKind.SavepointInCommand"/> between <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>.</summary>
-    public string Wrap(string commandText)
+    /// <param name="commandText">The write.</param>
+    /// <param name="releaseLater">
+    /// Whether the call can still fail after the command succeeded (a value converter runs on what it returned). The
+    /// savepoint must survive the command then, so <see cref="CommitAsync"/> releases it, with one more round trip.
+    /// </param>
+    public string Wrap(string commandText, bool releaseLater = false)
     {
         if (_kind != AtomicWriteKind.SavepointInCommand)
         {
@@ -943,7 +997,21 @@ internal sealed class AtomicWrite : IAsyncDisposable
         }
 
         var provider = _lease!.Provider;
-        return provider.CreateSavepointSql(SavepointName) + "\n" + commandText + "\n" + provider.ReleaseSavepointSql(SavepointName);
+        var wrapped = provider.CreateSavepointSql(SavepointName) + "\n" + commandText;
+        _releasesLater = releaseLater;
+        return releaseLater ? wrapped : wrapped + "\n" + provider.ReleaseSavepointSql(SavepointName);
+    }
+
+    /// <summary>
+    /// Records that the wrapped command ran without a database error. Whatever fails from now on is not one, but the
+    /// savepoint exists if it was not released by the command.
+    /// </summary>
+    public void Executed()
+    {
+        if (_kind != AtomicWriteKind.None)
+        {
+            _executed = true;
+        }
     }
 
     /// <summary>
@@ -959,7 +1027,10 @@ internal sealed class AtomicWrite : IAsyncDisposable
         }
     }
 
-    /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
+    /// <summary>
+    /// Commits the implicit transaction or releases the savepoint. The release ignores <paramref name="cancellationToken"/>:
+    /// the write is done, and an exception would tell the caller it was not.
+    /// </summary>
     public async ValueTask CommitAsync(CancellationToken cancellationToken)
     {
         if (_completed || _kind == AtomicWriteKind.None)
@@ -983,13 +1054,14 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
             case AtomicWriteKind.Savepoint:
-                await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
+                await _transaction!.ReleaseAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
                 break;
+            case AtomicWriteKind.SavepointInCommand when _releasesLater:
             case AtomicWriteKind.SavepointStatements:
                 // SQL Server has no release statement: its savepoints end with the transaction.
                 if (_lease!.Provider.ReleaseSavepointSql(SavepointName) is { Length: > 0 } release)
                 {
-                    await ExecuteAsync(_lease, release, cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(_lease, release, CancellationToken.None).ConfigureAwait(false);
                 }
 
                 break;
@@ -1041,7 +1113,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
 
                 break;
-            case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure):
+            case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure) || (_releasesLater && _executed):
             case AtomicWriteKind.SavepointStatements:
                 var provider = _lease!.Provider;
                 try

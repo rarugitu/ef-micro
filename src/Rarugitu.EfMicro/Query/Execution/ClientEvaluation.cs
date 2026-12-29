@@ -7,9 +7,10 @@ namespace Rarugitu.EfMicro.Query.Execution;
 /// returns (QRY-8). Contexts with different options share plans, so each execution checks whether it may run.
 /// </summary>
 /// <param name="code">The code, as the warning shows it: without the values of constants (DIA-1).</param>
-/// <param name="error">The message of the error when it may not run.</param>
+/// <param name="error">The message of the error when it may not run, without values too.</param>
+/// <param name="errorWithValues">The same message for contexts with sensitive data logging.</param>
 /// <param name="allowedByQuery">Whether the query calls <c>AllowClientEvaluation()</c>.</param>
-internal sealed class ClientEvaluation(string code, string error, bool allowedByQuery)
+internal sealed class ClientEvaluation(string code, string error, string errorWithValues, bool allowedByQuery)
 {
     // Per logger: the number of rows in its last warning.
     private readonly ConditionalWeakTable<object, StrongBox<int>> _reported = new();
@@ -21,7 +22,7 @@ internal sealed class ClientEvaluation(string code, string error, bool allowedBy
     {
         if (!allowedByQuery && !options.IsClientEvaluationAllowed)
         {
-            throw new InvalidOperationException(error);
+            throw new InvalidOperationException(options.IsSensitiveDataLoggingEnabled ? errorWithValues : error);
         }
     }
 

@@ -37,9 +37,9 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 |---|---|
 | DataAnnotations: `[Key]`, `[PrimaryKey]`, `[Keyless]`, `[Table]`, `[Column]`, `[NotMapped]`, `[Required]`, `[MaxLength]`, `[StringLength]`, `[Precision]`, `[Unicode]`, `[Timestamp]`, `[ConcurrencyCheck]`, `[DatabaseGenerated]`, `[ForeignKey]`, `[InverseProperty]`, `[ComplexType]` | Same attributes. |
 | `modelBuilder.Entity<T>()` | Same. There is no non-generic `Entity(Type)`: it would need runtime generic instantiation, which isn't NativeAOT-safe. |
-| `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRequired`, `HasConversion`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedNever/OnAdd/OnAddOrUpdate`, `ComplexProperty`, `HasOne`/`HasMany`/`WithOne`/`WithMany`, `HasForeignKey`, `HasPrincipalKey`, `HasQueryFilter`, `HasTrigger`, `HasDefaultSchema`, `Ignore` | Same names. |
+| `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRequired`, `HasConversion`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedNever/OnAdd/OnAddOrUpdate`, `ComplexProperty`, `HasOne`/`HasMany`/`WithOne`/`WithMany`, `HasForeignKey`, `HasPrincipalKey` (the primary key only), `HasQueryFilter`, `HasTrigger`, `HasDefaultSchema`, `Ignore` | Same names. |
 | `OwnsOne` | `ComplexProperty`, or `[ComplexType]` on the class. `OwnsMany` has no equivalent: map a dependent entity type. |
-| Schema-only configuration: `HasIndex`, `HasDefaultValue`, `HasDefaultValueSql`, `HasComputedColumnSql`, `HasCheckConstraint`, `HasComment`, `HasSequence`, `HasData`, `OnDelete` | Not available: EF Micro creates no schema. Keep it in the EF Core model that owns your migrations, and leave it out of the EF Micro model. Where it said that the database generates a value, say so with `ValueGeneratedOnAdd()` (defaults) or `ValueGeneratedOnAddOrUpdate()` (computed columns). |
+| Schema-only configuration: `HasIndex`, `HasDefaultValue`, `HasDefaultValueSql`, `HasComputedColumnSql`, `HasCheckConstraint`, `HasComment`, `HasSequence`, `HasData`, `OnDelete` | Not available: EF Micro creates no schema. Keep it in the EF Core model that owns your migrations, and leave it out of the EF Micro model. Where it said that the database generates a value, say so with `ValueGeneratedOnAdd()` (defaults) or `ValueGeneratedOnAddOrUpdate()` (computed columns, and defaults of `Guid` properties, which `ValueGeneratedOnAdd()` generates on the client). |
 | `ApplyConfiguration(new X())` | Same. Only a repeat of a class the generator already applied automatically to that entity type is skipped. |
 | `ApplyConfigurationsFromAssembly(…)` | Remove it: the source generator applies the configuration classes for you (see [Configuration classes](#configuration-classes)). |
 | `IModelCacheKeyFactory` | Not available: the model is built once per context type, provider and naming convention. |
@@ -85,7 +85,7 @@ The list of translated members and operators per provider is in [providers.md](p
 | `db.Database.UseTransaction(tx)` | `db.UseTransaction(tx)`; `CurrentTransaction` then wraps `tx` without owning it. |
 | `db.Database.CurrentTransaction` | `db.CurrentTransaction` |
 | `CommitAsync`, `RollbackAsync`, `CreateSavepointAsync`, `RollbackToSavepointAsync`, `ReleaseSavepointAsync` | Same. Savepoint names should be plain identifiers that are not SQL keywords. |
-| `TransactionScope` | Supported, with `TransactionScopeAsyncFlowOption.Enabled`. Writes in a scope get savepoints where they need them (every write on PostgreSQL, `InsertRangeAsync` on SQL Server), and a failed command that aborts the transaction makes completing the scope throw `TransactionAbortedException` (PRD TX-5). |
+| `TransactionScope` | Supported, with `TransactionScopeAsyncFlowOption.Enabled`. `BeginTransactionAsync` inside a scope throws, as in EF Core. Writes in a scope get savepoints where they need them (every write on PostgreSQL, `InsertRangeAsync` on SQL Server), and a failed command that aborts the transaction makes completing the scope throw `TransactionAbortedException` (PRD TX-5). |
 | `db.Database.GetDbConnection()` | Not available. To share a connection with Dapper or ADO.NET, create it yourself and pass it to `UseNpgsql`/`UseSqlServer`, then call `UseTransaction`. |
 
 ## Not supported
@@ -103,6 +103,7 @@ Left out by design (PRD §3):
 
 Not available now:
 
+- Alternate keys: there is no `HasAlternateKey`, and `HasPrincipalKey` that names anything but the primary key is a model error. Join on the columns in the query instead.
 - Raw SQL (V2), provider-specific functions (PRV-4), precompiled queries.
 - The non-generic `ModelBuilder.Entity(Type)` and `IQueryProvider.CreateQuery`/`Execute` (not NativeAOT-safe), schema-only builder APIs (no schema creation), a `DbDataSource` overload for SQL Server (SqlClient has none), `AsTracking()`. Remove the calls when porting.
 
@@ -114,11 +115,12 @@ Not available now:
 - **Each entity write in a transaction gets its own savepoint**, so a failed write doesn't break the transaction (also on PostgreSQL). On PostgreSQL, committing a transaction in which a command failed throws instead of silently rolling back.
 - **Query filters** are rebound to each context instance wherever the filter reaches the context (closures, configuration classes); a filter that reaches it through another object's method is a model error. A query captured in a filter (`allowed.Contains(o.TenantId)`) becomes a subquery run with the executing context's values; declare it `IQueryable<T>`. `IgnoreQueryFilters` applies to the whole query. Inserts are never filtered.
 - **Client evaluation is off.** EF Core runs a method call, an interpolated string or a computed property in the final `Select` on the client without saying so. EF Micro reports it as a build error ([EFM1012](diagnostics.md#efm1012)) and throws at run time, unless the query calls `AllowClientEvaluation()`. While porting, `<EfMicroAllowClientEvaluation>true</EfMicroAllowClientEvaluation>` in the project turns the errors into warnings.
+- **Members of positional records can be read in SQL.** EF Core rejects `Select(o => new Row(o.Id, o.Name)).Where(r => r.Name == …)`; EF Micro translates it when `Row` is a positional record. For any other class with a constructor it is an error too.
 - **Constants are parameters.** String, date, `Guid` and `decimal` constants written in a query are sent as parameters; numbers, booleans, enums and `null` stay in the SQL. `DateTime.Now`/`UtcNow` are evaluated by the application, once per query.
 - **Enums stored as text** can't be ordered or compared with `<`/`>`.
 - **`bool` stored as text** uses `"true"`/`"false"`, not EF Core's `"1"`/`"0"`. Use `HasConversion(new BoolToStringConverter("0", "1"))` for existing data.
 - **PostgreSQL `DateTime`**: `timestamp with time zone` takes `Utc` values (`Local` is converted, `Unspecified` throws); `timestamp without time zone` rejects `Utc` ([providers.md](providers.md#postgresql-datetime-rules)).
-- **The model is built once**, from the first context instance. Instance values read in `OnModelCreating` (other than in query filters) are the first instance's.
+- **The model is built once**, from the first context instance. Instance values read in `OnModelCreating` are the first instance's. In a query filter, only values read through the context (`_tenant.Id` with `_tenant` a field of the context) are read per instance; a scoped service captured in another way (a local variable, a constructor argument of a configuration class) stays the first instance's ([README](../README.md#query-filters)).
 - **Concurrent operations** on one context are allowed outside a transaction (each uses its own pooled connection) and throw inside one.
 - **Diagnostics:** the query log line gives the execution time like EF Core's, plus the rows read and the total time; single-table query spans are named `SELECT <table>`; `error.type` is the database's error code. Event IDs, metrics and the query cache warning are in [diagnostics.md](diagnostics.md#log-events).
 
@@ -129,7 +131,7 @@ Not available now:
 - Classes with a constructor that takes parameters are never applied automatically: apply them yourself (`modelBuilder.ApplyConfiguration(new OrderConfig(this))`).
 - When a context applies a configuration class to an entity type itself, no class is applied automatically to that entity type in that context. A base context's `OnModelCreating` counts only when the overrides call `base.OnModelCreating`.
 - Classes are applied in ordinal order of their full names; `OnModelCreating` runs last and wins.
-- Classes in other projects, and classes the generator can't create (abstract, generic, private, `file`-local, or without a parameterless constructor), are not applied automatically either. Analyzer EFM1007 reports the ones your project doesn't apply. A generic context whose sets use a type parameter gets EFM1011.
+- Classes in other projects, and classes the generator can't create (abstract, generic, private, `file`-local, or without a parameterless constructor), are not applied automatically either. Analyzer EFM1007 reports the ones your project doesn't apply. A generic context whose sets use a type parameter gets EFM1011. A context derived from a context in another project doesn't get the classes, or the query filters, applied to its base context; that is a build error ([EFM1013](diagnostics.md#efm1013)).
 
 Details: [diagnostics.md](diagnostics.md#efm1007).
 
@@ -137,7 +139,7 @@ Details: [diagnostics.md](diagnostics.md#efm1007).
 
 EF Micro's mapping is source-generated, so an app publishes with `PublishAot` without EF Micro-specific setup. Points to check when porting:
 
-- Anonymous-type and object-initializer projections and array literals in queries give compiler-side IL2026/IL3050 warnings; constructor projections and captured arrays avoid them ([README](../README.md#nativeaot-notes)).
+- Anonymous-type and object-initializer projections and array literals in queries give compiler-side IL2026/IL3050 warnings; projections into a positional record (`new Row(o.Id, o.Name)`) and captured arrays avoid them ([README](../README.md#nativeaot-notes)).
 - The generator registers the value types that query expressions in your code project into collections (`Select(o => o.Lines.Select(l => l.Status).ToList())` or `.ToArray()` with an enum `Status`). A query expression built at run time with `Expression` APIs or a dynamic LINQ library isn't seen: for a collection of an enum or of your own struct in such a query, call `GeneratedCodeRegistry.RegisterCollectionElement<T>()` at startup. Common value types (`int`, `long`, `decimal`, `Guid`, `DateTime`, `DateOnly`, …, and their nullable forms) always work. Element types nested in a generic type or marked `[Obsolete(error: true)]` are never registered by the generator: project them into a class.
 - Types the generator can't name (private nested, `file`-local, `[Obsolete(error: true)]`) are mapped by reflection (EFM1009).
 - With SQL Server, `Microsoft.Data.SqlClient` has its own trim warnings (IL2104/IL3053; exempt them if you build with warnings as errors) and doesn't support `InvariantGlobalization`. CI runs the AOT sample against SQL Server; still test your app's AOT build.

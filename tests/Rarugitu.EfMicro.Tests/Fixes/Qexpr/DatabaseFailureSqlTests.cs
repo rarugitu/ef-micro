@@ -43,6 +43,21 @@ public sealed class DatabaseFailureSqlTests
     }
 
     [Theory]
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    public void The_remainder_of_floating_point_numbers_is_a_translation_error(string provider)
+    {
+        using var db = QxuContext.Create(provider);
+
+        var inWhere = Assert.Throws<InvalidOperationException>(() => db.Nums.Where(n => n.Dbl % 2 == 1).ToQueryString());
+        var inSelect = Assert.Throws<InvalidOperationException>(() => db.Nums.Select(n => n.OptF % 2).ToQueryString());
+
+        Assert.Contains("x - y * Math.Truncate(x / y)", inWhere.Message);
+        Assert.Contains("could not be translated", inSelect.Message);
+        Assert.Contains("%", db.Nums.Where(n => n.Dec % 2 == 1).ToQueryString());
+    }
+
+    [Theory]
     [InlineData("PostgreSql", "date_part('epoch', \"q\".\"At\" - \"q\".\"MaybeAt\") / 86400", "date_part('epoch', \"q\".\"Span\") * 1000")]
     [InlineData("SqlServer", "CAST(DATEDIFF_BIG(microsecond, [q].[MaybeAt], [q].[At]) AS float) / 1000000E0 / 86400E0", "CAST(DATEDIFF_BIG(microsecond, '00:00:00', [q].[Span]) AS float) / 1000000E0 * 1000E0")]
     public void Total_units_of_date_differences_and_time_spans(string provider, string days, string milliseconds)
@@ -65,7 +80,7 @@ public sealed class DatabaseFailureSqlTests
         var sql = db.Nums.Where(n => n.At + day > n.At - n.Span).ToQueryString();
 
         Assert.Contains("-- @__day_0='1.00:00:00'", sql);
-        Assert.Contains("WHERE \"q\".\"At\" + @__day_0 > \"q\".\"At\" - \"q\".\"Span\"", sql);
+        Assert.Contains("WHERE ((\"q\".\"At\" AT TIME ZONE 'UTC' + @__day_0) AT TIME ZONE 'UTC') > ((\"q\".\"At\" AT TIME ZONE 'UTC' - \"q\".\"Span\") AT TIME ZONE 'UTC')", sql);
     }
 
     [Fact]

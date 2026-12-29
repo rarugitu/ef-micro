@@ -70,6 +70,31 @@ public sealed class InfraStampDb(MicroContextOptions<InfraStampDb> options) : Mi
     public MicroSet<InfraStamp> InfraStamps { get; set; } = null!;
 }
 
+public enum InfraStatus
+{
+    Open,
+    Secret,
+    Public,
+}
+
+/// <summary>A tenant's row with enums stored as text and as numbers, for the query filter tests.</summary>
+public class InfraDoc
+{
+    public int Id { get; set; }
+
+    public int TenantId { get; set; }
+
+    public InfraStatus Status { get; set; }
+
+    public InfraStatus Level { get; set; }
+
+    public InfraStatus? OptionalStatus { get; set; }
+
+    public int? ParentId { get; set; }
+
+    public InfraDoc? Parent { get; set; }
+}
+
 /// <summary>The rows of the infra tables, for LINQ to Objects comparisons.</summary>
 public static class InfraSeed
 {
@@ -77,6 +102,20 @@ public static class InfraSeed
 
     public static readonly IReadOnlyList<InfraItem> Items =
         [.. Enumerable.Range(1, 30).Select(i => new InfraItem { Id = i, GroupId = 1 + (i % 3), Name = $"item{i}", Rank = i * 7 % 11 })];
+
+    /// <summary>The parent of document 2 belongs to another tenant.</summary>
+    public static readonly IReadOnlyList<InfraDoc> Docs =
+    [
+        Doc(1, 1, InfraStatus.Open, null),
+        Doc(2, 1, InfraStatus.Secret, 3),
+        Doc(3, 2, InfraStatus.Public, null),
+        Doc(4, 1, InfraStatus.Public, null),
+        Doc(5, 1, InfraStatus.Open, 4),
+        Doc(6, 2, InfraStatus.Open, 4),
+    ];
+
+    private static InfraDoc Doc(int id, int tenant, InfraStatus status, int? parent)
+        => new() { Id = id, TenantId = tenant, Status = status, Level = status, OptionalStatus = id % 2 == 0 ? status : null, ParentId = parent };
 
     /// <summary>Ten stamps an hour apart, from 2026-03-01 00:00 UTC.</summary>
     public static readonly IReadOnlyList<InfraStamp> Stamps =
@@ -149,6 +188,14 @@ public abstract class InfraFixture : IAsyncLifetime
             sql.AppendLine($"INSERT INTO {Q("InfraItems")} VALUES ({i.Id}, {i.GroupId}, '{i.Name}', {i.Rank});");
         }
 
+        sql.AppendLine($"CREATE TABLE {Q("InfraDocs")} ({Q("Id")} int PRIMARY KEY, {Q("TenantId")} int NOT NULL, {Q("Status")} {text} NOT NULL, "
+                       + $"{Q("Level")} int NOT NULL, {Q("OptionalStatus")} {text} NULL, {Q("ParentId")} int NULL);");
+        foreach (var d in InfraSeed.Docs)
+        {
+            sql.AppendLine($"INSERT INTO {Q("InfraDocs")} VALUES ({d.Id}, {d.TenantId}, '{d.Status}', {(int)d.Level}, "
+                           + $"{(d.OptionalStatus is { } optional ? $"'{optional}'" : "NULL")}, {d.ParentId?.ToString() ?? "NULL"});");
+        }
+
         return sql.ToString();
     }
 
@@ -214,7 +261,10 @@ public sealed class SqlServerInfraFixture : InfraFixture
     }
 
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
-        => builder.UseSqlServer(_connectionString!);
+    {
+        EnsureAvailable();
+        return builder.UseSqlServer(_connectionString!);
+    }
 
     public override void EnsureAvailable() => Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
 

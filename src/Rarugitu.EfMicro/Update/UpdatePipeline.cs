@@ -6,6 +6,7 @@ using System.Text;
 using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Infrastructure;
 using Rarugitu.EfMicro.Metadata;
+using Rarugitu.EfMicro.Query.Execution;
 using Rarugitu.EfMicro.Query.Sql;
 using Rarugitu.EfMicro.Storage;
 
@@ -31,7 +32,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
     // ------------------------------------------------------------------ insert (WRT-1, WRT-2)
 
-    public async Task InsertAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+    public Task InsertAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+        where TEntity : class
+        => InsertAsync(context, entity, null, cancellationToken);
+
+    // rangeOffset: 0 for a range of one entity, null for InsertAsync (see ExecuteInsertAsync).
+    private async Task InsertAsync<TEntity>(MicroContext context, TEntity entity, int? rangeOffset, CancellationToken cancellationToken)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(entity);
@@ -43,14 +49,14 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
 
         // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
-        await using var savepoint = await lease.BeginStatementSavepointAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
+        await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText, plan.ReadsConvertedValues), context.Options.Provider!.CommandTimeout);
         AddInsertParameters(command, plan, values, 0);
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
         try
         {
-            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
+            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, rangeOffset, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -59,7 +65,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             throw;
         }
 
-        await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
         lease.Complete();
         WriteBack(plan.Returning, entity, generated, 0);
     }
@@ -84,7 +89,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         if (list.Count == 1)
         {
-            await InsertAsync(context, list[0], cancellationToken).ConfigureAwait(false);
+            await InsertAsync(context, list[0], 0, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -125,7 +130,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                     .ConfigureAwait(false);
             }
 
-            await atomic.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await CommitAsync(context, atomic, plans.EntityType, null, "inserting", "InsertRangeAsync", cancellationToken).ConfigureAwait(false);
             lease.Complete();
         }
 
@@ -176,6 +181,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             {
                 current = 0;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                statementSavepoint?.Executed();
                 var count = plan.Returning.Count;
                 for (var row = 0; row < entities.Count; row++)
                 {
@@ -185,7 +191,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                     {
                         var missing = count == 0 ? "the number of inserted rows" : "the generated values";
                         throw new MicroUpdateException(
-                            $"EF Micro: the INSERT into '{plan.Table.Name}' did not return {missing} of row {offset + row}.",
+                            $"EF Micro: the INSERT into '{plan.Table.Name}' did not return {missing} of row {offset + row}."
+                            + (plan.ReadsBackSeparately ? " A trigger may have skipped or removed the row, or an INSTEAD OF trigger stored it under a key that cannot be read back." : string.Empty),
                             entityType.ClrType,
                             KeyValues(entityType, entities[row]))
                         {
@@ -217,8 +224,10 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
         catch (Exception e)
         {
+            // Before the hooks: one that throws must not hide that the savepoint has to undo the write.
+            statementSavepoint?.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync") is { } explained)
+            if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken) is { } explained)
             {
                 throw explained;
             }
@@ -230,7 +239,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                     failed >= 0 ? entities[failed] : null,
                     "inserting",
                     context.Options.IsSensitiveDataLoggingEnabled,
-                    cancellationToken,
                     error => StoreGeneratedKeyHint(context, entityType, plan, error),
                     failed >= 0 ? rangeOffset + failed : null) is { } wrapped)
             {
@@ -244,16 +252,17 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         // hook that throws does not undo it (on PostgreSQL the savepoint is already released by the command itself).
         if (statementSavepoint is not null)
         {
-            await statementSavepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await CommitAsync(context, statementSavepoint, entityType, entities[0], "inserting", rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken)
+                .ConfigureAwait(false);
         }
 
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// W-13: an INSERT that reports fewer rows than it was sent (a <c>BEFORE INSERT</c> trigger returning NULL, an
-    /// <c>INSTEAD OF</c> trigger or a rule that skipped it) fails instead of leaving the caller with an entity that was
-    /// never stored.
+    /// W-13: an INSERT that reports fewer rows than it was sent (a <c>BEFORE INSERT</c> trigger returning NULL or a rule
+    /// that skipped it) fails instead of leaving the caller with an entity that was never stored. SQL Server counts a row
+    /// that an <c>INSTEAD OF</c> trigger skipped as inserted, so only a read-back can detect that.
     /// </summary>
     private static MicroUpdateException NotInserted(IEntityType entityType, InsertPlan plan, IReadOnlyList<object> entities, int? index, int rows)
     {
@@ -332,7 +341,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                 setters[i] = new ColumnValueSetter(plan.ValueColumns[i], CreateParameter(row * perRow + i, plan.Values[i]));
             }
 
-            commands[row] = new InsertCommand(plan.Table, setters, plan.ReturningColumns, plan.HasTriggers);
+            commands[row] = new InsertCommand(plan.Table, setters, plan.ReturningColumns, plan.HasTriggers) { KeyColumns = plan.KeyColumns };
         }
 
         return services.Provider.UpdateSqlGenerator.GenerateBatch(commands);
@@ -369,10 +378,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         var provider = services.Provider;
         var hasTriggers = entityType.Triggers.Count > 0;
-        var command = new InsertCommand(table, setters, returningColumns, hasTriggers);
+        var keyColumns = entityType.PrimaryKey!.Properties.Select(Column).ToArray();
+        var command = new InsertCommand(table, setters, returningColumns, hasTriggers) { KeyColumns = keyColumns };
         var sql = provider.UpdateSqlGenerator.Generate(command);
-        return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, hasTriggers)
+        return new InsertPlan(sql, ParameterPrefix, table, values, valueColumns, returning, returningColumns, keyColumns, hasTriggers)
         {
+            ReadsBackSeparately = returningColumns.Count > 0 && provider.UpdateSqlGenerator.ReadsBackSeparately(command),
             SelectsRowCount = returningColumns.Count == 0 && provider.UpdateSqlGenerator.SelectsRowCount(command),
         };
     }
@@ -500,10 +511,10 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         var filter = plans.GetFilter(WriteFilterTranslator, context);
-        var predicate = KeyPredicate(entityType, parameters, tokenParameter, filter);
+        var predicate = KeyPredicate(entityType, parameters, tokenParameter, filter, out var key);
         var returning = entityType.ColumnProperties.Where(p => !p.IsPrimaryKey && IsStoreGeneratedOnUpdate(p)).ToArray();
-        var command = new UpdateCommand(Table(entityType), setters, predicate, returning.Select(Column).ToArray(), entityType.Triggers.Count > 0);
-        return CreateKeyedPlan("UPDATE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, returning, versionCounter);
+        var command = new UpdateCommand(Table(entityType), setters, predicate, returning.Select(Column).ToArray(), entityType.Triggers.Count > 0) { Key = key };
+        return CreateKeyedPlan("UPDATE", command, parameters, filter, returning, versionCounter);
     }
 
     private KeyedWritePlan CreateDeletePlan(EntityWritePlans plans, MicroContext context)
@@ -512,32 +523,29 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         EnsureWritable(entityType, "deleted");
         var parameters = new List<EntityParameter>();
         var filter = plans.GetFilter(WriteFilterTranslator, context);
-        var predicate = KeyPredicate(entityType, parameters, null, filter);
+        var predicate = KeyPredicate(entityType, parameters, null, filter, out _);
         var command = new DeleteCommand(Table(entityType), predicate, entityType.Triggers.Count > 0);
-        return CreateKeyedPlan("DELETE", command, services.Provider.UpdateSqlGenerator.Generate(command), parameters, filter, [], null);
+        return CreateKeyedPlan("DELETE", command, parameters, filter, [], null);
     }
 
     private KeyedWritePlan CreateKeyedPlan(
         string operation,
         SqlCommandExpression command,
-        GeneratedSql sql,
         List<EntityParameter> parameters,
         WriteFilter? filter,
         IReadOnlyList<IProperty> returning,
         IProperty? versionCounter)
     {
-        var entityParameterNames = parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        return new KeyedWritePlan
+        return new KeyedWritePlan(command, services.Provider, parameters)
         {
             Operation = operation,
-            Sql = sql,
             ParameterPrefix = ParameterPrefix,
-            EntityParameters = parameters,
-            FilterParameters = sql.Parameters.Where(p => !entityParameterNames.Contains(p.Name)).ToArray(),
             Filter = filter,
             Returning = returning,
+            ReadsConvertedValues = returning.Any(p => p.TypeMapping.Converter is not null),
             VersionCounter = versionCounter,
             SelectsRowCount = returning.Count == 0 && services.Provider.UpdateSqlGenerator.SelectsRowCount(command),
+            ReadsBackSeparately = returning.Count > 0 && services.Provider.UpdateSqlGenerator.ReadsBackSeparately(command),
         };
     }
 
@@ -545,19 +553,32 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
     /// <c>key = @k [AND token = @t] [AND write filters]</c> (WRT-3, WRT-4, CON-1, CON-2, FLT-5), post-processed by the
     /// provider (SQL Server needs boolean columns in filters as search conditions).
     /// </summary>
-    private SqlExpression KeyPredicate(IEntityType entityType, List<EntityParameter> parameters, SqlParameterExpression? versionCounterParameter, WriteFilter? filter)
+    private SqlExpression KeyPredicate(
+        IEntityType entityType,
+        List<EntityParameter> parameters,
+        SqlParameterExpression? versionCounterParameter,
+        WriteFilter? filter,
+        out ColumnValueSetter[] key)
     {
         var sql = services.Provider.SqlExpressionFactory;
         SqlExpression? predicate = null;
-        foreach (var keyProperty in entityType.PrimaryKey!.Properties)
+        key = entityType.PrimaryKey!.Properties.Select(p => new ColumnValueSetter(Column(p), AddParameter(parameters, p, nullable: false))).ToArray();
+        foreach (var part in key)
         {
-            predicate = sql.AndAlsoOptional(predicate, sql.Equal(Column(keyProperty), AddParameter(parameters, keyProperty, nullable: false)));
+            predicate = sql.AndAlsoOptional(predicate, sql.Equal(part.Column, part.Value));
         }
 
         if (entityType.ConcurrencyToken is { } token)
         {
             var tokenParameter = versionCounterParameter ?? AddParameter(parameters, token);
-            predicate = sql.AndAlso(predicate!, sql.Equal(Column(token), tokenParameter));
+            SqlExpression unchanged = sql.Equal(Column(token), tokenParameter);
+            if (tokenParameter.IsNullable && !token.IsRowVersion)
+            {
+                // A token that has no value yet still matches while the row has none (a real row version is never NULL).
+                unchanged = sql.OrElse(unchanged, sql.AndAlso(sql.IsNull(Column(token)), sql.IsNull(tokenParameter)));
+            }
+
+            predicate = sql.AndAlso(predicate!, unchanged);
         }
 
         if (filter is not null)
@@ -583,28 +604,25 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             filterValues = new Dictionary<string, object?>(StringComparer.Ordinal);
             plan.Filter.AddParameterValues(context, filterValues);
+            plan.CopyCollections(filterValues);
         }
+
+        var (sql, filterSql) = plan.GetSql(filterValues);
 
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
 
         // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
-        await using var savepoint = await lease.BeginStatementSavepointAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
+        await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, "UpdateAsync", cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(savepoint.Wrap(sql.CommandText, plan.ReadsConvertedValues), context.Options.Provider!.CommandTimeout);
         for (var i = 0; i < entityValues.Length; i++)
         {
             var parameter = plan.EntityParameters[i];
             command.Parameters.Add(parameter.Property.TypeMapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, entityValues[i], parameter.IsNullable));
         }
 
-        foreach (var parameter in plan.FilterParameters)
+        if (filterValues is not null)
         {
-            if (!filterValues!.TryGetValue(parameter.Name, out var value))
-            {
-                throw new InvalidOperationException($"EF Micro: no value was evaluated for the write filter parameter '{parameter.Name}'.");
-            }
-
-            var mapping = parameter.TypeMapping ?? throw new InvalidOperationException($"EF Micro: the write filter parameter '{parameter.Name}' has no type mapping.");
-            command.Parameters.Add(mapping.CreateParameter(command, plan.ParameterPrefix + parameter.Name, value, parameter.IsNullable));
+            StatementPlan.AddParameters(command, filterSql, filterValues, plan.ParameterPrefix, context.Options.Provider!);
         }
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
@@ -616,6 +634,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             if (plan.Returning.Count > 0)
             {
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                savepoint.Executed();
                 rows = 0;
                 if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
@@ -639,12 +658,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         {
             savepoint.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync") is { } explained)
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync", cancellationToken) is { } explained)
             {
                 throw explained;
             }
 
-            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled, cancellationToken) is { } wrapped)
+            if (Wrap(e, entityType, entity, plan.Operation == "DELETE" ? "deleting" : "updating", context.Options.IsSensitiveDataLoggingEnabled) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -652,7 +671,21 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             throw;
         }
 
-        await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+        // A separate read-back without a row can also mean that a trigger removed the row after the update. The call then
+        // reports a conflict, so the write must not stay.
+        if (rows != 0 || !plan.ReadsBackSeparately)
+        {
+            await CommitAsync(
+                    context,
+                    savepoint,
+                    entityType,
+                    entity,
+                    plan.Operation == "DELETE" ? "deleting" : "updating",
+                    plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync",
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         lease.Complete();
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
         if (rows < 0)
@@ -916,17 +949,43 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         return builder.ToString();
     }
 
-    /// <summary>
-    /// Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved. A provider error
-    /// caused by cancellation becomes <see cref="OperationCanceledException"/>.
-    /// </summary>
+    /// <summary>Commits a write. A constraint the database checks at the commit fails like any other error of the write.</summary>
+    private static async ValueTask CommitAsync(
+        MicroContext context,
+        AtomicWrite write,
+        IEntityType entityType,
+        object? entity,
+        string verb,
+        string operation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            if (CommandCancellation.Explain(e, operation, context.Options.Provider!, cancellationToken) is { } canceled)
+            {
+                throw canceled;
+            }
+
+            if (Wrap(e, entityType, entity, verb, context.Options.IsSensitiveDataLoggingEnabled) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved.</summary>
     private static Exception? Wrap(
         Exception exception,
         IEntityType entityType,
         object? entity,
         string verb,
         bool includeProviderMessage,
-        CancellationToken cancellationToken,
         Func<DbException, string?>? hint = null,
         int? entityIndex = null)
     {
@@ -939,7 +998,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             entityType.ClrType,
             KeyValues(entityType, entity),
             includeProviderMessage,
-            cancellationToken,
             hint,
             entityIndex);
     }

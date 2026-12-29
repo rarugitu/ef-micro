@@ -139,6 +139,22 @@ public static class GeneratedCodeRegistry
     }
 }
 
+/// <summary>
+/// Written by the source generator for a positional record whose <paramref name="memberName"/> may not be the constructor
+/// argument of that name: the record declares the member itself (<c>public string Name { get; init; } = Name.Trim();</c>) or
+/// passes another value to its base record. Queries then do not take the argument for the member.
+/// </summary>
+/// <param name="typeName">The full name of the record (of its generic type definition), as <see cref="Type.FullName"/> gives it.</param>
+/// <param name="memberName">The name of the member and the parameter.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+public sealed class GeneratedRecordMemberAttribute(string typeName, string memberName) : Attribute
+{
+    public string TypeName { get; } = typeName;
+
+    public string MemberName { get; } = memberName;
+}
+
 /// <summary>Generated metadata for one entity or complex type.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract class GeneratedEntityInfo

@@ -6,8 +6,9 @@ namespace Rarugitu.EfMicro.Query;
 /// <summary>
 /// Step 1 of the pipeline (ARCHITECTURE.md §6, QRY-9): replaces every evaluatable subtree (closure fields, locals,
 /// method calls that depend on neither query roots nor lambda parameters) with a <see cref="QueryParameterExpression"/>
-/// and collects the values. Literal constants stay constants. Constants holding a <see cref="MicroContext"/> are rebound
-/// to the executing context before evaluation (FLT-3). Captured queryables are inlined. Query roots lose their context
+/// and collects the values. Literal constants stay constants, except lists, whose contents can change
+/// while the plan is cached. A captured context keeps its own values: only query filters
+/// are rebound to the executing context (FLT-3, <see cref="Translation.FilterParameterizer"/>). Captured queryables are inlined. Query roots lose their context
 /// instance (cached expressions hold none); a root or captured query of another context instance is rejected (A-5).
 /// </summary>
 internal sealed class ParameterExtractor : ExpressionVisitor
@@ -16,32 +17,32 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     private readonly HashSet<Expression> _evaluatable;
     private readonly Dictionary<string, object?> _values;
     private readonly List<(Expression Node, Expression? Inlined)>? _sources;
-    private readonly TagCount _tags;
+    private readonly SharedState _shared;
     private readonly Expression _query;
 
-    private ParameterExtractor(Expression query, MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
+    private ParameterExtractor(Expression query, MicroContext context, HashSet<Expression> evaluatable, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, SharedState shared)
     {
         _query = query;
         _context = context;
         _evaluatable = evaluatable;
         _values = values;
         _sources = sources;
-        _tags = tags;
+        _shared = shared;
     }
 
     /// <summary>Extracts parameters from <paramref name="query"/>; returns the parameterized expression and the values.</summary>
     /// <param name="query">The query expression.</param>
-    /// <param name="context">The executing context (FLT-3).</param>
+    /// <param name="context">The executing context.</param>
     /// <param name="values">Receives the values, in extraction order.</param>
     /// <param name="sources">When given, receives the node each value was taken from, in the same order (see <see cref="QueryShapeCache"/>).</param>
     public static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources = null)
-        => Extract(query, context, values, sources, new TagCount());
+        => Extract(query, context, values, sources, new SharedState());
 
-    private static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, TagCount tags)
+    private static Expression Extract(Expression query, MicroContext context, Dictionary<string, object?> values, List<(Expression Node, Expression? Inlined)>? sources, SharedState shared)
     {
         var nominator = new Nominator();
         nominator.Visit(query);
-        var extractor = new ParameterExtractor(query, context, nominator.Evaluatable, values, sources, tags);
+        var extractor = new ParameterExtractor(query, context, nominator.Evaluatable, values, sources, shared);
         return extractor.Visit(query)!;
     }
 
@@ -49,7 +50,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     /// The index in parameter names (<c>__name_N</c>): the number of values so far, not counting TagWith texts, so a tag
     /// does not rename the query's parameters.
     /// </summary>
-    private int NextIndex => _values.Count - _tags.Value;
+    private int NextIndex => _values.Count - _shared.Tags;
 
     public override Expression? Visit(Expression? node)
     {
@@ -109,6 +110,12 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
     }
 
+    /// <summary>
+    /// A list in the tree (<c>Expression.Constant(list)</c>, <c>list.AsQueryable()</c>) is a value: as a part of the plan, its
+    /// values at that time would be used for good.
+    /// </summary>
+    protected override Expression VisitConstant(ConstantExpression node) => IsList(node.Value) ? Evaluate(node) : node;
+
     /// <summary>The constructor of a member-init expression must stay a <see cref="NewExpression"/>: only its arguments are visited.</summary>
     protected override Expression VisitMemberInit(MemberInitExpression node)
     {
@@ -142,6 +149,12 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(int))]);
         }
 
+        if (node.Method.DeclaringType == typeof(MicroQueryableExtensions) && node.Method.Name == nameof(MicroQueryableExtensions.IgnoreQueryFilters))
+        {
+            // The filter names are part of the query's shape.
+            return node.Update(null, [Visit(node.Arguments[0])!, .. node.Arguments.Skip(1)]);
+        }
+
         if (IsContainsEntity(node, out var item))
         {
             // Queryable.Contains wraps the element in a constant: an entity is a value of the execution, its key can change.
@@ -159,12 +172,39 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             var source = Visit(node.Arguments[0])!;
             _sources?.Add((tag, null));
             // '#' cannot occur in the other names (__name_N, where name is an identifier), so tags never collide with them.
-            var name = $"__tag#{_tags.Value++}";
+            var name = $"__tag#{_shared.Tags++}";
             _values[name] = tag.Value;
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(string))]);
         }
 
+        if (node.Method.DeclaringType == typeof(MicroQueryableExtensions)
+            && node.Method.Name is nameof(MicroQueryableExtensions.Include) or nameof(MicroQueryableExtensions.ThenInclude)
+            && node.Arguments.Count == 2
+            && node.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression { Body: MethodCallExpression } filtered } quote)
+        {
+            return node.Update(null, [Visit(node.Arguments[0])!, VisitFilteredInclude(quote, filtered)]);
+        }
+
         return base.VisitMethodCall(node);
+    }
+
+    /// <summary>
+    /// The lambda of a filtered Include. One that is repeated (to add another <c>ThenInclude</c>) uses the parameters of the
+    /// first, so the translator sees that both are the same filter (REL-6).
+    /// </summary>
+    private Expression VisitFilteredInclude(UnaryExpression quote, LambdaExpression lambda)
+    {
+        foreach (var (known, reused) in _shared.FilteredIncludes ??= [])
+        {
+            if (ExpressionEqualityComparer.Instance.Equals(known, lambda))
+            {
+                return reused;
+            }
+        }
+
+        var extracted = Visit(quote)!;
+        _shared.FilteredIncludes.Add((lambda, extracted));
+        return extracted;
     }
 
     /// <summary>A <c>query.Contains(entity)</c> call, as <see cref="Queryable"/> builds it.</summary>
@@ -214,11 +254,17 @@ internal sealed class ParameterExtractor : ExpressionVisitor
            && node.Type != typeof(void)
            && !node.Type.IsByRefLike;
 
+    /// <summary>Whether <paramref name="value"/> is a list or other sequence of values in memory.</summary>
+    private static bool IsList(object? value) => value is System.Collections.IEnumerable and not (string or byte[]) && !IsQuery(value);
+
+    /// <summary>Whether <paramref name="value"/> is a query to inline (not a queryable over a list, <see cref="EnumerableQuery"/>).</summary>
+    internal static bool IsQuery(object? value) => value is IQueryable and not EnumerableQuery;
+
     /// <summary>Whether <paramref name="node"/> is built only from literals (no captured values, no method calls).</summary>
     internal static bool IsLiteral(Expression node)
         => node switch
         {
-            ConstantExpression constant => constant.Value is not MicroContext,
+            ConstantExpression constant => constant.Value is not MicroContext && !IsList(constant.Value),
             NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array => array.Expressions.All(IsLiteral),
             NewExpression @new => @new.Arguments.All(IsLiteral) && @new.Arguments.Count > 0,
             UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert => IsLiteral(convert.Operand),
@@ -255,21 +301,21 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     {
         var source = _sources?.Count ?? 0;
         _sources?.Add((node, null));
-        var value = EvaluateValue(node, _context, _query);
+        var value = EvaluateValue(node, _query);
 
-        if (value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
+        if (IsQuery(value) && value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
         {
             // A captured query (e.g. a MicroSet in a closure) is inlined, not sent as a parameter.
             CheckContext((queryable.Provider as MicroQueryProvider)?.Context, _context);
             _sources?[source] = (node, queryable.Expression);
-            return Extract(queryable.Expression, _context, _values, _sources, _tags);
+            return Extract(queryable.Expression, _context, _values, _sources, _shared);
         }
 
         if (value is LambdaExpression lambda && typeof(Expression).IsAssignableFrom(node.Type))
         {
             // A captured predicate or selector (c.Orders.AsQueryable().Where(isRecent)) is part of the query, not a value.
             _sources?[source] = (node, lambda);
-            return Expression.Quote(Extract(lambda, _context, _values, _sources, _tags));
+            return Expression.Quote(Extract(lambda, _context, _values, _sources, _shared));
         }
 
         var name = $"__{ParameterName(node)}_{NextIndex}";
@@ -282,30 +328,37 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     /// (<c>date == null || o.Date == date.Value</c> with a null <c>date</c>), the value is null: the SQL has the same
     /// condition, so the parameter has no effect.
     /// </summary>
-    internal static object? EvaluateValue(Expression node, MicroContext context, Expression query)
+    internal static object? EvaluateValue(Expression node, Expression query)
     {
         try
         {
-            return ComputeValue(node, context);
+            return ComputeValue(node, null);
         }
-        catch (Exception) when (IsSkipped(query, node, context))
+        catch (Exception) when (IsSkipped(query, node, null))
         {
             return null;
         }
     }
 
     /// <summary>Whether C#'s short-circuit operators skip <paramref name="node"/> in <paramref name="query"/> for the captured values.</summary>
-    internal static bool IsSkipped(Expression query, Expression node, MicroContext context) => ShortCircuit.Skips(query, node, context);
+    /// <param name="query">The query, or the body of a query filter.</param>
+    /// <param name="node">The node whose evaluation threw.</param>
+    /// <param name="rebindTo">For a query filter: the executing context, whose values replace those of the captured one (FLT-3).</param>
+    internal static bool IsSkipped(Expression query, Expression node, MicroContext? rebindTo) => ShortCircuit.Skips(query, node, rebindTo);
 
-    /// <summary>Evaluates an evaluatable subtree for <paramref name="context"/>: closure chains directly, anything else compiled (interpreted).</summary>
-    private static object? ComputeValue(Expression node, MicroContext context)
+    /// <summary>
+    /// Evaluates an evaluatable subtree: closure chains directly, anything else compiled (interpreted). A captured context
+    /// is read as captured, unless <paramref name="rebindTo"/> takes its place (query filters only: in a query, another
+    /// instance's <c>TenantId</c> is the value the code asked for).
+    /// </summary>
+    private static object? ComputeValue(Expression node, MicroContext? rebindTo)
     {
-        if (TryEvaluateFast(node, context, out var fast))
+        if (TryEvaluateFast(node, rebindTo, out var fast))
         {
             return fast;
         }
 
-        var rebound = new ContextRebinder(context).Visit(node);
+        var rebound = rebindTo is null ? node : new ContextRebinder(rebindTo).Visit(node);
         var lambda = Expression.Lambda<Func<object?>>(Expression.Convert(rebound, typeof(object)));
         try
         {
@@ -313,22 +366,22 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
         catch (Exception e)
         {
-            throw new InvalidOperationException($"EF Micro: an exception was thrown while evaluating the query parameter '{ExpressionPrinter.Print(node)}'. See the inner exception.", e);
+            throw new InvalidOperationException($"EF Micro: an exception was thrown while evaluating the query parameter '{Translation.TranslationErrors.Print(node)}'. See the inner exception.", e);
         }
     }
 
     /// <summary>Fast path for closure field/property chains (the common case), without compiling.</summary>
-    private static bool TryEvaluateFast(Expression node, MicroContext context, out object? value)
+    private static bool TryEvaluateFast(Expression node, MicroContext? rebindTo, out object? value)
     {
         switch (node)
         {
             case ConstantExpression constant:
-                value = constant.Value is MicroContext ? context : constant.Value;
+                value = rebindTo is not null && constant.Value is MicroContext ? rebindTo : constant.Value;
                 return true;
 
             case MemberExpression member:
                 object? instance = null;
-                if (member.Expression is not null && !TryEvaluateFast(member.Expression, context, out instance))
+                if (member.Expression is not null && !TryEvaluateFast(member.Expression, rebindTo, out instance))
                 {
                     value = null;
                     return false;
@@ -354,7 +407,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
             case UnaryExpression { NodeType: ExpressionType.Convert } convert
                 when (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type) == convert.Operand.Type || convert.Type == typeof(object):
-                return TryEvaluateFast(convert.Operand, context, out value);
+                return TryEvaluateFast(convert.Operand, rebindTo, out value);
         }
 
         value = null;
@@ -474,23 +527,23 @@ internal sealed class ParameterExtractor : ExpressionVisitor
     private sealed class ShortCircuit : ExpressionVisitor
     {
         private readonly Expression _target;
-        private readonly MicroContext _context;
+        private readonly MicroContext? _rebindTo;
         private readonly HashSet<Expression> _evaluatable;
         private bool _skipped;
         private bool _result;
 
-        private ShortCircuit(Expression target, MicroContext context, HashSet<Expression> evaluatable)
+        private ShortCircuit(Expression target, MicroContext? rebindTo, HashSet<Expression> evaluatable)
         {
             _target = target;
-            _context = context;
+            _rebindTo = rebindTo;
             _evaluatable = evaluatable;
         }
 
-        public static bool Skips(Expression query, Expression target, MicroContext context)
+        public static bool Skips(Expression query, Expression target, MicroContext? rebindTo)
         {
             var nominator = new Nominator();
             nominator.Visit(query);
-            var finder = new ShortCircuit(target, context, nominator.Evaluatable);
+            var finder = new ShortCircuit(target, rebindTo, nominator.Evaluatable);
             finder.Visit(query);
             return finder._result;
         }
@@ -559,7 +612,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
 
             try
             {
-                value = ComputeValue(node, _context);
+                value = ComputeValue(node, _rebindTo);
                 return true;
             }
             catch (Exception)
@@ -569,10 +622,14 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
     }
 
-    /// <summary>The number of TagWith texts extracted, shared with the extraction of inlined queries.</summary>
-    private sealed class TagCount
+    /// <summary>What the extraction of a query shares with that of the queries inlined into it.</summary>
+    private sealed class SharedState
     {
-        public int Value;
+        /// <summary>The number of TagWith texts extracted.</summary>
+        public int Tags;
+
+        /// <summary>The lambdas of filtered Includes, before and after their extraction.</summary>
+        public List<(LambdaExpression Lambda, Expression Extracted)>? FilteredIncludes;
     }
 
     /// <summary>Names a parameter after the member it reads (<c>__name_N</c>), like EF Core.</summary>

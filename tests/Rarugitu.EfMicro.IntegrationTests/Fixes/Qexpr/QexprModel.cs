@@ -115,6 +115,8 @@ public sealed class QexprContext(MicroContextOptions options) : MicroContext(opt
 
     public MicroSet<QxDocRef> DocRefs { get; set; } = null!;
 
+    public MicroSet<QxCast> Casts { get; set; } = null!;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<QxNum>(num =>
@@ -138,6 +140,25 @@ public sealed class QexprContext(MicroContextOptions options) : MicroContext(opt
         {
             docRef.ToTable("QxDocRefs");
             docRef.Property(r => r.Id).ValueGeneratedNever();
+        });
+
+        modelBuilder.Entity<QxCast>(cast =>
+        {
+            cast.ToTable("QxCasts");
+            cast.Property(c => c.Id).ValueGeneratedNever();
+            cast.Property(c => c.TextState).HasConversion<string>().HasMaxLength(20);
+            cast.Property(c => c.OptTextState).HasConversion<string>().HasMaxLength(20);
+            cast.Property(c => c.LongState).HasConversion<long>();
+            cast.Property(c => c.CastState).HasConversion(v => (short)v, v => (QxState)v);
+            cast.Property(c => c.NumFlag).HasConversion<int>();
+            cast.Property(c => c.OptDec).HasPrecision(18, 4);
+            cast.HasMany(c => c.Items).WithOne().HasForeignKey(i => i.CastId);
+        });
+
+        modelBuilder.Entity<QxCastItem>(item =>
+        {
+            item.ToTable("QxCastItems");
+            item.Property(i => i.Id).ValueGeneratedNever();
         });
     }
 }

@@ -5,14 +5,15 @@ using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Rarugitu.EfMicro.Generator.Analyzers
 {
     /// <summary>
     /// Reports what the source generator cannot cover for a context, with the same rules the generator uses: contexts and
     /// reachable types it cannot name, which are mapped by reflection (EFM1009), reachable types from other assemblies that
-    /// have no generated code of their own (EFM1010), and configuration classes it cannot apply to a generic context's
-    /// type-parameter entity types (EFM1011).
+    /// have no generated code of their own (EFM1010), configuration classes it cannot apply to a generic context's
+    /// type-parameter entity types (EFM1011), and the ones only the base context in another assembly gets (EFM1013).
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class ContextCoverageAnalyzer : DiagnosticAnalyzer
@@ -21,7 +22,8 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
             Diagnostics.MappedByReflection,
             Diagnostics.ForeignTypeMappedByReflection,
-            Diagnostics.GenericContextConfigurationsNotApplied);
+            Diagnostics.GenericContextConfigurationsNotApplied,
+            Diagnostics.BaseContextConfigurationsNotApplied);
 
         /// <inheritdoc />
         public override void Initialize(AnalysisContext context)
@@ -52,10 +54,24 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                         }
                     },
                     SymbolKind.NamedType);
+                var configuring = new ConcurrentDictionary<IAssemblySymbol, byte>(SymbolEqualityComparer.Default);
+                start.RegisterOperationAction(
+                    operationContext =>
+                    {
+                        var method = ((IInvocationOperation)operationContext.Operation).TargetMethod;
+                        if (method.Name != "OnModelCreating"
+                            && ModelExtractor.TakesModelBuilder(method)
+                            && !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, operationContext.Compilation.Assembly))
+                        {
+                            configuring.TryAdd(method.ContainingAssembly, 0);
+                        }
+                    },
+                    OperationKind.Invocation);
                 start.RegisterCompilationEndAction(end =>
                 {
                     ReportReflectionFallbacks(end, contexts);
                     ReportGenericContexts(end, contexts, configurations);
+                    ReportDerivedContexts(end, contexts, configuring);
                 });
             });
         }
@@ -164,6 +180,61 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                         location,
                         micro.ToDisplayString(),
                         string.Join(", ", parameters.Select(p => "'" + p.Name + "'")),
+                        string.Join(", ", missed)));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reports contexts whose nearest base context in another assembly had configuration classes applied there, as that
+        /// assembly's generated code records, for entity types this project does not configure by hand.
+        /// </summary>
+        /// <param name="context">The analysis context.</param>
+        /// <param name="contexts">The contexts of this compilation.</param>
+        /// <param name="configuring">The assemblies with a method this compilation passes a model builder to: it may apply the classes.</param>
+        private static void ReportDerivedContexts(CompilationAnalysisContext context, IEnumerable<INamedTypeSymbol> contexts, ConcurrentDictionary<IAssemblySymbol, byte> configuring)
+        {
+            foreach (var micro in contexts.OrderBy(c => c.ToDisplayString(), StringComparer.Ordinal))
+            {
+                var origin = micro.BaseType;
+                while (origin is not null && SymbolEqualityComparer.Default.Equals(origin.ContainingAssembly, context.Compilation.Assembly))
+                {
+                    origin = origin.BaseType;
+                }
+
+                if (origin?.ContainingAssembly is not { } assembly
+                    || configuring.ContainsKey(assembly)
+                    || micro.Locations.FirstOrDefault(l => l.IsInSource) is not { } location
+                    || assembly.GetTypeByMetadataName(SourceEmitter.ContextInfoMetadataName(SymbolHelpers.SafeIdentifier(SymbolHelpers.FullName(origin.OriginalDefinition)))) is not { } info
+                    || info.GetMembers(SourceEmitter.AppliedConfigurationsMethod).OfType<IMethodSymbol>().FirstOrDefault() is not { } applied)
+                {
+                    continue;
+                }
+
+                var manual = new HashSet<string>(ModelExtractor.ExtractContext(micro, context.Compilation, context.CancellationToken).ManuallyConfiguredEntities, StringComparer.Ordinal);
+                var missed = new List<string>();
+                ITypeSymbol? configuration = null;
+                foreach (var parameter in applied.Parameters)
+                {
+                    if (parameter.Name.StartsWith("configuration", StringComparison.Ordinal))
+                    {
+                        configuration = parameter.Type;
+                    }
+                    else if (configuration is not null && !manual.Contains(SymbolHelpers.FullName(parameter.Type.WithNullableAnnotation(NullableAnnotation.None))))
+                    {
+                        missed.Add(configuration.ToDisplayString());
+                        configuration = null;
+                    }
+                }
+
+                if (missed.Count > 0)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        Diagnostics.BaseContextConfigurationsNotApplied,
+                        location,
+                        micro.ToDisplayString(),
+                        origin.ToDisplayString(),
+                        assembly.Identity.Name,
                         string.Join(", ", missed)));
                 }
             }

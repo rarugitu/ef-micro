@@ -56,7 +56,7 @@ namespace Rarugitu.EfMicro.Generator
         }
 
         /// <summary>A lambda converted to <c>Expression&lt;TDelegate&gt;</c>, or a query expression over <c>IQueryable&lt;T&gt;</c>.</summary>
-        private static bool IsQueryCode(SyntaxNode node, SemanticModel model, CancellationToken cancellationToken)
+        public static bool IsQueryCode(SyntaxNode node, SemanticModel model, CancellationToken cancellationToken)
         {
             if (node is LambdaExpressionSyntax)
             {

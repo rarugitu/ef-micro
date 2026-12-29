@@ -140,6 +140,43 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             return parent;
         }
 
+        /// <summary>
+        /// What uses the value of <paramref name="operation"/>, also when <c>?:</c>, <c>??</c> or <c>switch</c> choose between it and
+        /// another value.
+        /// </summary>
+        public static IOperation? User(IOperation operation)
+        {
+            while (true)
+            {
+                switch (operation.Parent)
+                {
+                    case IConversionOperation or ITranslatedQueryOperation:
+                    case IConditionalOperation conditional when operation != conditional.Condition:
+                    case ICoalesceOperation:
+                    case ISwitchExpressionArmOperation arm when operation == arm.Value:
+                    case ISwitchExpressionOperation choice when operation != choice.Value:
+                        operation = operation.Parent;
+                        break;
+                    default:
+                        return operation.Parent;
+                }
+            }
+        }
+
+        /// <summary>The values <c>?:</c>, <c>??</c> and <c>switch</c> choose between, without <see langword="null"/>; any other operation is its only value.</summary>
+        private static IEnumerable<IOperation> Choices(IOperation? operation)
+        {
+            operation = Unwrap(operation);
+            return operation switch
+            {
+                null or { ConstantValue: { HasValue: true, Value: null } } => Enumerable.Empty<IOperation>(),
+                IConditionalOperation conditional => Choices(conditional.WhenTrue).Concat(Choices(conditional.WhenFalse)),
+                ICoalesceOperation coalesce => Choices(coalesce.Value).Concat(Choices(coalesce.WhenNull)),
+                ISwitchExpressionOperation choice => choice.Arms.SelectMany(a => Choices(a.Value)),
+                _ => new[] { operation },
+            };
+        }
+
         /// <summary>Whether <paramref name="call"/> is the last operator of a query that is not a part of another query.</summary>
         public bool IsWholeQuery(IInvocationOperation call)
             => !(UnwrappedParent(call) is IArgumentOperation { Parent: IInvocationOperation outer } && IsQueryOperator(outer)) && !IsInsideQuery(call);
@@ -204,6 +241,11 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 return !locals.Add(local) || (Values(reference) is { Count: > 0 } values && values.All(v => IsMicroQuery(v, locals)));
             }
 
+            if (query is IConditionalOperation or ICoalesceOperation or ISwitchExpressionOperation)
+            {
+                return Choices(query).ToList() is { Count: > 0 } choices && choices.All(c => IsMicroQuery(c, locals));
+            }
+
             return query?.Type is { } type && SymbolHelpers.MicroSetEntityType(type) is not null;
         }
 
@@ -218,7 +260,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 return true;
             }
 
-            for (var parent = query.Parent; parent is IConversionOperation or ITranslatedQueryOperation or IArgumentOperation or IInvocationOperation; parent = parent.Parent)
+            for (var parent = User(query); parent is IArgumentOperation or IInvocationOperation; parent = User(parent))
             {
                 if (IsAllowClientEvaluation(parent))
                 {
@@ -226,8 +268,8 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 }
             }
 
-            return AssignedLocal(query) is { } local
-                   && Root(query).Descendants().Any(o => IsAllowClientEvaluation(o) && o.Descendants().Any(d => IsReference(d, local)));
+            return AssignedVariable(query) is { } variable
+                   && Root(query).Descendants().Any(o => IsAllowClientEvaluation(o) && o.Descendants().Any(d => IsReference(d, variable)));
         }
 
         private bool Allows(IOperation query, HashSet<ISymbol> locals)
@@ -235,18 +277,48 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                                                    || (o is ILocalReferenceOperation { Local: var local } reference && QueryAnalyzer.IsQueryable(local.Type)
                                                        && locals.Add(local) && Values(reference).Any(v => Allows(v, locals))));
 
-        /// <summary>The local variable <paramref name="query"/> is assigned to, or <see langword="null"/>.</summary>
-        public static ILocalSymbol? AssignedLocal(IOperation query)
-            => UnwrappedParent(query) switch
+        /// <summary>The local variable or parameter <paramref name="query"/> is assigned to, or <see langword="null"/>.</summary>
+        public static ISymbol? AssignedVariable(IOperation query)
+            => User(query) switch
             {
                 IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator } => declarator.Symbol,
-                ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } => target.Local,
+                IAssignmentOperation { Target: ILocalReferenceOperation target } => target.Local,
+                IAssignmentOperation { Target: IParameterReferenceOperation target } => target.Parameter,
                 _ => null,
             };
 
-        /// <summary>The uses of <paramref name="local"/>, without the assignments to it.</summary>
-        public static IEnumerable<IOperation> Uses(ILocalSymbol local, IOperation anywhere)
-            => Root(anywhere).Descendants().Where(o => IsReference(o, local) && !(o.Parent is ISimpleAssignmentOperation assignment && assignment.Target == o));
+        /// <summary>The uses of <paramref name="variable"/>, without the assignments to it.</summary>
+        public static IEnumerable<IOperation> Uses(ISymbol variable, IOperation anywhere)
+            => Root(anywhere).Descendants().Where(o => IsReference(o, variable) && !(o.Parent is IAssignmentOperation assignment && assignment.Target == o));
+
+        /// <summary>
+        /// The types of the objects a query and the local variables it reads create, or <see langword="null"/> when it starts
+        /// from something else than a set, such as the result of a method, which could create any type.
+        /// </summary>
+        public HashSet<ITypeSymbol>? CreatedTypes(IOperation query)
+        {
+            var types = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            return Add(query, new HashSet<ISymbol>(SymbolEqualityComparer.Default)) ? types : null;
+
+            bool Add(IOperation part, HashSet<ISymbol> locals)
+            {
+                types.UnionWith(part.DescendantsAndSelf().OfType<IObjectCreationOperation>().Select(c => c.Type).OfType<ITypeSymbol>());
+                return Choices(part).All(source =>
+                {
+                    while (source is IInvocationOperation call && IsLinqOperator(call) && Source(call) is { } previous)
+                    {
+                        source = previous;
+                    }
+
+                    return source switch
+                    {
+                        ILocalReferenceOperation reference => !locals.Add(reference.Local) || Values(reference).All(v => Add(v, locals)),
+                        IConditionalOperation or ICoalesceOperation or ISwitchExpressionOperation => Choices(source).All(c => Add(c, locals)),
+                        _ => SymbolHelpers.MicroSetEntityType(source.Type!) is not null,
+                    };
+                });
+            }
+        }
 
         /// <summary>The values assigned to the local variable <paramref name="reference"/> reads.</summary>
         private static List<IOperation> Values(ILocalReferenceOperation reference)
@@ -260,7 +332,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                                                                       && declarator.GetVariableInitializer() is { } initializer:
                         values.Add(initializer.Value);
                         break;
-                    case ISimpleAssignmentOperation assignment when IsReference(assignment.Target, reference.Local):
+                    case IAssignmentOperation assignment when IsReference(assignment.Target, reference.Local):
                         values.Add(assignment.Value);
                         break;
                 }
@@ -269,8 +341,8 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             return values;
         }
 
-        private static bool IsReference(IOperation operation, ILocalSymbol local)
-            => operation is ILocalReferenceOperation reference && SymbolEqualityComparer.Default.Equals(reference.Local, local);
+        private static bool IsReference(IOperation operation, ISymbol variable)
+            => SymbolEqualityComparer.Default.Equals((operation as ILocalReferenceOperation)?.Local ?? (ISymbol?)(operation as IParameterReferenceOperation)?.Parameter, variable);
 
         private static IOperation Root(IOperation operation)
         {
@@ -286,7 +358,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         public IInvocationOperation? QueryFrom(IOperation source)
         {
             IInvocationOperation? last = null;
-            while (UnwrappedParent(source) is IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call } && IsLinqOperator(call))
+            while (User(source) is IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation call } && IsLinqOperator(call))
             {
                 source = last = call;
             }

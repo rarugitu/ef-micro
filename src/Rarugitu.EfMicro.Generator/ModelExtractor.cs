@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Rarugitu.EfMicro.Generator
@@ -380,7 +381,7 @@ namespace Rarugitu.EfMicro.Generator
             };
 
         /// <summary>Whether a method (a helper or an extension method) takes the model builder or an entity type builder.</summary>
-        private static bool TakesModelBuilder(IMethodSymbol method)
+        public static bool TakesModelBuilder(IMethodSymbol method)
             => (method.ReducedFrom ?? method).Parameters.Any(p => SymbolHelpers.IsCoreType(p.Type, "ModelBuilder") || SymbolHelpers.IsCoreType(p.Type, "EntityTypeBuilder"));
 
         /// <summary>
@@ -543,14 +544,17 @@ namespace Rarugitu.EfMicro.Generator
         /// <summary>
         /// Whether the runtime could find attributes on <paramref name="type"/> (looked up with <c>inherit: true</c>, so on
         /// its base types too): <see langword="false"/> only when it and its base types (other than <c>object</c> and
-        /// <c>ValueType</c>) are declared in this compilation and declare no attributes. A type declared elsewhere counts
-        /// as having them, as the assembly loaded at run time could differ from the one referenced here.
+        /// <c>ValueType</c>) are declared in this compilation, are not partial and declare no attributes. A type declared
+        /// elsewhere counts as having them, as the assembly loaded at run time could differ from the one referenced here,
+        /// and so does a partial one: another source generator, whose output is not visible here, could add them.
         /// </summary>
         private static bool MayHaveTypeAttributes(INamedTypeSymbol type, Compilation compilation)
         {
             for (var current = type; current is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) }; current = current.BaseType)
             {
-                if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly) || !current.GetAttributes().IsEmpty)
+                if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly)
+                    || !current.GetAttributes().IsEmpty
+                    || current.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax declaration && declaration.Modifiers.Any(SyntaxKind.PartialKeyword)))
                 {
                     return true;
                 }
@@ -564,7 +568,7 @@ namespace Rarugitu.EfMicro.Generator
         /// from the most derived declaration with <c>inherit: true</c> (so from the declarations it overrides too), and
         /// from the backing field of a property without a setter. <see langword="false"/> only when the property has a
         /// setter and every property of that name in the type's hierarchy is declared in this compilation without attributes
-        /// (which covers overridden and hidden declarations).
+        /// (which covers overridden and hidden declarations) and is not partial (see <see cref="MayHaveTypeAttributes"/>).
         /// </summary>
         private static bool MayHaveAttributes(INamedTypeSymbol type, IPropertySymbol property, IMethodSymbol? setter, Compilation compilation)
         {
@@ -578,7 +582,10 @@ namespace Rarugitu.EfMicro.Generator
                 foreach (var member in current.GetMembers(property.Name))
                 {
                     if (member is IPropertySymbol { IsIndexer: false } declaration
-                        && (!SymbolEqualityComparer.Default.Equals(declaration.ContainingAssembly, compilation.Assembly) || !declaration.GetAttributes().IsEmpty))
+                        && (!SymbolEqualityComparer.Default.Equals(declaration.ContainingAssembly, compilation.Assembly)
+                            || !declaration.GetAttributes().IsEmpty
+                            || declaration.IsPartialDefinition
+                            || declaration.PartialDefinitionPart is not null))
                     {
                         return true;
                     }
@@ -671,8 +678,13 @@ namespace Rarugitu.EfMicro.Generator
                 // Private members of types from other assemblies are invisible here: let the runtime reflect.
                 return null;
             }
-            else if (FindField(type, property) is not { } field)
+            else if (FindField(type, property, compilation, out var isMoreSpecific) is not { } field)
             {
+                if (isMoreSpecific)
+                {
+                    return null;
+                }
+
                 if (!SymbolEqualityComparer.Default.Equals(declaring.ContainingAssembly, compilation.Assembly))
                 {
                     // Declared on a base class from another assembly: its private setter or backing field is invisible here
@@ -714,6 +726,13 @@ namespace Rarugitu.EfMicro.Generator
                 }
             }
 
+            var isGetterHidden = getterKind == AccessKind.Direct && IsHidden(type, declaring, property.Name);
+            var isSetterHidden = setterKind == AccessKind.Direct && IsHidden(type, setterDeclaring, setterName!);
+            if ((isGetterHidden && !SymbolHelpers.CanBeNamed(declaring, compilation)) || (isSetterHidden && !SymbolHelpers.CanBeNamed(setterDeclaring, compilation)))
+            {
+                return null;
+            }
+
             return new MemberModel(
                 property.Name,
                 SymbolHelpers.FullName(propertyType),
@@ -728,7 +747,26 @@ namespace Rarugitu.EfMicro.Generator
                 elementName,
                 getterGeneric,
                 setterGeneric,
-                MayHaveAttributes(type, property, setter, compilation));
+                MayHaveAttributes(type, property, setter, compilation),
+                isGetterHidden,
+                isSetterHidden);
+        }
+
+        /// <summary>
+        /// Whether a type more derived than <paramref name="declaring"/> declares another member with this name, such as a
+        /// method, a static property or a nested type, which <c>instance.Name</c> would mean instead.
+        /// </summary>
+        private static bool IsHidden(INamedTypeSymbol type, INamedTypeSymbol declaring, string name)
+        {
+            for (var current = type; current is not null && !SymbolEqualityComparer.Default.Equals(current, declaring); current = current.BaseType)
+            {
+                if (!current.GetMembers(name).IsEmpty)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static NullabilityKind GetNullability(IPropertySymbol property)
@@ -834,9 +872,14 @@ namespace Rarugitu.EfMicro.Generator
                 : null;
         }
 
-        /// <summary>The field the runtime would use for a property without a setter (backing field, then _camel, _Name, m_camel).</summary>
-        private static IFieldSymbol? FindField(INamedTypeSymbol type, IPropertySymbol property)
+        /// <summary>
+        /// The field the runtime would use for a property without a setter (backing field, then _camel, _Name, m_camel), or
+        /// <see langword="null"/>. <paramref name="isMoreSpecific"/> says that there is one, but of a more specific type
+        /// (<c>List&lt;string&gt; _tags</c> for <c>IReadOnlyList&lt;string&gt; Tags</c>): only the runtime sets such fields.
+        /// </summary>
+        private static IFieldSymbol? FindField(INamedTypeSymbol type, IPropertySymbol property, Compilation compilation, out bool isMoreSpecific)
         {
+            isMoreSpecific = false;
             foreach (var member in property.ContainingType.GetMembers())
             {
                 if (member is IFieldSymbol { IsStatic: false } field && SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property))
@@ -849,21 +892,52 @@ namespace Rarugitu.EfMicro.Generator
             var camel = char.ToLowerInvariant(name[0]) + name.Substring(1);
             foreach (var candidate in new[] { "_" + camel, "_" + name, "m_" + camel })
             {
-                for (var current = type; current is not null; current = current.BaseType)
+                if (FindInstanceField(type, candidate) is not { } field)
                 {
-                    foreach (var member in current.GetMembers(candidate))
+                    continue;
+                }
+
+                if (SymbolEqualityComparer.Default.Equals(field.Type.WithNullableAnnotation(NullableAnnotation.None), property.Type.WithNullableAnnotation(NullableAnnotation.None)))
+                {
+                    return field;
+                }
+
+                if (IsAssignable(field.Type, property.Type, compilation))
+                {
+                    isMoreSpecific = true;
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The most derived instance field of this name, like <c>Type.GetField</c>: private ones only on the type itself.</summary>
+        private static IFieldSymbol? FindInstanceField(INamedTypeSymbol type, string name)
+        {
+            for (var current = type; current is not null; current = current.BaseType)
+            {
+                foreach (var member in current.GetMembers(name))
+                {
+                    if (member is IFieldSymbol { IsStatic: false } field
+                        && (SymbolEqualityComparer.Default.Equals(current, type) || field.DeclaredAccessibility != Accessibility.Private))
                     {
-                        if (member is IFieldSymbol { IsStatic: false, IsConst: false } field
-                            && (SymbolEqualityComparer.Default.Equals(current, type) || field.DeclaredAccessibility != Accessibility.Private)
-                            && SymbolEqualityComparer.Default.Equals(field.Type.WithNullableAnnotation(NullableAnnotation.None), property.Type.WithNullableAnnotation(NullableAnnotation.None)))
-                        {
-                            return field;
-                        }
+                        return field;
                     }
                 }
             }
 
             return null;
+        }
+
+        /// <summary>Whether a value of <paramref name="from"/> is one of <paramref name="to"/>, like <c>Type.IsAssignableFrom</c>: without conversions that make another value.</summary>
+        private static bool IsAssignable(ITypeSymbol from, ITypeSymbol to, Compilation compilation)
+        {
+            var conversion = compilation.ClassifyCommonConversion(from, to);
+            return conversion.IsImplicit
+                   && !conversion.IsUserDefined
+                   && !conversion.IsNumeric
+                   && (!conversion.IsNullable || SymbolEqualityComparer.Default.Equals(from, SymbolHelpers.Unwrap(to)));
         }
 
         private static bool IsAccessible(ISymbol symbol, Compilation compilation)

@@ -297,6 +297,63 @@ public abstract partial class InfraDiagnosticsTests(InfraFixture fixture)
         Assert.Equal(code, error.Tags["db.response.status_code"]);
         Assert.Contains(logs.Messages, m => m.Level == LogLevel.Error && m.Message.Contains("InfraGhosts", StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_query_whose_reader_fails_to_close_is_reported_like_any_other(bool async)
+    {
+        var logs = new CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(logs));
+        var hook = new ExecutedCounter();
+        await using var db = new InfraDb(fixture.UseProvider(new MicroContextOptionsBuilder<InfraDb>()).UseLoggerFactory(factory).AddInterceptors(hook).Options);
+        using var spans = new Spans();
+        using var parent = spans.Parent(nameof(A_query_whose_reader_fails_to_close_is_reported_like_any_other));
+        using var measurements = new Measurements(parent.TraceId);
+
+        // Row 11 divides by zero. The caller stops before it, and PostgreSQL reports it when the reader is closed.
+        var query = db.InfraItems.OrderBy(i => i.Id).Select(i => 10 / i.Rank);
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            if (async)
+            {
+                await foreach (var _ in query.AsAsyncEnumerable().WithCancellation(Ct))
+                {
+                    break;
+                }
+            }
+            else
+            {
+                foreach (var _ in query)
+                {
+                    break;
+                }
+            }
+        });
+
+        if (!fixture.IsSqlServer)
+        {
+            Assert.Equal("22012", Assert.IsAssignableFrom<System.Data.Common.DbException>(error).SqlState);
+        }
+
+        Assert.Equal(1, ExecutedLog(logs, "InfraItems").Rows);
+        Assert.Equal(1, hook.Executed);
+        Assert.Single(spans.MicroSpans(parent));
+        Assert.Single(measurements.All, m => m.Instrument == MicroDiagnosticNames.OperationDuration);
+    }
+
+    private sealed class ExecutedCounter : IMicroCommandInterceptor
+    {
+        public int Executed { get; private set; }
+
+        public void CommandExecuted(System.Data.Common.DbCommand command, MicroCommandEventData eventData) => Executed++;
+
+        public ValueTask CommandExecutedAsync(System.Data.Common.DbCommand command, MicroCommandEventData eventData, CancellationToken cancellationToken)
+        {
+            Executed++;
+            return ValueTask.CompletedTask;
+        }
+    }
 }
 
 [Collection(PostgreSqlInfraCollection.Name)]

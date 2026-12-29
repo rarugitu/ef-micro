@@ -47,13 +47,16 @@ public sealed class InsertCommand(TableExpression table, IReadOnlyList<ColumnVal
 
     public bool HasTriggers { get; } = hasTriggers;
 
+    /// <summary>The primary key columns, by which a trigger-safe read-back finds the inserted row (WRT-7).</summary>
+    public IReadOnlyList<ColumnExpression> KeyColumns { get; init; } = [];
+
     protected internal override SqlExpression Accept(SqlExpressionVisitor visitor) => visitor.VisitInsert(this);
 
     protected internal override SqlExpression VisitChildren(SqlExpressionVisitor visitor)
     {
         var values = VisitSetters(visitor, Values, out var changed);
         var returning = visitor.VisitList(Returning);
-        return changed || !ReferenceEquals(returning, Returning) ? new InsertCommand(Table, values, returning, HasTriggers) : this;
+        return changed || !ReferenceEquals(returning, Returning) ? new InsertCommand(Table, values, returning, HasTriggers) { KeyColumns = KeyColumns } : this;
     }
 }
 
@@ -72,6 +75,9 @@ public sealed class UpdateCommand(TableExpression table, IReadOnlyList<ColumnVal
 
     public bool HasTriggers { get; } = hasTriggers;
 
+    /// <summary>The primary key columns with the key of the updated row, by which a trigger-safe read-back finds it (WRT-7).</summary>
+    public IReadOnlyList<ColumnValueSetter> Key { get; init; } = [];
+
     protected internal override SqlExpression Accept(SqlExpressionVisitor visitor) => visitor.VisitUpdate(this);
 
     protected internal override SqlExpression VisitChildren(SqlExpressionVisitor visitor)
@@ -80,7 +86,7 @@ public sealed class UpdateCommand(TableExpression table, IReadOnlyList<ColumnVal
         var predicate = visitor.Visit(Predicate);
         var returning = visitor.VisitList(Returning);
         return changed || !ReferenceEquals(predicate, Predicate) || !ReferenceEquals(returning, Returning)
-            ? new UpdateCommand(Table, setters, predicate, returning, HasTriggers)
+            ? new UpdateCommand(Table, setters, predicate, returning, HasTriggers) { Key = Key }
             : this;
     }
 }

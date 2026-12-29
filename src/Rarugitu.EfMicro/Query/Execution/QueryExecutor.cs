@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Runtime.CompilerServices;
 using Rarugitu.EfMicro.Diagnostics;
 using Rarugitu.EfMicro.Query.Translation;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.Query.Execution;
 
@@ -96,9 +97,17 @@ internal static class QueryExecutor
         }
         finally
         {
-            diagnostics.Close(reader, rows);
-            WarnClientEvaluation(plan, context, rows);
-            interception?.Executed(rows);
+            // Closing the reader reads the rest of the result, which can fail (PostgreSQL). The command is reported anyway.
+            try
+            {
+                diagnostics.Close(reader, rows);
+            }
+            finally
+            {
+                WarnClientEvaluation(plan, context, rows);
+                interception?.Executed(rows);
+            }
+
             if (finished || suspended)
             {
                 lease.Complete();
@@ -142,7 +151,7 @@ internal static class QueryExecutor
                 await interception.FailedAsync(e).ConfigureAwait(false);
             }
 
-            if (lease.ExplainCommandError(e, "a query") is { } explained)
+            if (lease.ExplainCommandError(e, "a query", cancellationToken) is { } explained)
             {
                 throw explained;
             }
@@ -160,7 +169,7 @@ internal static class QueryExecutor
         {
             if (plan.Mode == ShapingMode.Simple)
             {
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
@@ -172,7 +181,7 @@ internal static class QueryExecutor
             else
             {
                 var coordinator = new SingleQueryCoordinator(plan, shaper);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
@@ -195,12 +204,18 @@ internal static class QueryExecutor
         }
         finally
         {
-            await reader.DisposeAsync().ConfigureAwait(false);
-            diagnostics.Completed(rows);
-            WarnClientEvaluation(plan, context, rows);
-            if (interception is not null)
+            try
             {
-                await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                diagnostics.Completed(rows);
+                WarnClientEvaluation(plan, context, rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (finished || suspended)
@@ -229,7 +244,7 @@ internal static class QueryExecutor
 
     // ------------------------------------------------------------------ split queries (REL-5a)
 
-    private static List<object?> RunSplit(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper)
+    private static List<object?> RunSplit(QueryPlan plan, QueryContext queryContext, ConnectionLease lease, ShaperContext shaper)
     {
         var results = new List<object?>();
         var totalRows = 0;
@@ -275,8 +290,14 @@ internal static class QueryExecutor
             }
             finally
             {
-                diagnostics.Close(reader, rows);
-                interception?.Executed(rows);
+                try
+                {
+                    diagnostics.Close(reader, rows);
+                }
+                finally
+                {
+                    interception?.Executed(rows);
+                }
             }
 
             totalRows += rows;
@@ -291,7 +312,7 @@ internal static class QueryExecutor
         return results;
     }
 
-    private static async Task<List<object?>> RunSplitAsync(QueryPlan plan, QueryContext queryContext, Storage.ConnectionLease lease, ShaperContext shaper, CancellationToken cancellationToken)
+    private static async Task<List<object?>> RunSplitAsync(QueryPlan plan, QueryContext queryContext, ConnectionLease lease, ShaperContext shaper, CancellationToken cancellationToken)
     {
         var results = new List<object?>();
         var totalRows = 0;
@@ -315,7 +336,7 @@ internal static class QueryExecutor
                     await interception.FailedAsync(e).ConfigureAwait(false);
                 }
 
-                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                if (lease.ExplainCommandError(e, "a query", cancellationToken) is { } explained)
                 {
                     throw explained;
                 }
@@ -326,7 +347,7 @@ internal static class QueryExecutor
             diagnostics.ReaderOpened();
             try
             {
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     if (i == 0)
@@ -341,11 +362,17 @@ internal static class QueryExecutor
             }
             finally
             {
-                await reader.DisposeAsync().ConfigureAwait(false);
-                diagnostics.Completed(rows);
-                if (interception is not null)
+                try
                 {
-                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    diagnostics.Completed(rows);
+                    if (interception is not null)
+                    {
+                        await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -382,12 +409,12 @@ internal static class QueryExecutor
         catch (Exception e)
         {
             await scope.FailAsync(e).ConfigureAwait(false);
-            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate") is { } explained)
+            if (lease.ExplainCommandError(e, plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate", cancellationToken) is { } explained)
             {
                 throw explained;
             }
 
-            if (WrapWriteError(e, plan, context, cancellationToken) is { } wrapped)
+            if (WrapWriteError(e, plan, context) is { } wrapped)
             {
                 throw wrapped;
             }
@@ -401,13 +428,13 @@ internal static class QueryExecutor
     }
 
     /// <summary>W-8: provider errors of ExecuteUpdate/ExecuteDelete become <see cref="MicroUpdateException"/>, as for entity writes.</summary>
-    private static Exception? WrapWriteError(Exception exception, WritePlan plan, MicroContext context, CancellationToken cancellationToken)
+    private static Exception? WrapWriteError(Exception exception, WritePlan plan, MicroContext context)
     {
         var verb = plan.Operation == "DELETE" ? "ExecuteDelete" : "ExecuteUpdate";
         var what = plan.EntityType is { } entityType
             ? $"{verb} on '{entityType.DisplayName}' ('{plan.TableName}')"
             : $"{verb} on '{plan.TableName}'";
-        return Update.WriteErrors.Wrap(exception, what, plan.EntityType?.ClrType, null, context.Options.IsSensitiveDataLoggingEnabled, cancellationToken);
+        return Update.WriteErrors.Wrap(exception, what, plan.EntityType?.ClrType, null, context.Options.IsSensitiveDataLoggingEnabled);
     }
 
     // ------------------------------------------------------------------ single results
@@ -465,7 +492,7 @@ internal static class QueryExecutor
                     await interception.FailedAsync(e).ConfigureAwait(false);
                 }
 
-                if (lease.ExplainCommandError(e, "a query") is { } explained)
+                if (lease.ExplainCommandError(e, "a query", cancellationToken) is { } explained)
                 {
                     throw explained;
                 }
@@ -476,13 +503,13 @@ internal static class QueryExecutor
             diagnostics.ReaderOpened();
             try
             {
-                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                if (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     first = plan.Complete(shaper, plan.Shaper(shaper, reader));
                     found = true;
                     if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
-                        && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        && await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                     {
                         rows++;
                         _ = plan.Shaper(shaper, reader);
@@ -492,12 +519,18 @@ internal static class QueryExecutor
             }
             finally
             {
-                await reader.DisposeAsync().ConfigureAwait(false);
-                diagnostics.Completed(rows);
-                WarnClientEvaluation(plan, context, rows);
-                if (interception is not null)
+                try
                 {
-                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    diagnostics.Completed(rows);
+                    WarnClientEvaluation(plan, context, rows);
+                    if (interception is not null)
+                    {
+                        await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 

@@ -6,8 +6,8 @@ namespace Rarugitu.EfMicro.Update;
 
 /// <summary>
 /// Renders single-row write commands with read-back of generated values (WRT-1, WRT-3, WRT-4), and batches of inserts
-/// (WRT-2). Columns in write predicates have an empty table alias and render unqualified. Providers override the
-/// read-back clauses. Stateless and thread-safe: every call creates its own <see cref="RenderContext"/>.
+/// (WRT-2). Columns in write predicates have an empty table alias and render unqualified, except in write filters, which
+/// qualify them with the table's name. Providers override the read-back clauses. Stateless and thread-safe: every call creates its own <see cref="RenderContext"/>.
 /// </summary>
 [Experimental("EFMICRO001")]
 public abstract class UpdateSqlGenerator
@@ -51,6 +51,13 @@ public abstract class UpdateSqlGenerator
     /// </summary>
     public virtual bool SelectsRowCount(SqlCommandExpression command) => false;
 
+    /// <summary>
+    /// Whether the rendered <paramref name="command"/> reads the generated values back with a second statement (SQL Server
+    /// tables with triggers, WRT-7). Such a command runs in a transaction, so no other writer can change the row between
+    /// the two statements and have its row version taken for this write's.
+    /// </summary>
+    public virtual bool ReadsBackSeparately(SqlCommandExpression command) => false;
+
     public virtual GeneratedSql Generate(UpdateCommand command)
     {
         var context = new RenderContext(CreateQuerySqlGenerator());
@@ -62,6 +69,25 @@ public abstract class UpdateSqlGenerator
     {
         var context = new RenderContext(CreateQuerySqlGenerator());
         AppendDelete(context, command);
+        return context.ToGeneratedSql();
+    }
+
+    /// <summary>
+    /// Renders an UPDATE or DELETE for an execution with the given values of its write filter's parameters (QRY-9): the SQL
+    /// of a collection parameter can depend on them (<see cref="QuerySqlGenerator.RequiresCollectionValues"/>).
+    /// </summary>
+    internal GeneratedSql Generate(SqlCommandExpression command, IReadOnlyDictionary<string, object?> parameterValues)
+    {
+        var context = new RenderContext(CreateQuerySqlGenerator()) { ParameterValues = parameterValues };
+        if (command is UpdateCommand update)
+        {
+            AppendUpdate(context, update);
+        }
+        else
+        {
+            AppendDelete(context, (DeleteCommand)command);
+        }
+
         return context.ToGeneratedSql();
     }
 
@@ -159,6 +185,7 @@ public abstract class UpdateSqlGenerator
     {
         private readonly List<SqlParameterExpression> _parameters = [];
         private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+        private Dictionary<string, CollectionParameterSource>? _collectionParameters;
 
         public QuerySqlGenerator Generator { get; } = generator;
 
@@ -167,11 +194,20 @@ public abstract class UpdateSqlGenerator
 
         public StringBuilder Sql { get; } = new();
 
+        /// <summary>The parameter values of the execution being rendered, when the SQL depends on them.</summary>
+        internal IReadOnlyDictionary<string, object?>? ParameterValues { get; init; }
+
         /// <summary>Appends a scalar expression rendered by the query generator and records its parameters.</summary>
         public void Render(SqlExpression expression)
         {
-            var generated = Generator.Generate(expression);
+            Generator.OtherParameterCount = _parameters.Count;
+            var generated = Generator.Generate(expression, ParameterValues);
             Sql.Append(generated.CommandText);
+            foreach (var (name, source) in generated.CollectionParameters ?? new Dictionary<string, CollectionParameterSource>())
+            {
+                (_collectionParameters ??= new(StringComparer.Ordinal))[name] = source;
+            }
+
             foreach (var parameter in generated.Parameters)
             {
                 if (_names.Add(parameter.Name))
@@ -181,6 +217,6 @@ public abstract class UpdateSqlGenerator
             }
         }
 
-        public GeneratedSql ToGeneratedSql() => new(Sql.ToString(), _parameters.ToArray());
+        public GeneratedSql ToGeneratedSql() => new(Sql.ToString(), _parameters.ToArray()) { CollectionParameters = _collectionParameters };
     }
 }

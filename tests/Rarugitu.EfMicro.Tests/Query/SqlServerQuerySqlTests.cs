@@ -236,7 +236,7 @@ public sealed class SqlServerQuerySqlTests
             DECLARE @__ef_filter_TenantId_0 int = 1;
             DECLARE @__0 decimal(10,2) = 10.0;
 
-            SELECT ABS([b].[Price]) AS [A], ROUND([b].[Price], 1) AS [R], FLOOR([b].[Price]) AS [F], CASE
+            SELECT ABS([b].[Price]) AS [A], ROUND([b].[Price] + 0.0, 1) AS [R], FLOOR([b].[Price]) AS [F], CASE
                 WHEN [b].[Price] >= @__0 THEN [b].[Price]
                 ELSE @__0
             END AS [M]

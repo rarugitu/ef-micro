@@ -16,10 +16,15 @@ namespace Rarugitu.EfMicro.Generator
             SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
         /// <summary>A fully qualified name usable in generated code, including nullable reference annotations.</summary>
-        public static string FullName(ITypeSymbol type) => type.ToDisplayString(FullyQualifiedWithNullability);
+        /// <remarks><c>dynamic</c> is <c>object</c>: a call with a <c>dynamic</c> argument would choose the overload at run time.</remarks>
+        public static string FullName(ITypeSymbol type)
+            => type is IDynamicTypeSymbol
+                ? type.NullableAnnotation == NullableAnnotation.Annotated ? "object?" : "object"
+                : type.ToDisplayString(FullyQualifiedWithNullability);
 
         /// <summary>A fully qualified name usable in <c>typeof(...)</c> (no nullable reference annotations).</summary>
-        public static string TypeOfName(ITypeSymbol type) => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        public static string TypeOfName(ITypeSymbol type)
+            => type is IDynamicTypeSymbol ? "object" : type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
         /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>Type.GetType</c>.</summary>
         public static string ReflectionName(INamedTypeSymbol type) => MetadataPath(type, '+');
@@ -39,9 +44,10 @@ namespace Rarugitu.EfMicro.Generator
                 builder.Insert(0, containing.MetadataName + nestedSeparator);
             }
 
-            if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)
+            // Not the display name, which escapes keywords (App.@event).
+            for (var ns = type.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
             {
-                builder.Insert(0, ns.ToDisplayString() + ".");
+                builder.Insert(0, ns.MetadataName + ".");
             }
 
             return builder.ToString();
@@ -219,7 +225,7 @@ namespace Rarugitu.EfMicro.Generator
 
         /// <summary>Whether the property is excluded from the model by <c>[NotMapped]</c>: no accessors are generated for it (G-1).</summary>
         public static bool IsNotMapped(IPropertySymbol property)
-            => HasAttribute(property, "System.ComponentModel.DataAnnotations.Schema", "NotMappedAttribute");
+            => HasInheritedAttribute(property, "System.ComponentModel.DataAnnotations.Schema", "NotMappedAttribute");
 
         /// <summary>Whether <paramref name="type"/> or a containing type is a <c>file</c>-local type.</summary>
         public static bool IsFileLocal(INamedTypeSymbol type)
@@ -461,6 +467,21 @@ namespace Rarugitu.EfMicro.Generator
 
         public static AttributeData? GetAttribute(ISymbol symbol, string ns, string name)
             => symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } c && c.Name == name && c.ContainingNamespace?.ToDisplayString() == ns);
+
+        /// <summary>Like <see cref="HasAttribute"/>, also on base types and overridden properties, where the runtime finds attributes too.</summary>
+        public static bool HasInheritedAttribute(ISymbol symbol, string ns, string name) => Declarations(symbol).Any(s => HasAttribute(s, ns, name));
+
+        /// <summary>Like <see cref="GetAttribute"/>, also on base types and overridden properties; the most derived one wins.</summary>
+        public static AttributeData? GetInheritedAttribute(ISymbol symbol, string ns, string name)
+            => Declarations(symbol).Select(s => GetAttribute(s, ns, name)).FirstOrDefault(a => a is not null);
+
+        private static IEnumerable<ISymbol> Declarations(ISymbol symbol)
+        {
+            for (var current = symbol; current is not null; current = current is INamedTypeSymbol type ? type.BaseType : (current as IPropertySymbol)?.OverriddenProperty)
+            {
+                yield return current;
+            }
+        }
 
         /// <summary>Escapes C# keywords used as identifiers.</summary>
         public static string Escape(string name)

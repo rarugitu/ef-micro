@@ -208,7 +208,10 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     }
 
     /// <summary>The number of parameters referenced so far.</summary>
-    protected int ParameterCount => _parameters.Count;
+    protected int ParameterCount => OtherParameterCount + _parameters.Count;
+
+    /// <summary>The number of parameters the command has besides those of the rendered expression, when that is only a part of it.</summary>
+    internal int OtherParameterCount { get; set; }
 
     /// <summary>Quotes an identifier. The default uses ANSI double quotes.</summary>
     public virtual string DelimitIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
@@ -627,7 +630,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     {
         if (node.TypeMapping is null)
         {
-            throw new InvalidOperationException($"EF Micro: the constant '{node.Value}' has no type mapping. This is a bug in the query translator.");
+            throw new InvalidOperationException($"EF Micro: a constant of type '{node.Type.Name}' has no type mapping. This is a bug in the query translator.");
         }
 
         if (node.Value is double.NaN or double.PositiveInfinity or double.NegativeInfinity or float.NaN or float.PositiveInfinity or float.NegativeInfinity)
@@ -1024,7 +1027,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             return node;
         }
 
-        Visit(node.Item);
+        VisitInItem(node.Item);
         Append(node.IsNegated ? " NOT IN (" : " IN (");
         if (node.Values is not null)
         {
@@ -1068,7 +1071,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         {
             if (matchNull)
             {
-                Visit(node.Item);
+                VisitInItem(node.Item);
                 Append(node.IsNegated ? " IS NOT NULL" : " IS NULL");
             }
             else
@@ -1086,7 +1089,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
             Append("(");
         }
 
-        Visit(node.Item);
+        VisitInItem(node.Item);
         Append(node.IsNegated ? " NOT IN " : " IN ");
         var padded = PaddedCount(count);
         if (ParameterCount + padded > MaxParameterCount)
@@ -1118,8 +1121,28 @@ public class QuerySqlGenerator : SqlExpressionVisitor
         {
             var notNull = node.IsNegated && hasNull;
             Append(notNull ? " AND " : " OR ");
-            Visit(node.Item);
+            VisitInItem(node.Item);
             Append(notNull ? " IS NOT NULL)" : " IS NULL)");
+        }
+    }
+
+    /// <summary>
+    /// Renders the item of <c>IN</c>, <c>= ANY</c> or a null test: a condition is parenthesized, because these bind tighter
+    /// than <c>AND</c>, <c>OR</c>, <c>NOT</c> and at least as tight as a comparison (<c>a OR b IN (…)</c> is <c>a OR (b IN (…))</c>).
+    /// </summary>
+    protected void VisitInItem(SqlExpression item)
+    {
+        var isCondition = item is SqlBinaryExpression { IsCondition: true } or LikeExpression or InExpression
+            or SqlUnaryExpression { OperatorType: SqlUnaryOperator.Not or SqlUnaryOperator.IsNull or SqlUnaryOperator.IsNotNull };
+        if (isCondition)
+        {
+            Append("(");
+        }
+
+        Visit(item);
+        if (isCondition)
+        {
+            Append(")");
         }
     }
 

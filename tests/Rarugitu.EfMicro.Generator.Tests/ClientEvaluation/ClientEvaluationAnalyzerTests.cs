@@ -93,6 +93,10 @@ public sealed class ClientEvaluationAnalyzerTests
         // Where code can be in a projection.
         ("c.Flag ? Code.Shout(c.Name) : null", "Code.Shout(c.Name)"),
         ("c.Name ?? Code.Shout(c.Nick)", "Code.Shout(c.Nick)"),
+        ("Never ? c.Name : Code.Shout(c.Name)", "Code.Shout(c.Name)"),
+        ("(Code.IsBig(c.Orders[0]) ? new { c.Name } : null) == null", "c.Orders[0]"),
+        ("(object)Code.Describe(c) == null", "Code.Describe(c)"),
+        ("c.Orders.Select(o => Code.Shout(o.Sku)).FirstOrDefault() == null", "Code.Shout(o.Sku)"),
         ("(object)Code.Twice(c.Id)", "Code.Twice(c.Id)"),
         ("new { X = Code.Shout(c.Name) }", "Code.Shout(c.Name)"),
         ("new Dto { Id = c.Id, Text = Code.Shout(c.Name) }", "Code.Shout(c.Name)"),
@@ -198,6 +202,11 @@ public sealed class ClientEvaluationAnalyzerTests
         "new { c.Id, N = Code.Shout(c.Name) }.Id",
         "new Dto { Id = c.Id, Text = Code.Shout(c.Name) }.Id",
         "new Row(c.Id, Code.Shout(c.Name)).Id",
+        "c.Orders.Select(o => new { o.Id, N = Code.Shout(o.Sku) }).FirstOrDefault() == null",
+        "null != c.Orders.Select(o => new Dto { Id = o.Id, Text = Code.Shout(o.Sku) }).FirstOrDefault()",
+        "(c.Flag ? new { N = Code.Shout(c.Name) } : null) == null",
+        "Never ? Code.Shout(c.Name) : c.Name",
+        "!Never ? c.Name : Code.Shout(c.Name)",
     ];
 
     /// <summary>Values of the same query that no setting allows, so the build does not suggest to allow them.</summary>
@@ -251,6 +260,23 @@ public sealed class ClientEvaluationAnalyzerTests
         ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); return q.Where(x => x.Id > 1).Select(x => x.Id);", null),
         ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); q = q.Where(x => x.Id > 1); return q.Select(x => x.N);", "Code.Shout(c.Name)"),
         ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); q = q.Where(x => x.Id > 1); return q.Select(x => x.Id);", null),
+        ("var q = db.Customers.Select(c => new Customer { Id = c.Id, Extra = c.Name }); var r = q.Where(x => x.Id > 1); return r.Select(x => x.Extra);", null),
+
+        // Variables that ?:, ?? and switch give a value.
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); q = Some ? q.OrderByDescending(x => x.Id) : q.OrderBy(x => x.Id); return q.Select(x => x.Id);", null),
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); q = Some ? q.OrderByDescending(x => x.Id) : q.OrderBy(x => x.Id); return q.Select(x => x.N);", "Code.Shout(c.Name)"),
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); q = Some switch { true => q.OrderBy(x => x.Id), _ => q }; return q.Select(x => x.Id);", null),
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); return Some ? q.OrderByDescending(x => x.Id) : q;", "Code.Shout(c.Name)"),
+        ("var q = db.Customers.Where(c => c.Id > 1); q = Some ? q.OrderByDescending(c => c.Id) : q; return q.Select(c => Code.Shout(c.Name));", "Code.Shout(c.Name)"),
+        ("return (Some ? db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }) : null!).Select(x => x.Id);", null),
+        ("return (Some ? db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }) : null!).Select(x => x.N);", "Code.Shout(c.Name)"),
+
+        // Uses that read an unknown part of the results, or none.
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); if (q != null) { return q.Select(x => x.Id); } return db.Orders;", null),
+        ("var q = db.Customers.Select(c => new Dto { Id = c.Id, Text = Code.Shout(c.Name) }); return Ids(q);", null),
+        ("Ids(db.Customers.Select(c => new Dto { Id = c.Id, Text = Code.Shout(c.Name) }))", null),
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); return db.Orders.Join(q, o => o.CustomerId, x => x.Id, (o, x) => new { o.Sku, x.Id });", null),
+        ("var q = db.Customers.Select(c => new { c.Id, N = Code.Shout(c.Name) }); return db.Orders.Where(o => q.Any(x => x.Id == o.CustomerId));", null),
     ];
 
     private static readonly DiagnosticAnalyzer[] Analyzer = [new ClientEvaluationAnalyzer()];
@@ -328,7 +354,26 @@ public sealed class ClientEvaluationAnalyzerTests
     [InlineData("var q = db.Customers.AllowClientEvaluation(); return q.Select(c => Code.Shout(c.Name));")]
     [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); return q.AllowClientEvaluation();")]
     [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); q = q.Take(5).AllowClientEvaluation(); return q;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); var r = q.Take(5); return r.AllowClientEvaluation();")]
+    [InlineData("(db.Orders.Any() ? db.Customers.Select(c => Code.Shout(c.Name)) : db.Customers.Select(c => c.Name)).AllowClientEvaluation()")]
+    [InlineData("var q = db.Orders.Any() ? db.Customers.Select(c => Code.Shout(c.Name)) : db.Customers.Select(c => c.Name); return q.AllowClientEvaluation();")]
     public async Task A_query_that_allows_client_evaluation_is_not_reported(string query) => Assert.Empty(await Analyze(query));
+
+    /// <summary>Uses of a query that surely run it with all it projects.</summary>
+    [Theory]
+    [InlineData("foreach (var name in db.Customers.Select(c => Code.Shout(c.Name))) { } return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); foreach (var name in q) { } return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); _ = q.ToList().Count; return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); _ = q.ToListAsync(); return null!;")]
+    [InlineData("_ = string.Join(\",\", db.Customers.Select(c => Code.Shout(c.Name))); return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); _ = new List<string>(q); return null!;")]
+    [InlineData("List<string> names = [.. db.Customers.Select(c => Code.Shout(c.Name))]; return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); string[] names = [\"\", .. q]; return null!;")]
+    [InlineData("Func<IQueryable<string>> f = () => db.Customers.Select(c => Code.Shout(c.Name)); return f();")]
+    [InlineData("return F(null); IQueryable<string> F(IQueryable<string>? q) { q = db.Customers.Select(c => Code.Shout(c.Name)); return q; }")]
+    [InlineData("IQueryable<string>? q = null; q ??= db.Customers.Select(c => Code.Shout(c.Name)); return q;")]
+    public async Task A_query_that_runs_with_all_its_results_is_reported(string query)
+        => Assert.Equal("Code.Shout(c.Name)", CodeOf(Assert.Single(await Analyze(query))));
 
     [Theory]
     [InlineData("db.Orders.Where(filter)", "Where", "db.Orders.Where(filter)")]

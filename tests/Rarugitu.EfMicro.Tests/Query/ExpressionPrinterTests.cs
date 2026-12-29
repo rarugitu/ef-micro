@@ -105,6 +105,7 @@ public sealed class ExpressionPrinterTests
         }
 
         Assert.Equal(0, value.Calls);
+        using var values = TranslationErrors.ShowValues(true);
         Assert.Contains("'value' could not be translated", TranslationErrors.Untranslatable(expression, "reason.").Message);
         Assert.Equal(1, value.Calls);
     }

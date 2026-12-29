@@ -179,12 +179,8 @@ public abstract partial class QueryTaggingTests<TFixture>(TFixture fixture) : No
 public abstract partial class SelectTests<TFixture>(TFixture fixture) : NorthwindSelectQueryTestBase<TFixture>(fixture)
     where TFixture : NorthwindQueryFixtureBase<NoopModelCustomizer>, new()
 {
-    // EF Core rejects ordering by a constructor argument; EF Micro translates it. Ordered by Id too, as several customers share a city.
-    public override Task Member_binding_after_ctor_arguments_fails_with_client_eval(bool async)
-        => AssertQuery(
-            async,
-            ss => ss.Set<Customer>().Select(c => new CustomerListItem(c.CustomerID, c.City)).OrderBy(c => c.City).ThenBy(c => c.Id),
-            assertOrder: true);
+    // The constructor of an ordinary class can change its arguments (PRD §11). EF Core rejects the query too.
+    public override Task Member_binding_after_ctor_arguments_fails_with_client_eval(bool async) => Rejected.With("the value of 'CustomerListItem.City' is not known", () => base.Member_binding_after_ctor_arguments_fails_with_client_eval(async));
 
     // EF Core's relational providers reject these too.
     public override Task Reverse_without_explicit_ordering(bool async) => Rejected.With("Reverse needs an ordering", () => base.Reverse_without_explicit_ordering(async));

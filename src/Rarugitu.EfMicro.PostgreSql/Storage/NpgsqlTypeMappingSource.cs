@@ -103,6 +103,9 @@ public sealed class NpgsqlTypeMappingSource : TypeMappingSource
     internal static bool IsTimestampTz(TypeMapping? mapping)
         => mapping is not null && StoreTypeName.Parse(mapping.StoreType).BaseName is "timestamp with time zone" or "timestamptz";
 
+    /// <summary>Whether values of <paramref name="mapping"/> are dates without a time (<c>date</c>).</summary>
+    internal static bool IsDate(TypeMapping? mapping) => mapping is not null && StoreTypeName.Parse(mapping.StoreType).BaseName is "date";
+
     private TypeMapping? FindDefault(in TypeMappingInfo info)
     {
         var type = info.ClrType;
@@ -255,14 +258,32 @@ internal sealed class NpgsqlByteArrayTypeMapping : ByteArrayTypeMapping
 [Experimental("EFMICRO001")]
 internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping, INpgsqlTypedMapping
 {
+    private static NpgsqlDateTimeTypeMapping? s_anyKindTimestamp;
+
+    private readonly bool _ignoresKind;
+
     public NpgsqlDateTimeTypeMapping(string storeType = "timestamp with time zone")
         : this(new TypeMappingParameters(typeof(DateTime), storeType, System.Data.DbType.DateTime))
     {
     }
 
-    private NpgsqlDateTimeTypeMapping(TypeMappingParameters parameters)
+    private NpgsqlDateTimeTypeMapping(TypeMappingParameters parameters, bool ignoresKind = false)
         : base(parameters)
-        => NpgsqlDbType = KindOf(parameters.StoreType) ?? NpgsqlTypes.NpgsqlDbType.TimestampTz;
+    {
+        NpgsqlDbType = KindOf(parameters.StoreType) ?? NpgsqlTypes.NpgsqlDbType.TimestampTz;
+        _ignoresKind = ignoresKind;
+    }
+
+    /// <summary>
+    /// The type of a time computed from a <c>date</c> column (<c>r.Day.AddHours(1)</c>): a <c>timestamp</c> that is
+    /// compared with values of any Kind, as the column is.
+    /// </summary>
+    internal static NpgsqlDateTimeTypeMapping AnyKindTimestamp
+        => s_anyKindTimestamp ?? Interlocked.CompareExchange(
+               ref s_anyKindTimestamp,
+               new NpgsqlDateTimeTypeMapping(new TypeMappingParameters(typeof(DateTime), "timestamp without time zone", System.Data.DbType.DateTime), ignoresKind: true),
+               null)
+           ?? s_anyKindTimestamp!;
 
     /// <summary><c>TimestampTz</c>, <c>Timestamp</c> or <c>Date</c>.</summary>
     public NpgsqlDbType? NpgsqlDbType { get; }
@@ -277,7 +298,7 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping, INpgsqlTy
             _ => null,
         };
 
-    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters);
+    protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlDateTimeTypeMapping(parameters, _ignoresKind);
 
     protected override void ConfigureParameter(DbParameter parameter)
     {
@@ -293,6 +314,7 @@ internal sealed class NpgsqlDateTimeTypeMapping : DateTimeTypeMapping, INpgsqlTy
             : NpgsqlDbType switch
             {
                 NpgsqlTypes.NpgsqlDbType.TimestampTz => ToUtc(dateTime, StoreType),
+                NpgsqlTypes.NpgsqlDbType.Timestamp when _ignoresKind => DateTime.SpecifyKind(dateTime, DateTimeKind.Unspecified),
                 NpgsqlTypes.NpgsqlDbType.Timestamp when dateTime.Kind == DateTimeKind.Utc => throw new InvalidOperationException(
                     $"EF Micro: a DateTime with Kind=Utc cannot be sent to PostgreSQL's '{StoreType}' type, which stores a local date and time without a time zone. "
                     + "Use DateTime.SpecifyKind(value, DateTimeKind.Unspecified) to store the UTC wall-clock time, or value.ToLocalTime(), "
@@ -484,7 +506,7 @@ internal sealed class NpgsqlIntervalTypeMapping : TimeSpanTypeMapping
 
 /// <summary>The <c>xid</c> type of the <c>xmin</c> row version (CON-1).</summary>
 [Experimental("EFMICRO001")]
-internal sealed class NpgsqlXidTypeMapping : TypeMapping
+internal sealed class NpgsqlXidTypeMapping : TypeMapping, INpgsqlTypedMapping
 {
     public NpgsqlXidTypeMapping()
         : base(new TypeMappingParameters(typeof(uint), "xid"))
@@ -496,6 +518,8 @@ internal sealed class NpgsqlXidTypeMapping : TypeMapping
     {
     }
 
+    public NpgsqlDbType? NpgsqlDbType => NpgsqlTypes.NpgsqlDbType.Xid;
+
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlXidTypeMapping(parameters);
 
     public override object ReadProviderValue(DbDataReader reader, int ordinal) => reader.GetFieldValue<uint>(ordinal);
@@ -504,7 +528,7 @@ internal sealed class NpgsqlXidTypeMapping : TypeMapping
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
-            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.Xid;
+            npgsqlParameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Xid;
         }
     }
 

@@ -54,6 +54,21 @@ public class QueryFilterCapturedQueryTests
         Assert.Equal(["3"], FilterValues(first.Orders.ToQueryString()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Set_called_in_a_filter_is_the_same_subquery_as_the_set_property(bool postgres)
+    {
+        using var expected = new MfSetInFilterDb(Options(postgres)) { UserId = 3 };
+        using var first = new MfSetCallInFilterDb(Options(postgres)) { UserId = 3 };
+        using var second = new MfSetCallInFilterDb(Options(postgres)) { UserId = 4 };
+        using var configured = new MfSetCallInConfigurationDb(Options(postgres)) { UserId = 3 };
+
+        Assert.Equal(expected.Orders.ToQueryString(), first.Orders.ToQueryString());
+        Assert.Equal(["4"], FilterValues(second.Orders.ToQueryString()));
+        Assert.Equal(expected.Orders.ToQueryString(), configured.Orders.ToQueryString());
+    }
+
     [Fact]
     public void A_captured_query_used_as_a_sequence_is_a_model_error()
     {
@@ -141,6 +156,30 @@ public sealed class MfSetInFilterDb(MicroContextOptions options) : MfMembershipD
         MapMemberships(modelBuilder);
         modelBuilder.Entity<MfMemberOrder>().HasQueryFilter(o => Memberships.Any(m => m.UserId == UserId && m.TenantId == o.TenantId));
     }
+}
+
+public sealed class MfSetCallInFilterDb(MicroContextOptions options) : MfMembershipDbBase(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        MapMemberships(modelBuilder);
+        modelBuilder.Entity<MfMemberOrder>().HasQueryFilter(o => Set<MfMembershipRow>().Any(m => m.UserId == UserId && m.TenantId == o.TenantId));
+    }
+}
+
+public sealed class MfSetCallInConfigurationDb(MicroContextOptions options) : MfMembershipDbBase(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        MapMemberships(modelBuilder);
+        modelBuilder.ApplyConfiguration(new MfSetCallConfiguration(this));
+    }
+}
+
+internal sealed class MfSetCallConfiguration(MfMembershipDbBase db) : IEntityTypeConfiguration<MfMemberOrder>
+{
+    public void Configure(EntityTypeBuilder<MfMemberOrder> builder)
+        => builder.HasQueryFilter(o => db.Set<MfMembershipRow>().Any(m => m.UserId == db.UserId && m.TenantId == o.TenantId));
 }
 
 public sealed class MfQueryAsSequenceDb(MicroContextOptions options) : MfMembershipDbBase(options)

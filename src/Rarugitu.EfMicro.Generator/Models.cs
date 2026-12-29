@@ -119,7 +119,9 @@ namespace Rarugitu.EfMicro.Generator
         string? CollectionElementType,
         GenericAccessorModel? GetterGeneric = null,
         GenericAccessorModel? SetterGeneric = null,
-        bool MayHaveAttributes = true) : IEquatable<MemberModel>;
+        bool MayHaveAttributes = true,
+        bool IsGetterHidden = false,
+        bool IsSetterHidden = false) : IEquatable<MemberModel>;
 
     /// <summary>
     /// An <c>[UnsafeAccessor]</c> for a member declared on a constructed generic type (a generic base class, M-4). The
@@ -167,4 +169,10 @@ namespace Rarugitu.EfMicro.Generator
     {
         public static CollectionElementsModel Empty { get; } = new(EquatableArray<string>.Empty, EquatableArray<string>.Empty);
     }
+
+    /// <summary>A member that trimming must keep: the arguments of <c>[DynamicDependency(memberSignature, typeName, assemblyName)]</c>.</summary>
+    internal sealed record PreservedMember(string Name, string TypeName, string AssemblyName) : IEquatable<PreservedMember>;
+
+    /// <summary>A record member whose value may not be the constructor argument of its name (<see cref="RecordExtractor"/>).</summary>
+    internal sealed record RecordMemberModel(string TypeName, string MemberName) : IEquatable<RecordMemberModel>;
 }

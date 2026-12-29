@@ -266,13 +266,37 @@ internal sealed class SqlServerStringTypeMapping : StringTypeMapping, ISqlServer
     {
     }
 
+    private SqlServerStringTypeMapping? _variableLength;
+
+    /// <summary>
+    /// <c>varchar(n)</c> for <c>char(n)</c>, <c>nvarchar(n)</c> for <c>nchar(n)</c>, and otherwise this mapping. SQL Server pads
+    /// a fixed-length value with blanks, which <c>=</c> ignores but <c>LIKE</c>, <c>+</c> and the string functions do not.
+    /// </summary>
+    internal SqlServerStringTypeMapping VariableLength
+        => !IsFixedLength
+            ? this
+            : _variableLength ??= new SqlServerStringTypeMapping(Parameters with
+            {
+                StoreType = $"{(IsUnicode ? "nvarchar" : "varchar")}({Size?.ToString(CultureInfo.InvariantCulture) ?? "max"})",
+                DbType = IsUnicode ? System.Data.DbType.String : System.Data.DbType.AnsiString,
+                IsFixedLength = false,
+            });
+
     protected override string UnicodePrefix => "N";
 
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerStringTypeMapping(parameters);
 
     /// <summary>Sizes parameters like EF Core so query plans are reused: the column size, or 4000/8000, or max.</summary>
     protected override void ConfigureParameter(DbParameter parameter)
-        => parameter.Size = ParameterSize(parameter.Value as string);
+    {
+        var value = parameter.Value as string;
+        parameter.Size = ParameterSize(value);
+        if (IsFixedLength && value?.Length > Size)
+        {
+            // Not char(8000): it would be padded to 8,000 characters.
+            parameter.DbType = VariableLength.DbType!.Value;
+        }
+    }
 
     private int ParameterSize(string? value)
     {
@@ -287,8 +311,9 @@ internal sealed class SqlServerStringTypeMapping : StringTypeMapping, ISqlServer
     /// </summary>
     public string DeclaredStoreType(object? providerValue)
     {
-        var size = ParameterSize(providerValue as string);
-        var baseName = (IsUnicode ? "n" : "") + (IsFixedLength ? "char" : "varchar");
+        var value = providerValue as string;
+        var size = ParameterSize(value);
+        var baseName = (IsUnicode ? "n" : "") + (IsFixedLength && !(value?.Length > Size) ? "char" : "varchar");
         return $"{baseName}({(size < 0 ? "max" : size.ToString(CultureInfo.InvariantCulture))})";
     }
 }
@@ -357,11 +382,19 @@ internal sealed class SqlServerDateTimeTypeMapping : DateTimeTypeMapping, ISqlSe
     {
     }
 
-    private SqlServerDateTimeTypeMapping(TypeMappingParameters parameters)
+    private SqlServerDateTimeTypeMapping(TypeMappingParameters parameters, SqlDbType? sentAs = null)
         : base(parameters)
-        => _sqlDbType = SqlDbTypeFor(parameters.StoreType);
+        => _sqlDbType = sentAs ?? SqlDbTypeFor(parameters.StoreType);
 
-    protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerDateTimeTypeMapping(parameters);
+    /// <summary>
+    /// The type of <c>x.Date</c> (<c>CONVERT(date, x)</c>): a <c>date</c> in SQL, but the values it is compared with keep
+    /// their time, as in C#. The values of a <c>date</c> column are sent as <c>date</c>.
+    /// </summary>
+    internal static readonly SqlServerDateTimeTypeMapping DatePart
+        = new(new TypeMappingParameters(typeof(System.DateTime), "date", System.Data.DbType.DateTime2), sentAs: SqlDbType.DateTime2);
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters)
+        => new SqlServerDateTimeTypeMapping(parameters, parameters.StoreType == StoreType ? _sqlDbType : null);
 
     /// <summary><c>datetime</c> or <c>smalldatetime</c>, whose conversion from text takes at most 3 fractional digits.</summary>
     internal bool IsLegacyType => _sqlDbType is SqlDbType.DateTime or SqlDbType.SmallDateTime;

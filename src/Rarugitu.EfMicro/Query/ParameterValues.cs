@@ -113,6 +113,23 @@ internal sealed class ParameterValues : IReadOnlyDictionary<string, object?>
         _values[_count++] = value;
     }
 
+    /// <summary>
+    /// Reads the values of the given collection parameters into arrays. The values of a list are needed several times: for
+    /// the SQL text, the key it is cached under and the parameters. Read again, a lazy sequence, or a list that another
+    /// thread changes, could give something else, and the SQL cached for later executions would not fit its key.
+    /// </summary>
+    public void CopySequences(string[] names)
+    {
+        foreach (var name in names)
+        {
+            var index = IndexOf(name);
+            if (index >= 0 && _values[index] is IEnumerable sequence and not string)
+            {
+                _values[index] = sequence.Cast<object?>().ToArray();
+            }
+        }
+    }
+
     private int IndexOf(string key)
     {
         var names = _names;

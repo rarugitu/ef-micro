@@ -117,7 +117,8 @@ public class FloatTypeMapping : TypeMapping
 
     public override object ReadProviderValue(DbDataReader reader, int ordinal) => reader.GetFloat(ordinal);
 
-    protected override string GenerateNonNullSqlLiteral(object value) => ((float)value).ToString("R", CultureInfo.InvariantCulture);
+    /// <summary><c>CAST(0.1 AS real)</c>: a plain <c>0.1</c> is a decimal or a double, which no stored <c>real</c> equals.</summary>
+    protected override string GenerateNonNullSqlLiteral(object value) => $"CAST({((float)value).ToString("R", CultureInfo.InvariantCulture)} AS real)";
 }
 
 [Experimental("EFMICRO001")]

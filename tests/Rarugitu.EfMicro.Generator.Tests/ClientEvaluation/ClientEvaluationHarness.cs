@@ -94,8 +94,11 @@ internal static class ClientEvaluationHarness
 
     /// <summary>Methods the queries can call, in the class that declares them.</summary>
     public const string Methods = """
+            private const bool Never = false;
+            private static bool Some => DateTime.Now.Year > 2000;
             private static IQueryable<Order> Big(IQueryable<Order> orders) => orders.Where(o => o.Total > 100);
             private static IQueryable<Order> Of(Db db, int customer) => db.Orders.Where(o => o.CustomerId == customer);
+            private static IQueryable<int> Ids(IQueryable<Dto> query) => query.Select(d => d.Id);
             private static List<Order> Local(List<Order> orders) => orders;
         """;
 

@@ -8,6 +8,9 @@ internal static class TranslationErrors
     [ThreadStatic]
     private static int _tryDepth;
 
+    [ThreadStatic]
+    private static bool _showValues;
+
     /// <summary>
     /// The expression cannot be translated to SQL, with the failing sub-expression, the reason and a hint. Inside
     /// <see cref="Attempt"/> the failure is only a signal, so the message is not formatted.
@@ -29,7 +32,20 @@ internal static class TranslationErrors
            + "Compute it from the loaded rows (ToListAsync(), then LINQ to Objects), or call AllowClientEvaluation() on the query or on the context's options."
            + (code.Count == 1 ? string.Empty : $" The same applies to {string.Join(", ", code.Skip(1).Select(c => $"'{c}'"))}.");
 
-    public static string Print(Expression expression) => ExpressionPrinter.Print(expression);
+    /// <summary>The text of <paramref name="expression"/> for a message, without the values in it unless <see cref="ShowValues"/> allows them.</summary>
+    public static string Print(Expression expression) => ExpressionPrinter.Print(expression, hideValues: !_showValues);
+
+    /// <summary>
+    /// Lets messages show the values of constants, for a context with sensitive data logging (PRD §9). Plans are compiled
+    /// synchronously for the context that runs the query, so the setting is per thread instead of a parameter of every
+    /// translation method.
+    /// </summary>
+    public static ValuesScope ShowValues(bool show)
+    {
+        var scope = new ValuesScope(_showValues);
+        _showValues = show;
+        return scope;
+    }
 
     /// <summary>
     /// Runs a translation whose failure is expected and handled (a "try" path): errors raised meanwhile skip formatting
@@ -44,5 +60,10 @@ internal static class TranslationErrors
     public readonly struct TryScope : IDisposable
     {
         public void Dispose() => _tryDepth--;
+    }
+
+    public readonly struct ValuesScope(bool previous) : IDisposable
+    {
+        public void Dispose() => _showValues = previous;
     }
 }

@@ -5,7 +5,8 @@ namespace Rarugitu.EfMicro.NorthwindTests;
 #nullable disable
 
 // Queries of EF Core's tests that EF Micro doesn't translate yet. They count as not passing: each one is skipped with its reason
-// after checking that EF Micro still rejects it. A gap that is closed fails here, so the entry gets removed.
+// after checking that EF Micro still rejects it, or returns the different results given here. A gap that is closed fails here, so
+// the entry gets removed.
 
 public abstract partial class GroupByTests<TFixture>
 {
@@ -83,14 +84,26 @@ public abstract partial class MiscellaneousTests<TFixture>
 
 public abstract partial class NavigationsTests<TFixture>
 {
-    public override Task Collection_select_nav_prop_all_client(bool async) => Gap.Unmapped("an unmapped property in the final projection reads as its default, where EF Core rejects it or loads it", () => base.Collection_select_nav_prop_all_client(async));
+    public override Task Collection_select_nav_prop_all_client(bool async) => Gap.Differs(
+        "an unmapped property in the final projection reads as its default, where EF Core rejects it or loads it",
+        () => AssertQuery(
+            async,
+            ss => ss.Set<Customer>().OrderBy(c => c.CustomerID).Select(c => new { All = c.Orders.All(o => o.ShipCity == "London") }),
+            ss => ss.Set<Customer>().OrderBy(c => c.CustomerID).Select(c => new { All = (c.Orders ?? new List<Order>()).All(o => false) }),
+            assertOrder: true));
 }
 
 public abstract partial class SelectTests<TFixture>
 {
     public override Task List_from_result_of_single_result_3(bool async) => Gap.Open("a collection of a single result", () => base.List_from_result_of_single_result_3(async));
 
-    public override Task SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(bool async) => Gap.Unmapped("an unmapped property in the final projection reads as its default, where EF Core rejects it or loads it", () => base.SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(async));
+    public override Task SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(bool async) => Gap.Differs(
+        "an unmapped property in the final projection reads as its default, where EF Core rejects it or loads it",
+        () => AssertQuery(
+            async,
+            ss => ss.Set<Customer>().SelectMany(c => c.Orders.Select(o => new { OrderProperty = o.ShipName, CustomerProperty = c.ContactName })),
+            ss => ss.Set<Customer>().SelectMany(c => c.Orders.Select(o => new { OrderProperty = (string)null, CustomerProperty = c.ContactName })),
+            elementSorter: e => e.CustomerProperty));
 }
 
 public abstract partial class WhereTests<TFixture>

@@ -9,3 +9,4 @@ EFM1009 | EfMicro | Info | Diagnostics
 EFM1010 | EfMicro | Info | Diagnostics
 EFM1011 | EfMicro | Warning | Diagnostics
 EFM1012 | EfMicro | Error | Diagnostics
+EFM1013 | EfMicro | Error | Diagnostics

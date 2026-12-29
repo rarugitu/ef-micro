@@ -37,7 +37,10 @@ internal static class RuntimeConverters
             enumType,
             Enum.GetUnderlyingType(enumType),
             v => Convert.ChangeType(v, Enum.GetUnderlyingType(enumType), CultureInfo.InvariantCulture),
-            v => Enum.ToObject(enumType, v!));
+            v => Enum.ToObject(enumType, v!))
+    {
+        internal override bool StoresEnumNumber => true;
+    }
 
     /// <summary>
     /// A <see cref="Casting"/> converter: the store holds the same value in another type (a byte in a smallint, a char in
@@ -166,11 +169,13 @@ internal static class BuiltInConverterFactory
         return TimeSpan.Parse(value, c);
     }
 
-    private sealed class Typed(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
+    internal sealed class Typed(Type model, Type provider, Func<object?, object?> to, Func<object?, object?> from)
         : ValueConverter(model, provider)
     {
         public override Func<object?, object?> ConvertToProvider { get; } = to;
 
         public override Func<object?, object?> ConvertFromProvider { get; } = from;
+
+        internal override bool StoresEnumNumber => ModelClrType.IsEnum;
     }
 }

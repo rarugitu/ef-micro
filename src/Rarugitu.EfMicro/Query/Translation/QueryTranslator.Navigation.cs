@@ -49,33 +49,30 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// Translates the active filters of <paramref name="binding"/>'s entity type over its columns. Captured context
-    /// members become runtime parameters evaluated against the executing context (FLT-3).
+    /// members become runtime parameters evaluated against the executing context (FLT-3). Inside a filter that queries its
+    /// own entity type, that filter alone is left out.
     /// </summary>
     internal SqlExpression? TranslateFilters(EntityBinding binding, Func<IQueryFilter, bool>? include = null)
     {
-        var entityType = binding.EntityType;
         SqlExpression? predicate = null;
-        if (!_context.TryEnterFilter(entityType))
+        foreach (var filter in _context.ActiveFilters(binding.EntityType))
         {
-            return null;
-        }
-
-        try
-        {
-            foreach (var filter in _context.ActiveFilters(entityType))
+            if ((include is not null && !include(filter)) || !_context.TryEnterFilter(filter))
             {
-                if (include is not null && !include(filter))
-                {
-                    continue;
-                }
+                continue;
+            }
 
+            try
+            {
                 var lambda = _context.GetParameterizedFilter(filter);
                 predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(lambda, binding)));
             }
-        }
-        finally
-        {
-            _context.ExitFilter(entityType);
+            finally
+            {
+                _context.ExitFilter(filter);
+            }
+
+            binding.DropReferencesWithoutAllFilters();
         }
 
         return predicate;
@@ -154,6 +151,7 @@ internal sealed partial class QueryTranslator
         var optional = source.IsNullable || !navigation.IsOnDependent || !navigation.ForeignKey.IsRequired;
         TableExpressionBase table;
         IReadOnlyDictionary<IProperty, SqlExpression> columns;
+        var leftOut = _context.FiltersLeftOut;
         if (filtered)
         {
             var root = Pushdown(CreateRoot(targetType), keepOrderings: false);
@@ -176,6 +174,14 @@ internal sealed partial class QueryTranslator
 
         var owner = source.Owner;
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
+        if (owner.Select.GroupBy.Count > 0 && source.Columns.Values.All(column => owner.Select.GroupBy.Contains(column, SqlExpressionKeyComparer.Instance)))
+        {
+            // The entity is (part of) the group key (g.Key.Customer): its related entity is the same in the whole group,
+            // so grouping by it too changes no group and lets the query read it.
+            owner.Select = owner.Select.WithGroupBy([.. owner.Select.GroupBy, .. target.Columns.Values], owner.Select.Having);
+        }
+
+        target.LacksFilters = _context.FiltersLeftOut != leftOut;
         source.JoinedReferences[navigation] = target;
         return WithIncludesOf(source, navigation, target);
     }
@@ -506,7 +512,9 @@ internal sealed partial class QueryTranslator
     private sealed class PushdownRemapper(QueryTranslator translator, string alias, HashSet<string> innerAliases, ShapedQuery owner, IReadOnlyList<SqlExpression> groupBy) : ExpressionVisitor
     {
         private readonly Dictionary<SqlExpression, ColumnExpression> _map = new(SqlExpressionKeyComparer.Instance);
-        private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+
+        /// <summary>The names used so far. SQL Server compares names with the database's collation, usually ignoring case.</summary>
+        private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
         private string? _nameHint;
 
         public List<ProjectionExpression> Projections { get; } = [];
@@ -520,7 +528,7 @@ internal sealed partial class QueryTranslator
 
             expression = translator.Sql.ApplyDefaultTypeMapping(expression);
             var name = UniqueName(_names, expression is ColumnExpression c ? c.Name : nameHint ?? "c");
-            Projections.Add(new ProjectionExpression(expression, name));
+            Projections.Add(new ProjectionExpression(translator.TypedNull(expression), name));
             column = new ColumnExpression(name, alias, expression.Type, expression.TypeMapping, SqlNullability.IsNullable(expression));
             _map[expression] = column;
             return column;
@@ -552,7 +560,7 @@ internal sealed partial class QueryTranslator
                         columns[property] = Remap(complex.Columns[property], property.ColumnName);
                     }
 
-                    return new ComplexBinding(complex.ComplexProperty, columns, complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, columns, complex.IsNullable, complex.Type);
                 }
 
                 case CollectionBinding collection:
@@ -561,6 +569,7 @@ internal sealed partial class QueryTranslator
                     var inner = collection.Inner;
                     inner.Select = (SelectExpression)outerReferences.Visit(inner.Select)!;
                     inner.Projection = outerReferences.VisitProjection(inner.Projection);
+                    inner.Identifier = inner.Identifier?.Select(e => outerReferences.Visit(e)!).ToList();
                     return collection;
                 }
 
@@ -597,8 +606,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Remaps the columns a correlated inner query reads from the outer query into the outer derived table.</summary>
@@ -686,23 +693,22 @@ internal sealed partial class QueryTranslator
                 case EntityBinding entity:
                     return entity.WithColumns(entity.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), entity.Owner);
                 case ComplexBinding complex:
-                    return new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), complex.IsNullable, complex.Type);
                 case CollectionBinding collection:
                     collection.Inner.Select = (SelectExpression)visitor.Visit(collection.Inner.Select)!;
                     collection.Inner.Projection = Visit(collection.Inner.Projection)!;
+                    collection.Inner.Identifier = collection.Inner.Identifier?.Select(e => visitor.Visit(e)!).ToList();
                     return collection;
                 case GroupJoinBinding group:
                     return new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type);
                 case GroupingBinding grouping:
-                    return new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type);
+                    return new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = visitor.Visit(grouping.RowMarker) };
                 default:
                     return base.Visit(node);
             }
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     internal static IEnumerable<IProperty> AllProperties(ITypeBase type)
@@ -732,14 +738,12 @@ internal sealed partial class QueryTranslator
             => node switch
             {
                 EntityBinding entity => entity.WithOwner(owner),
-                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type),
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = grouping.RowMarker },
                 GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
                 _ => base.Visit(node),
             };
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Copies a projection for a copy of its query: later joins to one of them do not show up in the other.</summary>
@@ -751,7 +755,7 @@ internal sealed partial class QueryTranslator
             => node switch
             {
                 EntityBinding entity => Copy(entity),
-                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type),
+                GroupingBinding grouping => new GroupingBinding(Visit(grouping.Key)!, Visit(grouping.Element)!, grouping.Type) { HasDistinctElements = grouping.HasDistinctElements, RowMarker = grouping.RowMarker },
                 GroupJoinBinding group => new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type),
                 CollectionBinding collection => new CollectionBinding(collection.Inner.Clone(), collection.Type, collection.ElementType, collection.Terminal),
                 _ => base.Visit(node),
@@ -769,32 +773,35 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
-    /// <summary>Marks every SQL value of a projection as nullable (the right side of a LEFT JOIN).</summary>
-    internal static Expression MakeNullable(Expression projection) => new NullableMaker().Visit(projection)!;
+    /// <summary>
+    /// Marks every SQL value of a projection as nullable (the right side of a LEFT JOIN). When a marker column tells whether
+    /// the row exists (<paramref name="hasMarker"/>), a required complex value of only NULLs still is a value, not null.
+    /// </summary>
+    internal static Expression MakeNullable(Expression projection, bool hasMarker = false) => new NullableMaker(hasMarker).Visit(projection)!;
 
-    private sealed class NullableMaker : ExpressionVisitor
+    /// <summary>The row identifier of the optional side of an outer join: NULL for a row without a match.</summary>
+    private static List<SqlExpression>? MakeNullable(List<SqlExpression>? identifier) => identifier?.Select(NullableMaker.Nullable).ToList();
+
+    private sealed class NullableMaker(bool hasMarker) : ExpressionVisitor
     {
         public override Expression? Visit(Expression? node)
             => node switch
             {
+                ConditionalExpression when !hasMarker && IsOptionalElement(node, out _) => new NullableMaker(hasMarker: true).Visit(node),
                 ScalarBinding scalar => new ScalarBinding(Nullable(scalar.Sql), scalar.Type),
                 EntityBinding entity => new EntityBinding(entity.EntityType, entity.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true, entity.Owner)
                 {
                     Includes = entity.Includes,
                 },
-                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: true),
+                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: !hasMarker || complex.IsNullable, complex.Type),
                 _ => base.Visit(node),
             };
 
-        private static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
+        public static SqlExpression Nullable(SqlExpression sql) => sql is ColumnExpression column && !column.IsNullable ? column.WithNullability(true) : sql;
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>Whether a projection loads collections (collection projections or collection Includes).</summary>
@@ -825,8 +832,6 @@ internal sealed partial class QueryTranslator
         }
 
         protected override Expression VisitExtension(Expression node) => node;
-
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
     }
 
     /// <summary>
@@ -893,6 +898,7 @@ internal sealed partial class QueryTranslator
                     result.Add((TranslateSql(node), name ?? "c"));
                     break;
                 default:
+                    ThrowIfUnknownMember(node);
                     throw TranslationErrors.Untranslatable(
                         origin,
                         "this projection contains values computed on the client or collections, which cannot be used here.",
@@ -901,11 +907,19 @@ internal sealed partial class QueryTranslator
         }
     }
 
-    /// <summary>Rebuilds a projection flattened by <see cref="Flatten"/> over new columns (in the same order).</summary>
-    private static Expression RemapFlattened(Expression projection, IReadOnlyList<SqlExpression> columns, ShapedQuery owner)
+    /// <summary>
+    /// Rebuilds a projection flattened by <see cref="Flatten"/> over new columns (in the same order).
+    /// <paramref name="other"/> is the second operand of a union: what is missing there can be missing in the result.
+    /// </summary>
+    private static Expression RemapFlattened(Expression projection, IReadOnlyList<SqlExpression> columns, ShapedQuery owner, Expression? other = null)
     {
         var index = 0;
+        var optional = other is null ? null : OptionalValueFinder.Find(other);
+        var next = 0;
         return Rebuild(projection);
+
+        // The second operand has its values in the same places (Flatten checked the shapes).
+        bool IsOptionalInOther() => optional is not null && next < optional.Count && optional[next++];
 
         Expression Rebuild(Expression node)
         {
@@ -921,7 +935,7 @@ internal sealed partial class QueryTranslator
                         map[property] = columns[index++];
                     }
 
-                    return new EntityBinding(entity.EntityType, map, entity.IsNullable, owner) { Includes = entity.Includes };
+                    return new EntityBinding(entity.EntityType, map, IsOptionalInOther() || entity.IsNullable, owner) { Includes = entity.Includes };
                 }
 
                 case ComplexBinding complex:
@@ -932,7 +946,7 @@ internal sealed partial class QueryTranslator
                         map[property] = columns[index++];
                     }
 
-                    return new ComplexBinding(complex.ComplexProperty, map, complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, map, IsOptionalInOther() || complex.IsNullable, complex.Type);
                 }
 
                 case NewExpression @new:
@@ -956,6 +970,33 @@ internal sealed partial class QueryTranslator
         }
     }
 
+    /// <summary>Whether each entity and complex value of a projection can be missing, in the order of <see cref="Flatten"/>.</summary>
+    private sealed class OptionalValueFinder : ExpressionVisitor
+    {
+        private readonly List<bool> _optional = [];
+
+        public static List<bool> Find(Expression projection)
+        {
+            var finder = new OptionalValueFinder();
+            finder.Visit(projection);
+            return finder._optional;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is EntityBinding { IsNullable: var missingEntity })
+            {
+                _optional.Add(missingEntity);
+            }
+            else if (node is ComplexBinding { IsNullable: var missingValue })
+            {
+                _optional.Add(missingValue);
+            }
+
+            return node;
+        }
+    }
+
     /// <summary>The SQL values of an ordering or grouping key (a scalar, or the members of an anonymous type).</summary>
     private IEnumerable<SqlExpression> FlattenKey(Expression key, Expression origin)
     {
@@ -974,6 +1015,7 @@ internal sealed partial class QueryTranslator
             throw TranslationErrors.Untranslatable(origin, "a whole entity cannot be used as a key.", "Use its properties, e.g. OrderBy(o => o.Customer.Name).");
         }
 
+        ThrowIfUnknownObject(key, origin);
         try
         {
             using var attempt = TranslationErrors.Attempt();

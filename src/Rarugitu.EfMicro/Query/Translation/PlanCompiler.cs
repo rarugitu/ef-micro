@@ -25,6 +25,9 @@ internal sealed class PlanCompiler
     private readonly List<Statement> _statements = [];
     private readonly List<CollectionNode?> _nodes = [];
     private readonly List<Expression> _clientCode = [];
+
+    // The same in delegates that the projection creates, unless client code around them is noted instead.
+    private readonly List<Expression> _delegateCode = [];
     private int _includeCollections;
 
     public PlanCompiler(QueryTranslator translator)
@@ -144,17 +147,20 @@ internal sealed class PlanCompiler
             RuntimeParameters = _context.RuntimeParameters.Values.ToArray(),
             WarnMultipleCollections = warn,
             WarningQuery = warn ? root.Projection : null,
-            ClientEvaluation = _clientCode.Count == 0 ? null : CreateClientEvaluation(),
+            ClientEvaluation = _clientCode.Count + _delegateCode.Count == 0 ? null : CreateClientEvaluation(),
         };
     }
 
     private ClientEvaluation CreateClientEvaluation()
     {
-        var logged = _clientCode.Select(ExpressionPrinter.PrintForLog).Distinct(StringComparer.Ordinal).Select(c => $"'{c}'");
-        var code = _clientCode.Select(TranslationErrors.Print).Distinct(StringComparer.Ordinal).ToList();
+        List<Expression> clientCode = [.. _clientCode, .. _delegateCode];
+        var code = clientCode.Select(ExpressionPrinter.PrintForLog).Distinct(StringComparer.Ordinal).ToList();
+        var codeWithValues = clientCode.Select(c => ExpressionPrinter.Print(c)).Distinct(StringComparer.Ordinal).ToList();
+        var reason = _clientCode.Count > 0 ? _translator.UntranslatableReason(_clientCode[0]) : "it is in a delegate, which runs in C#.";
         return new ClientEvaluation(
-            string.Join(", ", logged),
-            TranslationErrors.ClientEvaluationNotAllowed(code, _translator.UntranslatableReason(_clientCode[0])),
+            string.Join(", ", code.Select(c => $"'{c}'")),
+            TranslationErrors.ClientEvaluationNotAllowed(code, reason),
+            TranslationErrors.ClientEvaluationNotAllowed(codeWithValues, reason),
             _context.AllowClientEvaluation);
     }
 
@@ -178,6 +184,71 @@ internal sealed class PlanCompiler
     private static bool CreatesTuple(MethodInfo method)
         => method.Name == nameof(ValueTuple.Create)
            && (method.DeclaringType == typeof(ValueTuple) || method.DeclaringType == typeof(Tuple) || method.DeclaringType == typeof(KeyValuePair));
+
+    /// <summary>
+    /// Finds the outermost client code in the body of a delegate that reads the row. The delegate has the entity as it was
+    /// loaded, so a navigation that no Include loads would be empty there: that is an error.
+    /// </summary>
+    private sealed class DelegateCodeFinder(List<Expression> found) : ExpressionVisitor
+    {
+        private bool _readsRow;
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node is null)
+            {
+                return null;
+            }
+
+            if (node is MemberExpression { Expression: { } entity } member && LoadedWith(entity) is var (type, includes)
+                && type.FindNavigation(member.Member.Name) is { } navigation && !includes.Children.Exists(c => ReferenceEquals(c.Navigation, navigation)))
+            {
+                throw TranslationErrors.Untranslatable(
+                    node,
+                    $"a delegate in the projection reads the navigation '{navigation.Name}', which is not loaded.",
+                    "Load it with Include, or read it in the projection outside the delegate.");
+            }
+
+            var outer = _readsRow;
+            var count = found.Count;
+            _readsRow = node is BindingExpression;
+            base.Visit(node);
+            if (_readsRow && IsClientCode(node) && ColumnsOf(node) is null && !IsColumn(node))
+            {
+                found.RemoveRange(count, found.Count - count);
+                found.Add(node);
+            }
+
+            _readsRow |= outer;
+            return node;
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        /// <summary>The type of an entity of the row, and the navigations loaded with it.</summary>
+        private static (IEntityType Type, IncludeNode Includes)? LoadedWith(Expression node)
+            => node switch
+            {
+                EntityBinding entity => (entity.EntityType, entity.Includes),
+                MemberExpression { Expression: { } instance } member when LoadedWith(instance) is var (_, includes)
+                    && includes.Children.Find(c => c.Navigation!.Name == member.Member.Name) is { Navigation.IsCollection: false } include
+                    => (include.Navigation.TargetEntityType, include),
+                _ => null,
+            };
+
+        /// <summary>A mapped property of the row's entity: a value that was read, although a member access is left to read it.</summary>
+        private static bool IsColumn(Expression node)
+            => node is MemberExpression { Expression: { } instance } member && ColumnsOf(instance)?.FindProperty(member.Member.Name) is not null;
+
+        private static ITypeBase? ColumnsOf(Expression node)
+            => node switch
+            {
+                EntityBinding entity => entity.EntityType,
+                ComplexBinding complex => complex.ComplexType,
+                MemberExpression { Expression: { } instance } member => ColumnsOf(instance)?.FindComplexProperty(member.Member.Name)?.ComplexType,
+                _ => null,
+            };
+    }
 
     // ------------------------------------------------------------------ shaper building
 
@@ -215,19 +286,8 @@ internal sealed class PlanCompiler
                 capture.Values)
             .Compile(preferInterpretation: !RuntimeFeature.IsDynamicCodeCompiled);
 
-        // values = new object[n]; values[0] = <first value>; ...; return values. (NewArrayInit needs dynamic code.)
         var values = Expression.Variable(typeof(object?[]), "values");
-        var statements = new List<Expression>(capture.Reads.Count + 2)
-        {
-            Expression.Assign(values, Expression.Call(ShaperRuntime.NewValuesMethod, Expression.Constant(capture.Reads.Count))),
-        };
-        for (var i = 0; i < capture.Reads.Count; i++)
-        {
-            statements.Add(Expression.Assign(Expression.ArrayAccess(values, Expression.Constant(i)), capture.Reads[i]));
-        }
-
-        statements.Add(values);
-        return (Expression.Block(typeof(object?[]), [values], statements), finish);
+        return (capture.ReadInto(values, values), finish);
     }
 
     /// <summary>The row values a deferred shaper reads (<see cref="BuildDeferred"/>) and the parameter its client code reads them from.</summary>
@@ -247,6 +307,24 @@ internal sealed class PlanCompiler
         }
 
         public Expression Add(Expression read, Type type) => Expression.Convert(Add(read), type);
+
+        /// <summary>
+        /// <c>values = new object[n]; values[0] = &lt;first value&gt;; ...; return result</c>. (NewArrayInit needs dynamic code.)
+        /// </summary>
+        public Expression ReadInto(ParameterExpression values, Expression result)
+        {
+            var statements = new List<Expression>(Reads.Count + 2)
+            {
+                Expression.Assign(values, Expression.Call(ShaperRuntime.NewValuesMethod, Expression.Constant(Reads.Count))),
+            };
+            for (var i = 0; i < Reads.Count; i++)
+            {
+                statements.Add(Expression.Assign(Expression.ArrayAccess(values, Expression.Constant(i)), Reads[i]));
+            }
+
+            statements.Add(result);
+            return Expression.Block(result.Type, [values], statements);
+        }
     }
 
     private sealed class ShaperBuilder(PlanCompiler compiler, Level level, Capture? capture) : ExpressionVisitor
@@ -256,15 +334,21 @@ internal sealed class PlanCompiler
 
         /// <summary>
         /// Visits a node and notes it when it is client code (QRY-8): the innermost node, since that one has no
-        /// translation, while the code around it may have one. A lambda belongs to the call it is passed to.
+        /// translation, while the code around it may have one. A lambda belongs to the call it is passed to; without one (a
+        /// constructor or initializer takes it), its code that reads the row is noted.
         /// </summary>
         public override Expression? Visit(Expression? node)
         {
             var noted = compiler._clientCode.Count;
+            var delegates = compiler._delegateCode.Count;
             var result = VisitNode(node);
-            if (node is not null && !_inLambda && compiler._clientCode.Count == noted && IsClientCode(node))
+            if (node is not null && !_inLambda && IsClientCode(node))
             {
-                compiler._clientCode.Add(node);
+                compiler._delegateCode.RemoveRange(delegates, compiler._delegateCode.Count - delegates);
+                if (compiler._clientCode.Count == noted)
+                {
+                    compiler._clientCode.Add(node);
+                }
             }
 
             return result;
@@ -347,6 +431,33 @@ internal sealed class PlanCompiler
             }
         }
 
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            var instance = Visit(node.Expression);
+            return OnStruct(instance, node.Expression, node.Update);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var (instance, arguments) = (Visit(node.Object), Visit(node.Arguments));
+            return OnStruct(instance, node.Object, i => node.Update(i, arguments));
+        }
+
+        /// <summary>
+        /// A member of a struct computed from row values, read from a variable: the compiler cannot take the address of an
+        /// expression that may throw, as reading a value does (<c>new TimeSpan(0, o.Minutes, 0).TotalHours</c>).
+        /// </summary>
+        private static Expression OnStruct(Expression? instance, Expression? original, Func<Expression?, Expression> access)
+        {
+            if (instance is null || ReferenceEquals(instance, original) || !instance.Type.IsValueType)
+            {
+                return access(instance);
+            }
+
+            var value = Expression.Variable(instance.Type, "value");
+            return Expression.Block([value], Expression.Assign(value, instance), access(value));
+        }
+
         protected override MemberAssignment VisitMemberAssignment(MemberAssignment node)
         {
             _nameHint = node.Member.Name;
@@ -355,9 +466,33 @@ internal sealed class PlanCompiler
             return result;
         }
 
+        protected override Expression VisitUnary(UnaryExpression node)
+            => node.NodeType == ExpressionType.Quote && capture is null ? WithRowValues(node) : base.VisitUnary(node);
+
+        /// <summary>
+        /// A delegate may run when the reader is at another row or closed, so the values it uses are read with its row and it
+        /// gets them in an array.
+        /// </summary>
+        private Expression WithRowValues(Expression lambda)
+        {
+            var row = new Capture();
+            var client = new ShaperBuilder(compiler, level, row) { _nameHint = _nameHint }.Visit(lambda)!;
+            return row.Reads.Count == 0 ? client : row.ReadInto(row.Values, client);
+        }
+
         protected override Expression VisitLambda<T>(Expression<T> node)
         {
+            if (capture is null)
+            {
+                return WithRowValues(node);
+            }
+
             var outer = _inLambda;
+            if (!outer)
+            {
+                new DelegateCodeFinder(compiler._delegateCode).Visit(node.Body);
+            }
+
             _inLambda = true;
             var result = base.VisitLambda(node);
             _inLambda = outer;
@@ -655,7 +790,7 @@ internal sealed class PlanCompiler
             if (needsMarker)
             {
                 var constant = Sql.ApplyDefaultTypeMapping(Sql.Constant(1));
-                var names = derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.Ordinal);
+                var names = derived.Projections.Select(p => p.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var name = "m";
                 for (var i = 0; !names.Add(name); i++)
                 {
@@ -675,7 +810,7 @@ internal sealed class PlanCompiler
         if (!_split)
         {
             var element = projection;
-            projection = QueryTranslator.MakeNullable(projection);
+            projection = QueryTranslator.MakeNullable(projection, hasMarker: marker is not null);
             if (include is not null && element is EntityBinding source && projection is EntityBinding nullable)
             {
                 // The element may be absent (outer join): so may its joined references.

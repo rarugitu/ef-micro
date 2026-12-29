@@ -160,7 +160,8 @@ internal static class WriteSql
             plan.Table,
             plan.ValueColumns.Select((column, i) => new Query.Sql.ColumnValueSetter(column, new Query.Sql.SqlParameterExpression("p" + (row * perRow + i), plan.Values[i].ClrType, plan.Values[i].TypeMapping))).ToArray(),
             plan.ReturningColumns,
-            plan.HasTriggers)).ToArray();
+            plan.HasTriggers)
+        { KeyColumns = plan.KeyColumns }).ToArray();
         return context.Options.Provider!.UpdateSqlGenerator.GenerateBatch(commands).CommandText;
     }
 
@@ -226,18 +227,18 @@ public class SqlServerWriteSqlTests
     public void Insert_batch_into_table_with_trigger_uses_one_table_variable_per_row()
         => Assert.Equal(
             """
-            DECLARE @inserted0 TABLE ([Id] int, [Summary] nvarchar(max), [RowVersion] binary(8));
+            DECLARE @inserted0 TABLE ([Id] int);
             INSERT INTO [Tickets] ([Title], [IsUrgent])
-            OUTPUT INSERTED.[Id], INSERTED.[Summary], INSERTED.[RowVersion]
+            OUTPUT INSERTED.[Id]
             INTO @inserted0
             VALUES (@p0, @p1);
-            SELECT [t].[Id], [t].[Summary], [t].[RowVersion] FROM @inserted0 AS [t];
-            DECLARE @inserted1 TABLE ([Id] int, [Summary] nvarchar(max), [RowVersion] binary(8));
+            SELECT [t].[Id], [t].[Summary], [t].[RowVersion] FROM [Tickets] AS [t] INNER JOIN @inserted0 AS [i] ON [t].[Id] = [i].[Id];
+            DECLARE @inserted1 TABLE ([Id] int);
             INSERT INTO [Tickets] ([Title], [IsUrgent])
-            OUTPUT INSERTED.[Id], INSERTED.[Summary], INSERTED.[RowVersion]
+            OUTPUT INSERTED.[Id]
             INTO @inserted1
             VALUES (@p2, @p3);
-            SELECT [t].[Id], [t].[Summary], [t].[RowVersion] FROM @inserted1 AS [t];
+            SELECT [t].[Id], [t].[Summary], [t].[RowVersion] FROM [Tickets] AS [t] INNER JOIN @inserted1 AS [i] ON [t].[Id] = [i].[Id];
             """,
             WriteSql.InsertBatch<Ticket>(_db, 2));
 
@@ -279,15 +280,12 @@ public class SqlServerWriteSqlTests
     [Fact]
     [Trait("Requirement", "CON-1")]
     [Trait("Requirement", "WRT-7")]
-    public void Update_with_row_version_on_table_with_trigger_reads_back_through_table_variable()
+    public void Update_with_row_version_on_table_with_trigger_reads_back_from_the_table()
         => Assert.Equal(
             """
-            DECLARE @updated0 TABLE ([Summary] nvarchar(max), [RowVersion] binary(8));
             UPDATE [Tickets] SET [Title] = @p0, [IsUrgent] = @p1
-            OUTPUT INSERTED.[Summary], INSERTED.[RowVersion]
-            INTO @updated0
             WHERE [Id] = @p2 AND [RowVersion] = @p3;
-            SELECT [t].[Summary], [t].[RowVersion] FROM @updated0 AS [t];
+            SELECT [t].[Summary], [t].[RowVersion] FROM [Tickets] AS [t] WHERE @@ROWCOUNT = 1 AND [t].[Id] = @p2;
             """,
             WriteSql.Update<Ticket>(_db));
 
@@ -355,14 +353,14 @@ public class SqlServerWriteSqlTests
         Assert.Equal(
             """
             UPDATE [Notes] SET [TenantId] = @p0, [IsArchived] = @p1, [IsDeleted] = @p2, [Text] = @p3
-            WHERE [Id] = @p4 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            WHERE [Id] = @p4 AND [Notes].[TenantId] = @__ef_filter_TenantId_0 AND [Notes].[IsArchived] = CAST(0 AS bit);
             SELECT @@ROWCOUNT;
             """,
             WriteSql.Update<TenantNote>(_db));
         Assert.Equal(
             """
             DELETE FROM [Notes]
-            WHERE [Id] = @p0 AND [TenantId] = @__ef_filter_TenantId_0 AND [IsArchived] = CAST(0 AS bit);
+            WHERE [Id] = @p0 AND [Notes].[TenantId] = @__ef_filter_TenantId_0 AND [Notes].[IsArchived] = CAST(0 AS bit);
             SELECT @@ROWCOUNT;
             """,
             WriteSql.Delete<TenantNote>(_db));
@@ -513,13 +511,13 @@ public class PostgreSqlWriteSqlTests
         Assert.Equal(
             """
             UPDATE "Notes" SET "TenantId" = @p0, "IsArchived" = @p1, "IsDeleted" = @p2, "Text" = @p3
-            WHERE "Id" = @p4 AND "TenantId" = @__ef_filter_TenantId_0 AND NOT ("IsArchived");
+            WHERE "Id" = @p4 AND "Notes"."TenantId" = @__ef_filter_TenantId_0 AND NOT ("Notes"."IsArchived");
             """,
             WriteSql.Update<TenantNote>(_db));
         Assert.Equal(
             """
             DELETE FROM "Notes"
-            WHERE "Id" = @p0 AND "TenantId" = @__ef_filter_TenantId_0 AND NOT ("IsArchived");
+            WHERE "Id" = @p0 AND "Notes"."TenantId" = @__ef_filter_TenantId_0 AND NOT ("Notes"."IsArchived");
             """,
             WriteSql.Delete<TenantNote>(_db));
     }

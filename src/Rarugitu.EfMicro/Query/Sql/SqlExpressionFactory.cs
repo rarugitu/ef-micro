@@ -93,6 +93,17 @@ public class SqlExpressionFactory
         }
     }
 
+    /// <summary>
+    /// <c>left / right</c>. Integers are divided as integers, but a <c>ulong</c> is stored as a decimal: providers must remove
+    /// the fraction there (see <see cref="IsDecimalInteger"/>).
+    /// </summary>
+    protected internal virtual SqlExpression Divide(SqlExpression left, SqlExpression right, Type resultType)
+        => MakeBinary(SqlBinaryOperator.Divide, left, right, resultType);
+
+    /// <summary>Whether a value is a C# integer stored as a decimal (<c>ulong</c>).</summary>
+    protected static bool IsDecimalInteger(SqlExpression value)
+        => (Nullable.GetUnderlyingType(value.Type) ?? value.Type) == typeof(ulong) && value.TypeMapping?.ProviderClrType == typeof(decimal);
+
     public SqlBinaryExpression Equal(SqlExpression left, SqlExpression right) => MakeBinary(SqlBinaryOperator.Equal, left, right);
 
     public SqlBinaryExpression NotEqual(SqlExpression left, SqlExpression right) => MakeBinary(SqlBinaryOperator.NotEqual, left, right);
@@ -184,8 +195,23 @@ public class SqlExpressionFactory
 
     public LikeExpression Like(SqlExpression match, SqlExpression pattern, SqlExpression? escapeChar = null)
     {
-        var (m, p) = InferPair(match, pattern);
-        return new LikeExpression(m, p, ApplyDefaultTypeMapping(escapeChar), _boolMapping);
+        var mapping = TextArgumentMapping(match.TypeMapping ?? pattern.TypeMapping);
+        var (m, p) = InferPair(ApplyTypeMapping(match, mapping), ApplyTypeMapping(pattern, mapping));
+        return new LikeExpression(m, p, ApplyDefaultTypeMapping(ApplyTypeMapping(escapeChar, mapping)), _boolMapping);
+    }
+
+    /// <summary>
+    /// The mapping of a value used with text of <paramref name="mapping"/> other than in a comparison: a LIKE pattern, the
+    /// argument of a string function, or text joined to it. Providers whose fixed-length types pad values return the
+    /// variable-length type. The default is <paramref name="mapping"/>.
+    /// </summary>
+    protected internal virtual TypeMapping? TextArgumentMapping(TypeMapping? mapping) => mapping;
+
+    /// <summary>Joins two non-null texts: <c>a || b</c>.</summary>
+    protected internal virtual SqlExpression Concat(SqlExpression left, SqlExpression right)
+    {
+        var mapping = TextArgumentMapping(left.TypeMapping ?? right.TypeMapping);
+        return MakeBinary(SqlBinaryOperator.Add, ApplyTypeMapping(left, mapping), ApplyTypeMapping(right, mapping), typeof(string));
     }
 
     public ExistsExpression Exists(SelectExpression subquery) => new(subquery, _boolMapping);

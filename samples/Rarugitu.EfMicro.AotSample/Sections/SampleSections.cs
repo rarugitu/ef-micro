@@ -8,6 +8,7 @@ internal static class SampleSections
         new ModelSection(),
         new ExpressionTreeSection(),
         new QueryStringSection(),
+        new ConstructedRecordSection(),
         new SchemaSection(),
         new InsertSection(),
         new QuerySection(),

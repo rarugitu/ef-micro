@@ -1,6 +1,7 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Npgsql;
+using Rarugitu.EfMicro.IntegrationTests.Fixes.Providers;
 using Rarugitu.EfMicro.IntegrationTests.Infrastructure;
 using Rarugitu.EfMicro.IntegrationTests.Spec.Infrastructure;
 using Testcontainers.PostgreSql;
@@ -9,7 +10,8 @@ namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Types;
 
 /// <summary>
 /// One database per provider with the tables of the "types" fixes (store types, literals and parameters, PostgreSQL
-/// DateTime rules): <see cref="TypesSchema"/>. Shared by every test class of the area.
+/// DateTime rules): <see cref="TypesSchema"/>, and of the provider fixes: <see cref="ProviderSchema"/>. Shared by every test class of
+/// both areas.
 /// </summary>
 public abstract class TypesFixture : IAsyncLifetime
 {
@@ -86,6 +88,7 @@ public sealed class TypesPostgreSqlFixture : TypesFixture
         _dataSource = NpgsqlDataSource.Create(_container.GetConnectionString());
         await using var connection = await _dataSource.OpenConnectionAsync();
         await SpecFixture.RunScriptAsync(connection, TypesSchema.PostgreSql);
+        await SpecFixture.RunScriptAsync(connection, ProviderSchema.PostgreSql);
 
         // The script creates types (citext, an enum): load them, as an application connecting afterwards would.
         await connection.ReloadTypesAsync();
@@ -127,6 +130,7 @@ public sealed class TypesSqlServerFixture : TypesFixture
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await SpecFixture.RunScriptAsync(connection, TypesSchema.SqlServer);
+        await SpecFixture.RunScriptAsync(connection, ProviderSchema.SqlServer);
     }
 
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)

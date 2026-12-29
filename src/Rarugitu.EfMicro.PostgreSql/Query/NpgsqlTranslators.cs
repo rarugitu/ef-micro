@@ -48,6 +48,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             {
                 value = f.RoundHalfToEven(value);
             }
+            else if (valueType == typeof(bool) && target != typeof(int) && target != typeof(bool) && target != typeof(string))
+            {
+                // PostgreSQL casts booleans to integer only.
+                value = f.Convert(value, typeof(int));
+            }
+            else if (target == typeof(bool) && valueType != typeof(bool) && valueType != typeof(string))
+            {
+                // And only integer to boolean.
+                return new SqlBinaryExpression(SqlBinaryOperator.NotEqual, f.ApplyDefaultTypeMapping(value), f.Constant(0, typeof(int)), typeof(bool), f.BoolTypeMapping);
+            }
 
             return f.Convert(value, target);
         }
@@ -75,6 +85,8 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
 
         if (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly))
         {
+            instance = f.ApplyDefaultTypeMapping(instance);
+
             // timestamptz values are read in UTC (the session time zone is irrelevant for DateTime with Kind UTC).
             var source = type == typeof(DateTime) || type == typeof(DateTimeOffset) ? AtUtc(instance) : instance;
             return member.Name switch
@@ -88,7 +100,13 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
                 "Millisecond" => new SqlTemplateExpression("(floor(date_part('millisecond', {0}))::int % 1000)", [source], typeof(int), f.TypeMappingSource.GetMapping(typeof(int))),
                 "DayOfYear" => DatePart("doy", source, f),
                 "DayOfWeek" => new SqlTemplateExpression("date_part('dow', {0})::int", [source], typeof(DayOfWeek), f.TypeMappingSource.GetMapping(typeof(DayOfWeek))),
-                "Date" when type == typeof(DateTime) => new SqlTemplateExpression("date_trunc('day', {0}, 'UTC')", [instance], typeof(DateTime), instance.TypeMapping),
+                // The form with a time zone takes a timestamptz: it would read other types in the time zone of the session.
+                // date_trunc of a date is a timestamptz too, hence the cast.
+                "Date" when type == typeof(DateTime) => new SqlTemplateExpression(
+                    NpgsqlTypeMappingSource.IsTimestampTz(instance.TypeMapping) ? "date_trunc('day', {0}, 'UTC')" : "date_trunc('day', {0}::timestamp)",
+                    [instance],
+                    typeof(DateTime),
+                    instance.TypeMapping),
                 "Date" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("date_trunc('day', {0}, 'UTC')", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
                 "UtcDateTime" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("{0}", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
                 _ => null,
@@ -124,6 +142,7 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             return null;
         }
 
+        instance = f.ApplyDefaultTypeMapping(instance);
         var amount = f.ApplyDefaultTypeMapping(arguments[0] is SqlConstantExpression { Value: double d } && d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue && name != "AddMilliseconds"
             ? f.Constant((int)d, typeof(int))
             : arguments[0]);
@@ -151,7 +170,18 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
                 : null;
         }
 
-        return new SqlTemplateExpression(template, [amount, instance], instance.Type, instance.TypeMapping);
+        var isCalendarUnit = unit is "years" or "months" or "days" && (unit != "days" || amount.Type == typeof(int));
+        if (isCalendarUnit && NpgsqlTypeMappingSource.IsTimestampTz(instance.TypeMapping))
+        {
+            // Days, months and years are counted in the time zone of the session: in UTC here, as in .NET.
+            return NpgsqlSqlExpressionFactory.AddInUtc(instance, amount, "+ make_interval(" + unit + " => {1})");
+        }
+
+        // A date column with a time added has a time.
+        var mapping = type == typeof(DateTime) && !isCalendarUnit && NpgsqlTypeMappingSource.IsDate(instance.TypeMapping)
+            ? NpgsqlDateTimeTypeMapping.AnyKindTimestamp
+            : instance.TypeMapping;
+        return new SqlTemplateExpression(template, [amount, instance], instance.Type, mapping);
     }
 
     private static SqlExpression? TranslateString(SqlExpression? instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
@@ -208,6 +238,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             : f.MakeBinary(SqlBinaryOperator.Add, start, f.Constant(1, typeof(int)), typeof(int));
 
     private static SqlExpression? TranslateMath(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
+    {
+        // floor, round, sqrt, … of a real are double precision, which cannot be read as a float.
+        var result = TranslateMathFunction(name, arguments, returnType, f);
+        return result is SqlFunctionExpression { Name: not ("abs" or "GREATEST" or "LEAST") } or SqlTemplateExpression
+               && result.TypeMapping is { } mapping && mapping.ProviderClrType == typeof(float)
+            ? f.Convert(result, returnType, mapping)
+            : result;
+    }
+
+    private static SqlExpression? TranslateMathFunction(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
     {
         var first = arguments.Count > 0 ? f.ApplyDefaultTypeMapping(arguments[0]) : null;
         switch (name)

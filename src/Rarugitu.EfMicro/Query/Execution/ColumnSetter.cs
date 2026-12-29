@@ -36,7 +36,7 @@ internal abstract class ColumnSetter
 internal sealed class TypedColumnSetter<TDeclaring, TProperty>(Action<TDeclaring, TProperty> setter, int ordinal, bool checkNull) : ColumnSetter
 {
     public override void Set(object instance, DbDataReader reader)
-        => setter((TDeclaring)instance, checkNull && reader.IsDBNull(ordinal) ? default! : TypedReader<TProperty>.Read(reader, ordinal));
+        => setter((TDeclaring)instance, checkNull && reader.IsDBNull(ordinal) ? default! : ColumnReadException.Read<TProperty>(reader, ordinal));
 }
 
 /// <summary>Sets a member of a boxed struct in place through its generated setter.</summary>
@@ -44,5 +44,24 @@ internal sealed class TypedStructColumnSetter<TDeclaring, TProperty>(GeneratedRe
     where TDeclaring : struct
 {
     public override void Set(object instance, DbDataReader reader)
-        => setter(ref Unsafe.Unbox<TDeclaring>(instance), checkNull && reader.IsDBNull(ordinal) ? default! : TypedReader<TProperty>.Read(reader, ordinal));
+        => setter(ref Unsafe.Unbox<TDeclaring>(instance), checkNull && reader.IsDBNull(ordinal) ? default! : ColumnReadException.Read<TProperty>(reader, ordinal));
+}
+
+/// <summary>
+/// The provider's typed getter refused a column: Npgsql throws InvalidCastException for NULL, SqlClient SqlNullValueException,
+/// and a column of another type can overflow. Its own type, so the same exceptions from user code are not taken for it (M-12).
+/// </summary>
+internal sealed class ColumnReadException(Exception inner) : Exception(null, inner)
+{
+    public static T Read<T>(DbDataReader reader, int ordinal)
+    {
+        try
+        {
+            return TypedReader<T>.Read(reader, ordinal);
+        }
+        catch (Exception e) when (e is InvalidCastException or OverflowException or System.Data.SqlTypes.SqlNullValueException)
+        {
+            throw new ColumnReadException(e);
+        }
+    }
 }

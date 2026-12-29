@@ -112,14 +112,13 @@ internal sealed class FilterContextBinder : ExpressionVisitor
 
     /// <summary>
     /// A captured EF Micro query (a field or property chain holding an <see cref="IQueryable"/>, e.g. a closure's
-    /// <c>allowed</c> or the context's <c>Memberships</c>) replaced by its expression, bound in turn; otherwise
-    /// <see langword="null"/>. Queries of other providers are left to the query pipeline.
+    /// <c>allowed</c> or the context's <c>Memberships</c>) or the context's <c>Set&lt;T&gt;()</c>, replaced by its
+    /// expression, bound in turn; otherwise <see langword="null"/>. Queries of other providers are left to the query pipeline.
     /// </summary>
     private Expression? TryInlineQuery(Expression node)
     {
         if (!typeof(IQueryable).IsAssignableFrom(node.Type)
-            || !IsAccessChain(node)
-            || !TryEvaluate(node, out var value)
+            || !(IsSetOfContext(node, out var value) || (IsAccessChain(node) && TryEvaluate(node, out value)))
             || value is not IQueryable { Provider: MicroQueryProvider } query
             || !_inlining.Add(query))
         {
@@ -137,6 +136,24 @@ internal sealed class FilterContextBinder : ExpressionVisitor
         {
             _inlining.Remove(query);
         }
+    }
+
+    /// <summary>Whether <paramref name="node"/> calls <see cref="MicroContext.Set{TEntity}"/> on the context that builds the model.</summary>
+    private bool IsSetOfContext(Expression node, out object? set)
+    {
+        set = null;
+        if (node is not MethodCallExpression { Object: { } target } call
+            || call.Method.DeclaringType != typeof(MicroContext)
+            || call.Method.Name != nameof(MicroContext.Set)
+            || !IsAccessChain(target)
+            || !TryEvaluate(target, out var context)
+            || !ReferenceEquals(context, _context))
+        {
+            return false;
+        }
+
+        set = call.Method.Invoke(_context, null);
+        return true;
     }
 
     /// <summary>
@@ -214,7 +231,7 @@ internal sealed class FilterContextBinder : ExpressionVisitor
             _unbindable = consumer;
             if (value is IQueryable)
             {
-                _hint = $"'{ExpressionPrinter.Print(operand, 100)}' is a query of the context that built the model used as a sequence, so that context would run it: "
+                _hint = $"'{ExpressionPrinter.Print(operand, 100, hideValues: true)}' is a query of the context that built the model used as a sequence, so that context would run it: "
                         + "declare it as IQueryable<T> (not IEnumerable<T>) so it is inlined into the filter as a subquery.";
             }
         }

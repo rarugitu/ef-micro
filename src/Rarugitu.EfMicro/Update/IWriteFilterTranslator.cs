@@ -18,7 +18,7 @@ internal interface IWriteFilterTranslator
 {
     /// <summary>
     /// Translates <paramref name="entityType"/>'s write-applied filters into one predicate over columns of the table
-    /// aliased <paramref name="tableAlias"/> (empty for unqualified columns), or returns <see langword="null"/> when the
+    /// that SQL names <paramref name="tableAlias"/> (its alias, or the table's own name), or returns <see langword="null"/> when the
     /// entity type has none. <paramref name="context"/> is used to evaluate the parameter values of this first call.
     /// </summary>
     WriteFilter? Translate(IEntityType entityType, string tableAlias, MicroContext context);

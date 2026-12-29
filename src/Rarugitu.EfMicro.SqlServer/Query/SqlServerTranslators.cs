@@ -2,6 +2,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Rarugitu.EfMicro.Providers;
 using Rarugitu.EfMicro.Query.Sql;
+using Rarugitu.EfMicro.SqlServer.Storage;
+using Rarugitu.EfMicro.Storage;
 
 namespace Rarugitu.EfMicro.SqlServer.Query;
 
@@ -48,6 +50,11 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             {
                 value = f.RoundHalfToEven(value);
             }
+            else if (target == typeof(decimal) && valueType == typeof(decimal))
+            {
+                // CAST(x AS decimal(18,2)), the type of an unconfigured decimal, would round it.
+                return value;
+            }
 
             return f.Convert(value, target);
         }
@@ -75,21 +82,26 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
         if (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly))
         {
+            instance = f.ApplyDefaultTypeMapping(instance);
+            var withTime = WithTime(instance, "hour", f);
             return member.Name switch
             {
                 "Year" => DatePart("year", instance, f),
                 "Month" => DatePart("month", instance, f),
                 "Day" => DatePart("day", instance, f),
-                "Hour" => DatePart("hour", instance, f),
-                "Minute" => DatePart("minute", instance, f),
-                "Second" => DatePart("second", instance, f),
-                "Millisecond" => DatePart("millisecond", instance, f),
-                "Microsecond" => DatePart("microsecond", instance, f, " % 1000"),
-                "Nanosecond" => DatePart("nanosecond", instance, f, " % 1000"),
+                "Hour" => DatePart("hour", withTime, f),
+                "Minute" => DatePart("minute", withTime, f),
+                "Second" => DatePart("second", withTime, f),
+                "Millisecond" => DatePart("millisecond", withTime, f),
+                "Microsecond" => DatePart("microsecond", withTime, f, " % 1000"),
+                "Nanosecond" => DatePart("nanosecond", withTime, f, " % 1000"),
                 "DayOfYear" => DatePart("dayofyear", instance, f),
                 "DayOfWeek" => new SqlTemplateExpression("(DATEPART(weekday, {0}) + @@DATEFIRST - 1) % 7", [instance], typeof(DayOfWeek), f.TypeMappingSource.GetMapping(typeof(DayOfWeek))),
-                "Date" when type == typeof(DateTime) => new SqlTemplateExpression("CONVERT(date, {0})", [instance], typeof(DateTime), instance.TypeMapping),
-                "Date" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("CONVERT(date, {0})", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
+                "Date" when type == typeof(DateTime) || type == typeof(DateTimeOffset) => new SqlTemplateExpression(
+                    "CONVERT(date, {0})",
+                    [instance],
+                    typeof(DateTime),
+                    type == typeof(DateTime) && StoreTypeName.Parse(instance.TypeMapping!.StoreType).BaseName == "date" ? instance.TypeMapping : SqlServerDateTimeTypeMapping.DatePart),
                 "UtcDateTime" when type == typeof(DateTimeOffset) => new SqlTemplateExpression("CONVERT(datetime2, {0} AT TIME ZONE 'UTC')", [instance], typeof(DateTime), f.TypeMappingSource.GetMapping(typeof(DateTime))),
                 _ => null,
             };
@@ -100,6 +112,29 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
     private static SqlExpression DatePart(string part, SqlExpression instance, SqlExpressionFactory f, string suffix = "")
         => new SqlTemplateExpression("DATEPART(" + part + ", {0})" + suffix, [instance], typeof(int), f.TypeMappingSource.GetMapping(typeof(int)));
+
+    private static readonly SqlServerDateTimeTypeMapping Milliseconds = new("datetime2(3)");
+
+    /// <summary>
+    /// <paramref name="instance"/> in a type that has <paramref name="part"/>, cast only when its own type does not:
+    /// <c>DATEADD</c> and <c>DATEPART</c> reject time parts of a <c>date</c>, and <c>DATEADD</c> returns the type of its argument,
+    /// which cuts seconds from a <c>smalldatetime</c> and milliseconds from a <c>datetime2(0)</c>, and rounds those of a
+    /// <c>datetime</c> to 1/300 seconds (cast with the 3 digits it is read with).
+    /// </summary>
+    private static SqlExpression WithTime(SqlExpression instance, string part, SqlExpressionFactory f)
+    {
+        var type = Nullable.GetUnderlyingType(instance.Type) ?? instance.Type;
+        var name = StoreTypeName.Parse(instance.TypeMapping!.StoreType);
+        var hasPart = name.BaseName switch
+        {
+            "date" => type != typeof(DateTime) || part is "year" or "month" or "day",
+            "smalldatetime" => part is not ("second" or "millisecond"),
+            "datetime" => part != "millisecond",
+            "datetime2" or "datetimeoffset" or "time" => part != "millisecond" || !(name.Size < 3),
+            _ => true,
+        };
+        return hasPart ? instance : f.Convert(instance, instance.Type, name.BaseName == "datetime" ? Milliseconds : f.TypeMappingSource.GetMapping(type));
+    }
 
     private static SqlExpression? TranslateDateAdd(SqlExpression instance, string name, IReadOnlyList<SqlExpression> arguments, SqlExpressionFactory f)
     {
@@ -131,8 +166,10 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             SqlConstantExpression { Value: double d } when d == Math.Floor(d) && Math.Abs(d) <= int.MaxValue => f.Constant((int)d, typeof(int)),
             _ => null,
         };
+        instance = f.ApplyDefaultTypeMapping(instance);
         if (amount is not null)
         {
+            instance = WithTime(instance, part, f);
             return new SqlTemplateExpression("DATEADD(" + part + ", {0}, {1})", [f.ApplyDefaultTypeMapping(amount), instance], instance.Type, instance.TypeMapping);
         }
 
@@ -149,6 +186,7 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             _ => null,
         };
         var whole = "DATEADD(" + part + ", CAST({0} AS int), {1})";
+        instance = WithTime(instance, millisecondsPerUnit is null ? part : "millisecond", f);
         return millisecondsPerUnit is null
             ? new SqlTemplateExpression(whole, [value, instance], instance.Type, instance.TypeMapping)
             : new SqlTemplateExpression(
@@ -174,7 +212,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             };
         }
 
-        var mapping = instance.TypeMapping;
+        // The type of the arguments and the result: never char(n), which pads its values.
+        var mapping = SqlServerSqlExpressionFactory.VariableLength(instance.TypeMapping);
         switch (name)
         {
             case nameof(string.ToUpper) or nameof(string.ToUpperInvariant) when arguments.Count == 0:
@@ -191,7 +230,8 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             case nameof(string.TrimEnd) when arguments.Count == 0:
                 return f.Function("RTRIM", [instance], typeof(string), mapping);
             case nameof(string.Substring) when arguments.Count == 1:
-                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), f.Function("LEN", [instance], typeof(int))], typeof(string), mapping);
+                // Up to the end: DATALENGTH (bytes) is at least the number of characters, while LEN ignores trailing blanks.
+                return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), f.Function("DATALENGTH", [instance], typeof(int))], typeof(string), mapping);
             case nameof(string.Substring) when arguments.Count == 2:
                 return f.Function("SUBSTRING", [instance, PlusOne(arguments[0], f), arguments[1]], typeof(string), mapping);
             case nameof(string.Replace) when arguments.Count == 2 && arguments[0].Type == typeof(string):
@@ -236,6 +276,15 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
     private static SqlExpression? TranslateMath(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
     {
+        // The functions return a float for a real and an int for a smallint, which cannot be read as the C# type.
+        var result = TranslateMathFunction(name, arguments, returnType, f);
+        return result is SqlFunctionExpression { TypeMapping: { } mapping } && (mapping.ProviderClrType == typeof(float) || mapping.ProviderClrType == typeof(short))
+            ? f.Convert(result, returnType, mapping)
+            : result;
+    }
+
+    private static SqlExpression? TranslateMathFunction(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
+    {
         var first = arguments.Count > 0 ? f.ApplyDefaultTypeMapping(arguments[0]) : null;
         switch (name)
         {
@@ -246,9 +295,9 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
             case nameof(Math.Ceiling) when arguments.Count == 1:
                 return f.Function("CEILING", [first!], returnType, first!.TypeMapping);
             case nameof(Math.Round) when arguments.Count == 1:
-                return f.Function("ROUND", [first!, f.Constant(0, typeof(int))], returnType, first!.TypeMapping);
+                return f.RoundToWhole(first!);
             case nameof(Math.Round) when arguments.Count == 2 && arguments[1].Type == typeof(int):
-                return f.Function("ROUND", [first!, arguments[1]], returnType, first!.TypeMapping);
+                return f.Function("ROUND", [SqlServerSqlExpressionFactory.Widen(first!), arguments[1]], returnType, first!.TypeMapping);
             case nameof(Math.Truncate) when arguments.Count == 1:
                 return f.Function("ROUND", [first!, f.Constant(0, typeof(int)), f.Constant(1, typeof(int))], returnType, first!.TypeMapping);
             case nameof(Math.Max) or nameof(Math.Min) when arguments.Count == 2:

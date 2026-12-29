@@ -43,6 +43,7 @@ public class PropertyBuilder<TProperty>
     /// </summary>
     public virtual PropertyBuilder<TProperty> HasConversion<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TConversion>()
     {
+        Property.IsConversionConfigured = true;
         if (typeof(ValueConverter).IsAssignableFrom(typeof(TConversion)))
         {
             Property.ConfiguredConverter = (ValueConverter)Activator.CreateInstance(typeof(TConversion))!;
@@ -57,10 +58,11 @@ public class PropertyBuilder<TProperty>
         return this;
     }
 
-    /// <summary>Uses <paramref name="converter"/>; <see langword="null"/> removes a configured converter (VAL-3).</summary>
+    /// <summary>Uses <paramref name="converter"/>; <see langword="null"/> removes a configured converter, also one from <c>ConfigureConventions</c> (VAL-3).</summary>
     public virtual PropertyBuilder<TProperty> HasConversion(ValueConverter? converter)
     {
         Property.ConfiguredConverter = converter;
+        Property.IsConversionConfigured = true;
         Property.ConversionError = null;
         return this;
     }

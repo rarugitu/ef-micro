@@ -22,9 +22,9 @@ internal sealed class RuntimeParameter(string name, Func<MicroContext, IReadOnly
 /// <summary>State shared by the translators while compiling one query.</summary>
 internal sealed class QueryCompilationContext(ContextServices services)
 {
-    private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usedAliases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IQueryFilter> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<string> _filterNamesInQuery = new(StringComparer.Ordinal);
     private int _filterParameterCount;
     private int _constantParameterCount;
@@ -60,6 +60,12 @@ internal sealed class QueryCompilationContext(ContextServices services)
 
     /// <summary>Parameters computed per execution, by name.</summary>
     public Dictionary<string, RuntimeParameter> RuntimeParameters { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Keeps <paramref name="name"/> from being generated as an alias, because SQL already uses it for a table (compared
+    /// without case, as SQL Server usually compares identifiers).
+    /// </summary>
+    public void ReserveTableAlias(string name) => _usedAliases.Add(name);
 
     /// <summary>Creates a unique table alias from the first letter of the entity type name, like EF (<c>c</c>, <c>c0</c>, ...).</summary>
     public string CreateTableAlias(string name)
@@ -147,8 +153,25 @@ internal sealed class QueryCompilationContext(ContextServices services)
         return lambda;
     }
 
-    /// <summary>Guards against filters that (through navigations) end up filtering their own entity type.</summary>
-    public bool TryEnterFilter(IEntityType entityType) => _filtersInProgress.Add(entityType);
+    /// <summary>
+    /// Guards against a filter that ends up filtering its own rows (through a navigation, a query of its entity type, or
+    /// another entity type's filter): <see langword="false"/> when <paramref name="filter"/> is being translated already.
+    /// Per filter, not per entity type, so the entity type's other filters (the tenant's) still apply inside it. The
+    /// nesting is finite, because each level adds a filter.
+    /// </summary>
+    public bool TryEnterFilter(IQueryFilter filter)
+    {
+        if (_filtersInProgress.Add(filter))
+        {
+            return true;
+        }
 
-    public void ExitFilter(IEntityType entityType) => _filtersInProgress.Remove(entityType);
+        FiltersLeftOut++;
+        return false;
+    }
+
+    /// <summary>How often <see cref="TryEnterFilter"/> left out a filter so far.</summary>
+    public int FiltersLeftOut { get; private set; }
+
+    public void ExitFilter(IQueryFilter filter) => _filtersInProgress.Remove(filter);
 }

@@ -270,12 +270,12 @@ public class SqlServerSqlTests
 
         Assert.Equal(
             """
-            DECLARE @inserted0 TABLE ([Id] int, [Version] binary(8));
+            DECLARE @inserted0 TABLE ([Id] int);
             INSERT INTO [Audited] ([Name])
-            OUTPUT INSERTED.[Id], INSERTED.[Version]
+            OUTPUT INSERTED.[Id]
             INTO @inserted0
             VALUES (@p0);
-            SELECT [t].[Id], [t].[Version] FROM @inserted0 AS [t];
+            SELECT [t].[Id], [t].[Version] FROM [Audited] AS [t] INNER JOIN @inserted0 AS [i] ON [t].[Id] = [i].[Id];
             """,
             db.InsertSql<Audited>());
     }

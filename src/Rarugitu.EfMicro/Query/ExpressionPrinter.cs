@@ -17,7 +17,7 @@ internal static class ExpressionPrinter
 {
     /// <summary>
     /// The text of <paramref name="expression"/> for logs: constants that could be user data print as <c>'?'</c>, like the
-    /// values of parameters (DIA-1, QRY-9).
+    /// values of parameters (DIA-1, QRY-9), objects as <c>value(Type)</c>.
     /// </summary>
     public static string PrintForLog(Expression? expression) => Print(expression, hideValues: true);
 
@@ -58,10 +58,23 @@ internal static class ExpressionPrinter
         private const string Hidden = "'?'";
 
         protected override Expression VisitConstant(ConstantExpression node)
-            => ConstantParameterizer.CanCarryUserData(node.Value) ? Expression.Parameter(node.Type, Hidden) : node;
+            => node.Value switch
+            {
+                System.Reflection.MemberInfo => node,
+                { } value when !ConstantParameterizer.CanCarryUserData(value) => node,
+                null => node,
+                ValueType or string or byte[] => Expression.Parameter(node.Type, Hidden),
+                // As the BCL prints a closure; other objects could show their contents (records do).
+                { } value => Expression.Parameter(node.Type, $"value({value.GetType()})"),
+            };
 
         protected override Expression VisitExtension(Expression node)
-            => node is ScalarBinding scalar ? new ScalarBinding(new SqlValueHider().Visit(scalar.Sql), scalar.Type) : node;
+            => node switch
+            {
+                ScalarBinding scalar => new ScalarBinding(new SqlValueHider().Visit(scalar.Sql), scalar.Type),
+                ExecuteDeleteExpression or ExecuteUpdateExpression => base.VisitExtension(node),
+                _ => node,
+            };
 
         private sealed class SqlValueHider : SqlExpressionVisitor
         {

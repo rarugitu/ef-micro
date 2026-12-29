@@ -56,6 +56,12 @@ internal sealed class EntityBinding : BindingExpression
     /// <summary>Reference navigations already joined for this binding.</summary>
     public Dictionary<INavigation, EntityBinding> JoinedReferences { get; init; } = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>
+    /// For a joined reference: whether a filter was left out of the join because it was being translated (FLT-2). Such a
+    /// join serves that filter only (<see cref="DropReferencesWithoutAllFilters"/>).
+    /// </summary>
+    public bool LacksFilters { get; set; }
+
     /// <summary>Navigations to load with the entity (REL-3).</summary>
     public IncludeNode Includes { get; init; } = new(null);
 
@@ -71,6 +77,25 @@ internal sealed class EntityBinding : BindingExpression
 
     public EntityBinding WithOwner(ShapedQuery owner)
         => ReferenceEquals(owner, Owner) ? this : new(EntityType, Columns, IsNullable, owner) { Includes = Includes, JoinedReferences = JoinedReferences };
+
+    /// <summary>
+    /// Forgets the references joined without all their filters, so the query joins them again with the filters instead of
+    /// reading rows that these hide.
+    /// </summary>
+    public void DropReferencesWithoutAllFilters()
+    {
+        foreach (var (navigation, joined) in JoinedReferences)
+        {
+            if (joined.LacksFilters)
+            {
+                JoinedReferences.Remove(navigation);
+            }
+            else
+            {
+                joined.DropReferencesWithoutAllFilters();
+            }
+        }
+    }
 
     public override string ToString() => $"Entity<{EntityType.DisplayName}>";
 }
@@ -109,6 +134,15 @@ internal sealed class GroupingBinding(Expression key, Expression element, Type t
 
     /// <summary>The projection of each element (over the source rows, before grouping).</summary>
     public Expression Element { get; } = element;
+
+    /// <summary>The elements are entities and each is in the group once, so Distinct changes nothing.</summary>
+    public bool HasDistinctElements { get; init; }
+
+    /// <summary>
+    /// A value of the grouped rows that is never NULL. Inside a subquery <c>COUNT(*)</c> counts the subquery's own rows;
+    /// counting this value counts the group, as it names a column of the grouped query.
+    /// </summary>
+    public SqlExpression? RowMarker { get; init; }
 
     public override Type Type { get; } = type;
 }
