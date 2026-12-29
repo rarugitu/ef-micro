@@ -965,7 +965,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
         catch (Exception e)
         {
-            if (CommandCancellation.Explain(e, operation, cancellationToken) is { } canceled)
+            if (CommandCancellation.Explain(e, operation, context.Options.Provider!, cancellationToken) is { } canceled)
             {
                 throw canceled;
             }

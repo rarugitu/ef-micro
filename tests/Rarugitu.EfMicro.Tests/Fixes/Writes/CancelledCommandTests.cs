@@ -1,3 +1,6 @@
+using System.Data.Common;
+using System.Reflection;
+using Microsoft.Data.SqlClient;
 using Npgsql;
 
 namespace Rarugitu.EfMicro.Tests.Fixes.Writes;
@@ -52,7 +55,73 @@ public sealed class CancelledCommandTests
         Assert.Contains("UseTransaction", error.Message, StringComparison.Ordinal);
     }
 
-    private static WritesUnitContext Context(Action onExecute)
+    public static TheoryData<string, string> OtherErrors
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var operation in new[] { "ToList", "Insert", "Update", "ExecuteDelete" })
+            {
+                foreach (var error in new[] { "unique (PostgreSQL)", "timeout (PostgreSQL)", "unique (SQL Server)", "timeout (SQL Server)" })
+                {
+                    data.Add(operation, error);
+                }
+            }
+
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherErrors))]
+    public async Task An_error_with_another_cause_is_kept_when_the_token_is_cancelled_too(string operation, string kind)
+    {
+        using var cancellation = new CancellationTokenSource();
+        DbException driverError = kind switch
+        {
+            "unique (PostgreSQL)" => new PostgresException("duplicate key", "ERROR", "ERROR", "23505"),
+            "timeout (PostgreSQL)" => new NpgsqlException("Exception while reading from stream", new TimeoutException()),
+            "unique (SQL Server)" => SqlError(2627),
+            _ => SqlError(-2),
+        };
+        using var db = Context(
+            () =>
+            {
+                cancellation.Cancel();
+                throw driverError;
+            },
+            sqlServer: driverError is SqlException);
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => RunAsync(db, operation, cancellation.Token));
+
+        Assert.Same(driverError, operation == "ToList" ? error : Assert.IsType<MicroUpdateException>(error).InnerException);
+    }
+
+    [Fact]
+    public async Task A_cancellation_reported_by_SQL_Server_is_an_OperationCanceledException()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var db = Context(() =>
+        {
+            cancellation.Cancel();
+            throw SqlError(0);
+        });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => RunAsync(db, "ToList", cancellation.Token));
+    }
+
+    /// <summary>SqlClient has no public way to create its exception.</summary>
+    private static SqlException SqlError(int number)
+    {
+        const BindingFlags Internal = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+        var errors = (SqlErrorCollection)Activator.CreateInstance(typeof(SqlErrorCollection), nonPublic: true)!;
+        var error = typeof(SqlError).GetConstructor(Internal, [typeof(int), typeof(byte), typeof(byte), typeof(string), typeof(string), typeof(string), typeof(int), typeof(Exception)])!
+            .Invoke([number, (byte)0, (byte)11, "server", "message", "procedure", 1, null]);
+        typeof(SqlErrorCollection).GetMethod("Add", Internal)!.Invoke(errors, [error]);
+        return (SqlException)typeof(SqlException).GetMethod("CreateException", Internal, [typeof(SqlErrorCollection), typeof(string)])!.Invoke(null, [errors, "16.0"])!;
+    }
+
+    private static WritesUnitContext Context(Action onExecute, bool sqlServer = true)
     {
         // An open connection of the caller, on which SQL Server commands can miss their transaction.
         var connection = new WritesFakeConnection
@@ -74,7 +143,7 @@ public sealed class CancelledCommandTests
             },
         };
         connection.Open();
-        return WritesUnitContext.Create(connection, sqlServer: true);
+        return WritesUnitContext.Create(connection, sqlServer);
     }
 
     private static Task RunAsync(WritesUnitContext db, string operation, CancellationToken token)

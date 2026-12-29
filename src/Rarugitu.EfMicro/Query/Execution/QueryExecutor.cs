@@ -169,7 +169,7 @@ internal static class QueryExecutor
         {
             if (plan.Mode == ShapingMode.Simple)
             {
-                while (await CommandCancellation.ReadRowAsync(reader, cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     var item = (T)plan.Complete(shaper, plan.Shaper(shaper, reader))!;
@@ -181,7 +181,7 @@ internal static class QueryExecutor
             else
             {
                 var coordinator = new SingleQueryCoordinator(plan, shaper);
-                while (await CommandCancellation.ReadRowAsync(reader, cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     if (coordinator.ProcessRow(reader, out var completed))
@@ -206,7 +206,7 @@ internal static class QueryExecutor
         {
             try
             {
-                await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+                await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -347,7 +347,7 @@ internal static class QueryExecutor
             diagnostics.ReaderOpened();
             try
             {
-                while (await CommandCancellation.ReadRowAsync(reader, cancellationToken).ConfigureAwait(false))
+                while (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     if (i == 0)
@@ -364,7 +364,7 @@ internal static class QueryExecutor
             {
                 try
                 {
-                    await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -503,13 +503,13 @@ internal static class QueryExecutor
             diagnostics.ReaderOpened();
             try
             {
-                if (await CommandCancellation.ReadRowAsync(reader, cancellationToken).ConfigureAwait(false))
+                if (await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                 {
                     rows++;
                     first = plan.Complete(shaper, plan.Shaper(shaper, reader));
                     found = true;
                     if (plan.Cardinality is ResultCardinality.Single or ResultCardinality.SingleOrDefault
-                        && await CommandCancellation.ReadRowAsync(reader, cancellationToken).ConfigureAwait(false))
+                        && await CommandCancellation.ReadRowAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false))
                     {
                         rows++;
                         _ = plan.Shaper(shaper, reader);
@@ -521,7 +521,7 @@ internal static class QueryExecutor
             {
                 try
                 {
-                    await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, lease.Provider, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {

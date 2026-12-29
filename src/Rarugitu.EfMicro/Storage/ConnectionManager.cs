@@ -663,7 +663,7 @@ internal sealed class ConnectionLease : IDisposable, IAsyncDisposable
     /// <see langword="null"/>. Costs nothing until a command fails.
     /// </summary>
     public Exception? ExplainCommandError(Exception exception, string operation, CancellationToken cancellationToken = default)
-        => CommandCancellation.Explain(exception, operation, cancellationToken) is { } canceled
+        => CommandCancellation.Explain(exception, operation, Provider, cancellationToken) is { } canceled
             ? canceled
             : exception is InvalidOperationException
            && _kind == LeaseKind.Shared

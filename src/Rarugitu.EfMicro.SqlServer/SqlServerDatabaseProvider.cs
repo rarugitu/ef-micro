@@ -134,6 +134,16 @@ public sealed class SqlServerDatabaseProvider : DatabaseProvider
             : base.GetErrorCode(exception);
 
     /// <summary>
+    /// SqlClient reports a cancellation with different errors, depending on the moment. So the errors that are never one are
+    /// listed: a command timeout (-2), violated constraints (515, 547, 2601, 2627), a deadlock (1205), a lock timeout (1222), an
+    /// update conflict (3960) and values that do not convert or fit (220, 241, 242, 245, 2628, 8114, 8115, 8134, 8152).
+    /// </summary>
+    public override bool MayBeCancellation(DbException exception)
+        => exception is SqlException sqlException
+            ? sqlException.Number is not (-2 or 220 or 241 or 242 or 245 or 515 or 547 or 1205 or 1222 or 2601 or 2627 or 2628 or 3960 or 8114 or 8115 or 8134 or 8152)
+            : base.MayBeCancellation(exception);
+
+    /// <summary>
     /// Error 515 ("Cannot insert the value NULL into column 'X', table '…'"); the column is read from the message, so it is
     /// empty when the server's language words it differently.
     /// </summary>
