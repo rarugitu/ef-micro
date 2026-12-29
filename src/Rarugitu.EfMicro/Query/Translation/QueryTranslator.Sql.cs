@@ -1486,8 +1486,9 @@ internal sealed partial class QueryTranslator
                 break;
             case (NewExpression or MemberInitExpression, NewExpression or MemberInitExpression):
             {
-                var leftParts = Flatten(TranslateProjection(left), origin, forDistinct: true);
-                var rightParts = Flatten(TranslateProjection(right), origin, forDistinct: true);
+                var leftProjection = TranslateProjection(left);
+                var leftParts = Flatten(leftProjection, origin, forDistinct: true);
+                var rightParts = Flatten(AlignMembers(leftProjection, TranslateProjection(right), origin), origin, forDistinct: true);
                 if (leftParts.Count != rightParts.Count)
                 {
                     throw TranslationErrors.Untranslatable(origin, "the compared values do not have the same shape.");

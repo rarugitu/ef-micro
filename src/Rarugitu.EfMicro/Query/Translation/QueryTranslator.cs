@@ -711,7 +711,7 @@ internal sealed partial class QueryTranslator
     private SqlExpression? JoinKeyPredicate(Expression outerKey, Expression innerKey, Expression origin)
     {
         var outerParts = JoinKeyParts(outerKey, origin).ToList();
-        var innerParts = JoinKeyParts(innerKey, origin).ToList();
+        var innerParts = JoinKeyParts(AlignMembers(outerKey, innerKey, origin), origin).ToList();
         if (outerParts.Count != innerParts.Count)
         {
             throw TranslationErrors.Untranslatable(origin, "the join keys do not have the same shape.");
@@ -1022,6 +1022,7 @@ internal sealed partial class QueryTranslator
 
         var operand1 = PrepareSetOperand(source1);
         var operand2 = PrepareSetOperand(source2);
+        operand2.Projection = AlignMembers(operand1.Projection, operand2.Projection, call);
         var parts1 = Flatten(operand1.Projection, call, forDistinct: true);
         var parts2 = Flatten(operand2.Projection, call, forDistinct: true);
         if (parts1.Count != parts2.Count)
@@ -1058,6 +1059,51 @@ internal sealed partial class QueryTranslator
         result.Projection = RemapFlattened(operand1.Projection, columns, result);
         result.Identifier = type == SetOperationType.Concat ? null : columns;
         return result;
+    }
+
+    /// <summary>
+    /// <paramref name="other"/> with the members of its object initializers in the order of <paramref name="shape"/>: the
+    /// values of the two are paired by position (<see cref="Flatten"/>), but C# lets each side write them in any order.
+    /// </summary>
+    private static Expression AlignMembers(Expression shape, Expression other, Expression origin)
+    {
+        switch (shape, other)
+        {
+            case (NewExpression a, NewExpression b) when a.Type == b.Type:
+                if (a.Constructor != b.Constructor)
+                {
+                    throw TranslationErrors.Untranslatable(origin, "both sides must use the same constructor.");
+                }
+
+                return b.Update(b.Arguments.Select((argument, i) => AlignMembers(a.Arguments[i], argument, origin)).ToArray());
+
+            case (MemberInitExpression a, MemberInitExpression b):
+            {
+                var bindings = new List<MemberBinding>(b.Bindings.Count);
+                foreach (var binding in a.Bindings)
+                {
+                    if (b.Bindings.FirstOrDefault(x => SameMember(x.Member, binding.Member)) is not { } match)
+                    {
+                        break;
+                    }
+
+                    bindings.Add(binding is MemberAssignment x && match is MemberAssignment y ? y.Update(AlignMembers(x.Expression, y.Expression, origin)) : match);
+                }
+
+                if (bindings.Count != a.Bindings.Count || bindings.Count != b.Bindings.Count)
+                {
+                    throw TranslationErrors.Untranslatable(origin, "both sides must set the same members in their object initializers.");
+                }
+
+                return b.Update((NewExpression)AlignMembers(a.NewExpression, b.NewExpression, origin), bindings);
+            }
+
+            case (ConditionalExpression a, ConditionalExpression b) when IsOptionalElement(a, out _) && IsOptionalElement(b, out _):
+                return b.Update(b.Test, AlignMembers(a.IfTrue, b.IfTrue, origin), b.IfFalse);
+
+            default:
+                return other;
+        }
     }
 
     private static bool SameIncludes(IncludeNode a, IncludeNode b)
