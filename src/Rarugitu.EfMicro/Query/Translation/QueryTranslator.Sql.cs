@@ -2398,7 +2398,7 @@ internal sealed partial class QueryTranslator
 
             case QueryParameterExpression parameter:
             {
-                var itemSql = Sql.ApplyDefaultTypeMapping(TranslateSql(item));
+                var itemSql = Sql.ApplyDefaultTypeMapping(AsValue(TranslateSql(item)));
                 var elementParameter = Sql.Parameter(parameter.Name, itemSql.Type, itemSql.TypeMapping, isNullable: false);
                 return Sql.In(itemSql, elementParameter);
             }
@@ -2427,7 +2427,7 @@ internal sealed partial class QueryTranslator
 
     private SqlExpression ContainsValues(List<object?> values, Expression item)
     {
-        var itemSql = TranslateSql(item);
+        var itemSql = AsValue(TranslateSql(item));
         var hasNull = values.RemoveAll(v => v is null) > 0;
         SqlExpression result = values.Count == 0
             ? new SqlConstantExpression(false, typeof(bool), Sql.BoolTypeMapping)

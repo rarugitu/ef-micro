@@ -26,6 +26,19 @@ public abstract class ConditionInListTests(TypesFixture fixture) : ProviderTestB
         await SameIdsAsync(r => list.Contains(new[] { 1, 2 }.Contains(r.Id)));
     }
 
+    [Theory]
+    [MemberData(nameof(Lists))]
+    public async Task A_comparison_with_null_is_a_false_item(bool[] list)
+    {
+        await SameIdsAsync(r => list.Contains(r.N > 2));
+        await SameIdsAsync(r => !list.Contains(r.N > 2));
+        await SameIdsAsync(r => list.Contains(r.A && r.C == false));
+        await SameIdsAsync(r => list.Contains(r.Code.StartsWith("k") || r.N == 3));
+        await SameIdsAsync(r => new[] { false }.Contains(r.N > 2));
+        await SameIdsAsync(r => !new[] { false }.Contains(r.N > 2));
+        await SameAsync(r => list.Contains(r.N > 2));
+    }
+
     [Fact]
     public async Task A_nullable_condition_is_one_item()
     {
