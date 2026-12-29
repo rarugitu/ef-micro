@@ -82,6 +82,9 @@ internal sealed class InsertPlan(
     /// <summary>Whether some property gets a client-generated value (a version 7 Guid, MAP-10).</summary>
     public bool HasClientGeneratedValues { get; } = values.Any(v => v.IsClientGenerated);
 
+    /// <summary>Whether a value converter runs on what the insert reads back: it can throw after the insert succeeded.</summary>
+    public bool ReadsConvertedValues { get; } = returning.Any(p => p.TypeMapping.Converter is not null);
+
     /// <summary>
     /// Whether each INSERT without read-back is followed by a <c>SELECT</c> of its row count (SQL Server), read instead of
     /// the ADO.NET rows-affected value (W-13).
@@ -151,6 +154,9 @@ internal sealed class KeyedWritePlan
 
     /// <summary>Store-generated values read back after an update (computed columns, row version).</summary>
     public required IReadOnlyList<IProperty> Returning { get; init; }
+
+    /// <summary>Whether a value converter runs on what the update reads back: it can throw after the update succeeded.</summary>
+    public required bool ReadsConvertedValues { get; init; }
 
     /// <summary>The version counter incremented on the entity after a successful update (CON-2).</summary>
     public required IProperty? VersionCounter { get; init; }

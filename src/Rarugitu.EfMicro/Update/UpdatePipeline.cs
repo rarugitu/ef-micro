@@ -32,7 +32,12 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
     // ------------------------------------------------------------------ insert (WRT-1, WRT-2)
 
-    public async Task InsertAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+    public Task InsertAsync<TEntity>(MicroContext context, TEntity entity, CancellationToken cancellationToken)
+        where TEntity : class
+        => InsertAsync(context, entity, null, cancellationToken);
+
+    // rangeOffset: 0 for a range of one entity, null for InsertAsync (see ExecuteInsertAsync).
+    private async Task InsertAsync<TEntity>(MicroContext context, TEntity entity, int? rangeOffset, CancellationToken cancellationToken)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(entity);
@@ -44,14 +49,14 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         await using var lease = await context.Connections.LeaseAsync(cancellationToken).ConfigureAwait(false);
 
         // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
-        await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, "InsertAsync", cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText), context.Options.Provider!.CommandTimeout);
+        await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken).ConfigureAwait(false);
+        await using var command = lease.CreateCommand(savepoint.Wrap(plan.Sql.CommandText, plan.ReadsConvertedValues), context.Options.Provider!.CommandTimeout);
         AddInsertParameters(command, plan, values, 0);
 
         var generated = plan.Returning.Count == 0 ? [] : new object?[plan.Returning.Count];
         try
         {
-            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, null, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
+            await ExecuteInsertAsync(context, lease, plans.EntityType, plan, command, [entity], generated, rangeOffset, new CommandInfo("INSERT", plan.Table.Name), cancellationToken, savepoint)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -60,7 +65,6 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             throw;
         }
 
-        await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
         lease.Complete();
         WriteBack(plan.Returning, entity, generated, 0);
     }
@@ -85,7 +89,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         if (list.Count == 1)
         {
-            await InsertAsync(context, list[0], cancellationToken).ConfigureAwait(false);
+            await InsertAsync(context, list[0], 0, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -126,7 +130,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
                     .ConfigureAwait(false);
             }
 
-            await atomic.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await CommitAsync(context, atomic, plans.EntityType, null, "inserting", "InsertRangeAsync", cancellationToken).ConfigureAwait(false);
             lease.Complete();
         }
 
@@ -177,6 +181,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             {
                 current = 0;
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                statementSavepoint?.Executed();
                 var count = plan.Returning.Count;
                 for (var row = 0; row < entities.Count; row++)
                 {
@@ -219,6 +224,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
         catch (Exception e)
         {
+            // Before the hooks: one that throws must not hide that the savepoint has to undo the write.
+            statementSavepoint?.Fail(e);
             await scope.FailAsync(e).ConfigureAwait(false);
             if (lease.ExplainCommandError(e, rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken) is { } explained)
             {
@@ -245,7 +252,8 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         // hook that throws does not undo it (on PostgreSQL the savepoint is already released by the command itself).
         if (statementSavepoint is not null)
         {
-            await statementSavepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await CommitAsync(context, statementSavepoint, entityType, entities[0], "inserting", rangeOffset is null ? "InsertAsync" : "InsertRangeAsync", cancellationToken)
+                .ConfigureAwait(false);
         }
 
         await scope.CompleteAsync(rows, cancellationToken).ConfigureAwait(false);
@@ -534,6 +542,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             ParameterPrefix = ParameterPrefix,
             Filter = filter,
             Returning = returning,
+            ReadsConvertedValues = returning.Any(p => p.TypeMapping.Converter is not null),
             VersionCounter = versionCounter,
             SelectsRowCount = returning.Count == 0 && services.Provider.UpdateSqlGenerator.SelectsRowCount(command),
             ReadsBackSeparately = returning.Count > 0 && services.Provider.UpdateSqlGenerator.ReadsBackSeparately(command),
@@ -604,7 +613,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
 
         // In a transaction a savepoint undoes a failed write, so the transaction stays usable (TX-1, also on PostgreSQL).
         await using var savepoint = await lease.BeginStatementSavepointAsync(plan.ReadsBackSeparately, "UpdateAsync", cancellationToken).ConfigureAwait(false);
-        await using var command = lease.CreateCommand(savepoint.Wrap(sql.CommandText), context.Options.Provider!.CommandTimeout);
+        await using var command = lease.CreateCommand(savepoint.Wrap(sql.CommandText, plan.ReadsConvertedValues), context.Options.Provider!.CommandTimeout);
         for (var i = 0; i < entityValues.Length; i++)
         {
             var parameter = plan.EntityParameters[i];
@@ -625,6 +634,7 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
             if (plan.Returning.Count > 0)
             {
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                savepoint.Executed();
                 rows = 0;
                 if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
@@ -665,7 +675,15 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         // reports a conflict, so the write must not stay.
         if (rows != 0 || !plan.ReadsBackSeparately)
         {
-            await savepoint.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await CommitAsync(
+                    context,
+                    savepoint,
+                    entityType,
+                    entity,
+                    plan.Operation == "DELETE" ? "deleting" : "updating",
+                    plan.Operation == "DELETE" ? "DeleteAsync" : "UpdateAsync",
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         lease.Complete();
@@ -929,6 +947,36 @@ internal sealed class UpdatePipeline(ContextServices services) : IUpdatePipeline
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>Commits a write. A constraint the database checks at the commit fails like any other error of the write.</summary>
+    private static async ValueTask CommitAsync(
+        MicroContext context,
+        AtomicWrite write,
+        IEntityType entityType,
+        object? entity,
+        string verb,
+        string operation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            if (CommandCancellation.Explain(e, operation, cancellationToken) is { } canceled)
+            {
+                throw canceled;
+            }
+
+            if (Wrap(e, entityType, entity, verb, context.Options.IsSensitiveDataLoggingEnabled) is { } wrapped)
+            {
+                throw wrapped;
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Wraps provider errors in <see cref="MicroUpdateException"/> with the inner exception preserved.</summary>

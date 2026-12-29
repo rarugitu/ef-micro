@@ -953,7 +953,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
     /// <summary>
     /// Nothing to do (no transaction, an ambient one, or no savepoint support). Shared by every operation on every
-    /// thread, so it never changes: <see cref="Fail"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
+    /// thread, so it never changes: <see cref="Fail"/>, <see cref="Executed"/>, <see cref="CommitAsync"/> and <see cref="DisposeAsync"/> ignore it.
     /// </summary>
     internal static readonly AtomicWrite None = new(null, null, AtomicWriteKind.None);
 
@@ -961,6 +961,8 @@ internal sealed class AtomicWrite : IAsyncDisposable
     private readonly DbTransaction? _transaction;
     private readonly AtomicWriteKind _kind;
     private bool _completed;
+    private bool _releasesLater;
+    private bool _executed;
     private Exception? _failure;
 
     internal AtomicWrite(ConnectionLease? lease, DbTransaction? transaction, AtomicWriteKind kind)
@@ -978,7 +980,12 @@ internal sealed class AtomicWrite : IAsyncDisposable
     }
 
     /// <summary>The command text to send: for <see cref="AtomicWriteKind.SavepointInCommand"/> between <c>SAVEPOINT</c> and <c>RELEASE SAVEPOINT</c>.</summary>
-    public string Wrap(string commandText)
+    /// <param name="commandText">The write.</param>
+    /// <param name="releaseLater">
+    /// Whether the call can still fail after the command succeeded (a value converter runs on what it returned). The
+    /// savepoint must survive the command then, so <see cref="CommitAsync"/> releases it, with one more round trip.
+    /// </param>
+    public string Wrap(string commandText, bool releaseLater = false)
     {
         if (_kind != AtomicWriteKind.SavepointInCommand)
         {
@@ -986,7 +993,21 @@ internal sealed class AtomicWrite : IAsyncDisposable
         }
 
         var provider = _lease!.Provider;
-        return provider.CreateSavepointSql(SavepointName) + "\n" + commandText + "\n" + provider.ReleaseSavepointSql(SavepointName);
+        var wrapped = provider.CreateSavepointSql(SavepointName) + "\n" + commandText;
+        _releasesLater = releaseLater;
+        return releaseLater ? wrapped : wrapped + "\n" + provider.ReleaseSavepointSql(SavepointName);
+    }
+
+    /// <summary>
+    /// Records that the wrapped command ran without a database error. Whatever fails from now on is not one, but the
+    /// savepoint exists if it was not released by the command.
+    /// </summary>
+    public void Executed()
+    {
+        if (_kind != AtomicWriteKind.None)
+        {
+            _executed = true;
+        }
     }
 
     /// <summary>
@@ -1031,6 +1052,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
             case AtomicWriteKind.Savepoint:
                 await _transaction!.ReleaseAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
                 break;
+            case AtomicWriteKind.SavepointInCommand when _releasesLater:
             case AtomicWriteKind.SavepointStatements:
                 // SQL Server has no release statement: its savepoints end with the transaction.
                 if (_lease!.Provider.ReleaseSavepointSql(SavepointName) is { Length: > 0 } release)
@@ -1087,7 +1109,7 @@ internal sealed class AtomicWrite : IAsyncDisposable
                 }
 
                 break;
-            case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure):
+            case AtomicWriteKind.SavepointInCommand when ReachedDatabase(_failure) || (_releasesLater && _executed):
             case AtomicWriteKind.SavepointStatements:
                 var provider = _lease!.Provider;
                 try

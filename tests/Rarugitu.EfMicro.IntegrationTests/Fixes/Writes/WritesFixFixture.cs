@@ -220,6 +220,13 @@ public abstract class WritesFixFixture : IAsyncLifetime
         CREATE TABLE "W" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."Doc" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
         CREATE TABLE wfs."w" ("Id" integer PRIMARY KEY, "TenantId" integer NULL, "Text" text NOT NULL);
+        -- FailedWriteTests: a generated value the model cannot read, and errors found at once and at the commit.
+        CREATE TABLE "WfxKinds" ("Id" integer PRIMARY KEY, "Name" text NOT NULL UNIQUE, "Kind" text NOT NULL DEFAULT 'Unknown to the model');
+        CREATE TABLE "WfxNodes" (
+            "Id" integer PRIMARY KEY,
+            "ParentId" integer NULL REFERENCES "WfxNodes" ("Id") DEFERRABLE INITIALLY DEFERRED,
+            "NextId" integer NULL REFERENCES "WfxNodes" ("Id")
+        );
         -- CancelledQueryTests: cross-joined with itself.
         CREATE TABLE "WfxSeeds" ("Id" integer PRIMARY KEY, "Text" text NOT NULL, "ParentId" integer NULL);
         INSERT INTO "WfxSeeds" VALUES (1, 'seed 1', 1), (2, 'seed 2', 1), (3, 'seed 3', 2), (4, 'seed 4', 2), (5, 'seed 5', 3), (6, 'seed 6', 3), (7, 'seed 7', 4), (8, 'seed 8', 4);
@@ -375,6 +382,9 @@ public abstract class WritesFixFixture : IAsyncLifetime
         CREATE TABLE [w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[Doc] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
         CREATE TABLE [wfs].[w] ([Id] int NOT NULL PRIMARY KEY, [TenantId] int NULL, [Text] nvarchar(200) NOT NULL);
+        -- FailedWriteTests: a generated value the model cannot read, and errors found at once and at the commit.
+        CREATE TABLE [WfxKinds] ([Id] int NOT NULL PRIMARY KEY, [Name] nvarchar(200) NOT NULL UNIQUE, [Kind] nvarchar(40) NOT NULL DEFAULT 'Unknown to the model');
+        CREATE TABLE [WfxNodes] ([Id] int NOT NULL PRIMARY KEY, [ParentId] int NULL REFERENCES [WfxNodes] ([Id]), [NextId] int NULL REFERENCES [WfxNodes] ([Id]));
         -- CancelledQueryTests: cross-joined with itself.
         CREATE TABLE [WfxSeeds] ([Id] int NOT NULL PRIMARY KEY, [Text] nvarchar(200) NOT NULL, [ParentId] int NULL);
         INSERT INTO [WfxSeeds] VALUES (1, 'seed 1', 1), (2, 'seed 2', 1), (3, 'seed 3', 2), (4, 'seed 4', 2), (5, 'seed 5', 3), (6, 'seed 6', 3), (7, 'seed 7', 4), (8, 'seed 8', 4);
