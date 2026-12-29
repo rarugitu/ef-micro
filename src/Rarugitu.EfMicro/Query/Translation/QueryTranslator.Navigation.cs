@@ -49,33 +49,28 @@ internal sealed partial class QueryTranslator
 
     /// <summary>
     /// Translates the active filters of <paramref name="binding"/>'s entity type over its columns. Captured context
-    /// members become runtime parameters evaluated against the executing context (FLT-3).
+    /// members become runtime parameters evaluated against the executing context (FLT-3). Inside a filter that queries its
+    /// own entity type, that filter alone is left out.
     /// </summary>
     internal SqlExpression? TranslateFilters(EntityBinding binding, Func<IQueryFilter, bool>? include = null)
     {
-        var entityType = binding.EntityType;
         SqlExpression? predicate = null;
-        if (!_context.TryEnterFilter(entityType))
+        foreach (var filter in _context.ActiveFilters(binding.EntityType))
         {
-            return null;
-        }
-
-        try
-        {
-            foreach (var filter in _context.ActiveFilters(entityType))
+            if ((include is not null && !include(filter)) || !_context.TryEnterFilter(filter))
             {
-                if (include is not null && !include(filter))
-                {
-                    continue;
-                }
+                continue;
+            }
 
+            try
+            {
                 var lambda = _context.GetParameterizedFilter(filter);
                 predicate = Sql.AndAlsoOptional(predicate, TranslatePredicate(Bind(lambda, binding)));
             }
-        }
-        finally
-        {
-            _context.ExitFilter(entityType);
+            finally
+            {
+                _context.ExitFilter(filter);
+            }
         }
 
         return predicate;

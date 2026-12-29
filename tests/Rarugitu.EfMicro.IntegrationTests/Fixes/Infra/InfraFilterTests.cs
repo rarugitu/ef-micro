@@ -58,6 +58,22 @@ public abstract class InfraFilterTests(InfraFixture fixture)
             }
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_filter_that_queries_its_own_entity_type_keeps_the_tenant_filter_inside(bool navigation)
+    {
+        await using InfraDocDb db = navigation
+            ? new InfraParentNavigationDb(fixture.Options<InfraParentNavigationDb>()) { TenantId = 1 }
+            : new InfraParentSetDb(fixture.Options<InfraParentSetDb>()) { TenantId = 1 };
+
+        // The public parent of document 2 belongs to tenant 2.
+        Assert.Equal([1, 4, 5], await db.Docs.OrderBy(d => d.Id).Select(d => d.Id).ToListAsync(Ct));
+        Assert.Equal([1, 2, 4, 5], await db.Docs.IgnoreQueryFilters(["Parent"]).OrderBy(d => d.Id).Select(d => d.Id).ToListAsync(Ct));
+        await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
+        Assert.Equal(3, await db.Docs.ExecuteDeleteAsync(Ct));
+    }
 }
 
 [Collection(PostgreSqlInfraCollection.Name)]
@@ -125,5 +141,29 @@ public sealed class InfraEnumFilterDb(MicroContextOptions<InfraEnumFilterDb> opt
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.Entity<InfraDoc>().HasQueryFilter("Status", Filter(), applyToWrites: true);
+    }
+}
+
+/// <summary>A document is visible with a public parent; the parent is found with a query of the same entity type.</summary>
+public sealed class InfraParentSetDb(MicroContextOptions<InfraParentSetDb> options) : InfraDocDb(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<InfraDoc>()
+            .HasQueryFilter("Parent", d => d.ParentId == null || Docs.Any(p => p.Id == d.ParentId && p.Status == InfraStatus.Public))
+            .HasQueryFilter("Tenant", d => d.TenantId == TenantId);
+    }
+}
+
+/// <summary>The same through a navigation.</summary>
+public sealed class InfraParentNavigationDb(MicroContextOptions<InfraParentNavigationDb> options) : InfraDocDb(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<InfraDoc>()
+            .HasQueryFilter("Parent", d => d.ParentId == null || d.Parent!.Status == InfraStatus.Public)
+            .HasQueryFilter("Tenant", d => d.TenantId == TenantId);
     }
 }

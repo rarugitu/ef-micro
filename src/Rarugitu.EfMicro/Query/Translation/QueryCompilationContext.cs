@@ -24,7 +24,7 @@ internal sealed class QueryCompilationContext(ContextServices services)
 {
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<IQueryFilter, LambdaExpression> _filters = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<IEntityType> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IQueryFilter> _filtersInProgress = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<string> _filterNamesInQuery = new(StringComparer.Ordinal);
     private int _filterParameterCount;
     private int _constantParameterCount;
@@ -147,8 +147,13 @@ internal sealed class QueryCompilationContext(ContextServices services)
         return lambda;
     }
 
-    /// <summary>Guards against filters that (through navigations) end up filtering their own entity type.</summary>
-    public bool TryEnterFilter(IEntityType entityType) => _filtersInProgress.Add(entityType);
+    /// <summary>
+    /// Guards against a filter that ends up filtering its own rows (through a navigation, a query of its entity type, or
+    /// another entity type's filter): <see langword="false"/> when <paramref name="filter"/> is being translated already.
+    /// Per filter, not per entity type, so the entity type's other filters (the tenant's) still apply inside it. The
+    /// nesting is finite, because each level adds a filter.
+    /// </summary>
+    public bool TryEnterFilter(IQueryFilter filter) => _filtersInProgress.Add(filter);
 
-    public void ExitFilter(IEntityType entityType) => _filtersInProgress.Remove(entityType);
+    public void ExitFilter(IQueryFilter filter) => _filtersInProgress.Remove(filter);
 }
