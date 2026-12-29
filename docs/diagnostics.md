@@ -167,7 +167,7 @@ To allow it instead:
 
 At run time the project property is the switch `Rarugitu.EfMicro.AllowClientEvaluation` in the application's `runtimeconfig.json`, so the application's project decides, also for queries in its libraries. `options.AllowClientEvaluation(false)` turns it off for one context.
 
-The build must see the call of `AllowClientEvaluation()`: in the query itself or on the local variable that holds it. It doesn't look into a helper method that calls it.
+The build must see the call of `AllowClientEvaluation()`: in the query itself or on the local variable that holds it, also when `?:`, `??` or `switch` chooses the query. It doesn't look into a helper method that calls it.
 
 `#pragma warning disable EFM1012`, `NoWarn` and `.editorconfig` silence only the build. They leave no trace in the compiled code, so the query still throws unless one of the three above allows it.
 
@@ -177,7 +177,7 @@ Not reported, because nothing is computed for each row on the client:
 - code that does not depend on a row (`Format(5)`, `DateTime.Now`): it runs once, before the query, and its value is sent as a parameter;
 - code whose value the rest of the query does not read.
 
-**The run time checks every query**, before any SQL is sent, because the build can't see everything: expressions held in variables, methods that return an `IQueryable`, `Ignore()` and value converters, computed properties of types from other assemblies, and members that only one provider translates (such as `TrimStart('a')`, which SQL Server lacks). Delegates are the exception: `Where(isLarge)` is LINQ to Objects, which EF Micro never sees, so only the build reports it. A condition, sort key or group aggregate without a translation always throws, whatever is allowed.
+**The run time checks every query**, before any SQL is sent, because the build can't see everything: expressions held in variables, methods that take or return an `IQueryable`, `Ignore()` and value converters, computed properties of types from other assemblies, and members that only one provider translates (such as `TrimStart('a')`, which SQL Server lacks). Delegates are the exception: `Where(isLarge)` is LINQ to Objects, which EF Micro never sees, so only the build reports it. A condition, sort key or group aggregate without a translation always throws, whatever is allowed.
 
 When allowed client code runs, warning 20500 (`Rarugitu.EfMicro.Query.ClientEvaluationWarning`) gives the code and the number of rows the database returned for it. Text, date, `Guid` and `decimal` literals in the code show as `'?'`, like parameter values. The warning is logged once per query shape and logger factory, and again each time the number of rows has grown tenfold, so a query that runs often does not flood the log.
 

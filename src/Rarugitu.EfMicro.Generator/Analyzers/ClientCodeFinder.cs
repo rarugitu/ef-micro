@@ -13,8 +13,14 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
     /// parameter.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// What is read of the whole query's results follows from its uses. A use that could read any part of them, such as a
+    /// method that takes the query, counts as reading nothing: the run-time check finds what it needs.
+    /// </para>
+    /// <para>
     /// Only results can be computed on the client: a condition or sort key without a translation is a translation error in
     /// any case, so those lambdas are left to the run-time error.
+    /// </para>
     /// </remarks>
     internal sealed class ClientCodeFinder
     {
@@ -23,7 +29,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         private readonly HashSet<ISymbol> _rows = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, Usage> _usages = new(SymbolEqualityComparer.Default);
         private readonly HashSet<SyntaxNode> _reported = new();
-        private HashSet<ITypeSymbol> _created = new(SymbolEqualityComparer.Default);
+        private HashSet<ITypeSymbol>? _created;
 
         public ClientCodeFinder(QueryOperations queries, Action<IOperation> report)
         {
@@ -47,35 +53,55 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
         public void VisitQuery(IInvocationOperation last)
         {
             var usage = ResultUsage(last, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
-            _created = new HashSet<ITypeSymbol>(
-                last.Descendants().OfType<IObjectCreationOperation>().Select(c => c.Type).OfType<ITypeSymbol>(),
-                SymbolEqualityComparer.Default);
+            _created = _queries.CreatedTypes(last);
             VisitOperators(Operators(last, out _), usage, last: null);
         }
 
-        /// <summary>What is read of the query's results: everything, or what the queries built from its local variable read.</summary>
-        private Usage ResultUsage(IInvocationOperation last, HashSet<ISymbol> locals)
+        /// <summary>
+        /// What surely is read of a query's results: everything where the query runs or is returned, or what the queries built
+        /// from it or from its variable read.
+        /// </summary>
+        private Usage ResultUsage(IOperation query, HashSet<ISymbol> variables)
         {
-            if (QueryOperations.AssignedLocal(last) is not { } local)
+            if (_queries.QueryFrom(query) is { } last)
             {
-                return Usage.All;
+                return new ClientCodeFinder(_queries, _ => { }).VisitOperators(Operators(last, out _), ResultUsage(last, variables), last: null);
             }
 
             var usage = new Usage();
-            if (locals.Add(local))
+            if (_queries.IsInsideQuery(query))
             {
-                foreach (var use in QueryOperations.Uses(local, last))
-                {
-                    if (_queries.QueryFrom(use) is not { } query)
-                    {
-                        return Usage.All;
-                    }
-
-                    usage.Add(new ClientCodeFinder(_queries, _ => { }).VisitOperators(Operators(query, out _), ResultUsage(query, locals), last: null));
-                }
+                return usage;
             }
 
-            return usage;
+            if (query is IInvocationOperation && !QueryAnalyzer.IsQueryable(query.Type))
+            {
+                // The operator runs the query.
+                return Usage.All;
+            }
+
+            if (QueryOperations.AssignedVariable(query) is { } variable)
+            {
+                if (variables.Add(variable))
+                {
+                    foreach (var use in QueryOperations.Uses(variable, query))
+                    {
+                        usage.Add(ResultUsage(use, variables));
+                    }
+                }
+
+                return usage;
+            }
+
+            return QueryOperations.User(query) switch
+            {
+                IReturnOperation or IForEachLoopOperation => Usage.All,
+
+                // A sequence can only be enumerated, but an operator of another query may not read every member.
+                IArgumentOperation { Parameter: { } parameter, Parent: var call } when Translations.IsSequence(parameter.Type) && !QueryAnalyzer.IsQueryable(parameter.Type)
+                    => call is IInvocationOperation @operator && _queries.IsQueryOperator(@operator) ? usage : Usage.All,
+                _ => usage,
+            };
         }
 
         /// <summary>The operators of a query from the last to the first, and what the first one is applied to.</summary>
@@ -206,6 +232,9 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 case IConversionOperation or ITranslatedQueryOperation:
                     return Visit(operation.ChildOperations.FirstOrDefault(), usage);
 
+                case IBinaryOperation binary when NullTested(binary) is { } tested:
+                    return Visit(tested, Usage.IsNull);
+
                 case IBinaryOperation binary:
                     return ReportUnless(Translations.MayTranslate(binary), binary, VisitAll(binary.ChildOperations));
 
@@ -234,6 +263,10 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
                 case IArrayCreationOperation { Initializer: { } elements }:
                     return VisitAll(elements.ElementValues);
+
+                // The compiler does not remove the other branch from an expression tree, but the translator does.
+                case IConditionalOperation { Condition.ConstantValue: { HasValue: true, Value: bool condition } } conditional:
+                    return Visit(condition ? conditional.WhenTrue : conditional.WhenFalse, usage);
 
                 case IConditionalOperation conditional:
                     return Visit(conditional.Condition, Usage.All) | Visit(conditional.WhenTrue, usage) | Visit(conditional.WhenFalse, usage);
@@ -343,8 +376,20 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
             // A settable property with [NotMapped] has a value where the query creates the object.
             var isTranslated = Translations.MayTranslate(symbol, receiver)
-                               && (!Translations.IsUnmapped(symbol, receiver) || (symbol.SetMethod is not null && _created.Contains(receiver)));
+                               && (!Translations.IsUnmapped(symbol, receiver) || (symbol.SetMethod is not null && _created?.Contains(receiver) != false));
             return ReportUnless(isTranslated, property, Visit(instance, Usage.Of(symbol.Name, usage)));
+        }
+
+        /// <summary>The object that is compared with <see langword="null"/>, or <see langword="null"/>. A scalar value has to be computed for that.</summary>
+        private static IOperation? NullTested(IBinaryOperation binary)
+        {
+            var tested = IsNull(binary.RightOperand) ? binary.LeftOperand : IsNull(binary.LeftOperand) ? binary.RightOperand : null;
+            return binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && binary.OperatorMethod is null
+                   && QueryOperations.Unwrap(tested) is { Type: { } type } && !Translations.IsScalar(type) && !Translations.IsByteArray(type)
+                ? tested
+                : null;
+
+            static bool IsNull(IOperation operand) => QueryOperations.Unwrap(operand) is { ConstantValue: { HasValue: true, Value: null } };
         }
 
         /// <summary>LINQ inside a projection: over rows (a navigation, another set, a group) or over a local collection.</summary>
@@ -524,10 +569,14 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             public static readonly Usage None = new();
             public static readonly Usage All = new() { _isAll = true };
 
+            /// <summary>Only whether the value is <see langword="null"/>.</summary>
+            public static readonly Usage IsNull = new() { _isNullTest = true };
+
             private bool _isAll;
+            private bool _isNullTest;
             private Dictionary<string, Usage>? _members;
 
-            public bool IsNone => !_isAll && _members is null;
+            public bool IsNone => !_isAll && !_isNullTest && _members is null;
 
             /// <summary>A value of which the member <paramref name="name"/> is read.</summary>
             public static Usage Of(string name, Usage usage)
@@ -543,6 +592,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             public void Add(Usage other)
             {
                 _isAll |= other._isAll;
+                _isNullTest |= other._isNullTest;
                 if (other._members is not null)
                 {
                     foreach (var member in other._members)
