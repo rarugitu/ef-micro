@@ -1966,6 +1966,11 @@ internal sealed partial class QueryTranslator
             return TranslateSql(ownText);
         }
 
+        if (method.DeclaringType == typeof(Convert) && method.Name == nameof(Convert.ToString) && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(bool))
+        {
+            return ToDisplayText(TranslateSql(call.Arguments[0]), call);
+        }
+
         // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
         if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is not null
             && UnwrapObjectConversion(call.Object) is var target

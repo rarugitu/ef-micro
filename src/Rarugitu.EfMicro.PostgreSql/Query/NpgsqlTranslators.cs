@@ -48,6 +48,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
             {
                 value = f.RoundHalfToEven(value);
             }
+            else if (valueType == typeof(bool) && target != typeof(int) && target != typeof(bool) && target != typeof(string))
+            {
+                // PostgreSQL casts booleans to integer only.
+                value = f.Convert(value, typeof(int));
+            }
+            else if (target == typeof(bool) && valueType != typeof(bool) && valueType != typeof(string))
+            {
+                // And only integer to boolean.
+                return new SqlBinaryExpression(SqlBinaryOperator.NotEqual, f.ApplyDefaultTypeMapping(value), f.Constant(0, typeof(int)), typeof(bool), f.BoolTypeMapping);
+            }
 
             return f.Convert(value, target);
         }
