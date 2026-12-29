@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Model;
 
 /// <summary>
@@ -82,21 +84,31 @@ public abstract class SmallModelIssueRoundTripTests(ModelFixture fixture)
         Assert.True((await db.Rows.SingleAsync(r => r.Marker == on, Ct)).Active);
     }
 
-    [Fact]
-    public async Task An_exception_from_a_setter_does_not_construct_the_entity_twice()
+    /// <summary>InvalidCastException and OverflowException are also what a provider throws for a column it cannot read as the property's type.</summary>
+    [Theory]
+    [InlineData("invalid", typeof(InvalidOperationException))]
+    [InlineData("cast", typeof(InvalidCastException))]
+    [InlineData("overflow", typeof(OverflowException))]
+    public async Task An_exception_from_user_code_does_not_construct_the_entity_twice(string failure, Type exception)
     {
         var id = Convert.ToInt32(await fixture.ScalarAsync(
             fixture.IsSqlServer
-                ? "INSERT INTO [mf_people] ([First], [Last]) OUTPUT INSERTED.[Id] VALUES ('boom', 'x')"
-                : "INSERT INTO \"mf_people\" (\"First\", \"Last\") VALUES ('boom', 'x') RETURNING \"Id\"",
+                ? $"INSERT INTO [mf_people] ([First], [Last]) OUTPUT INSERTED.[Id] VALUES ('{failure}', 'x')"
+                : $"INSERT INTO \"mf_people\" (\"First\", \"Last\") VALUES ('{failure}', 'x') RETURNING \"Id\"",
             Ct));
         await using var db = new MfFragilePeopleDb(fixture.Options<MfFragilePeopleDb>());
-        var before = MfFragilePerson.Constructed;
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => db.People.Where(p => p.Id == id).ToListAsync(Ct));
+        MfFragile.Constructed.Value = new StrongBox<int>();
+        var error = await Assert.ThrowsAsync(exception, () => db.People.Where(p => p.Id == id).ToListAsync(Ct));
 
-        Assert.Equal("MfFragilePerson: boom", error.Message);
-        Assert.Equal(1, MfFragilePerson.Constructed - before);
+        Assert.Equal("MfFragile: " + failure, error.Message);
+        Assert.Equal(1, MfFragile.Constructed.Value.Value);
+
+        MfFragile.Constructed.Value = new StrongBox<int>();
+        error = await Assert.ThrowsAsync(exception, () => db.Constructed.Where(p => p.Id == id).ToListAsync(Ct));
+
+        Assert.Equal("MfFragile: " + failure, error.Message);
+        Assert.Equal(1, MfFragile.Constructed.Value.Value);
     }
 }
 
@@ -132,26 +144,54 @@ public sealed class MfStrictNoteDb(MicroContextOptions<MfStrictNoteDb> options) 
         => modelBuilder.Entity<MfStrictNoteRow>().ToTable("mf_flags");
 }
 
-/// <summary>A setter that throws for one value, and a constructor that counts its calls.</summary>
+internal static class MfFragile
+{
+    /// <summary>The constructor calls of the current test only: the providers' tests run at the same time.</summary>
+    public static readonly AsyncLocal<StrongBox<int>?> Constructed = new();
+
+    public static string Check(string value)
+        => value switch
+        {
+            "invalid" => throw new InvalidOperationException("MfFragile: " + value),
+            "cast" => throw new InvalidCastException("MfFragile: " + value),
+            "overflow" => throw new OverflowException("MfFragile: " + value),
+            _ => value,
+        };
+}
+
+/// <summary>A setter that throws for some values, and a constructor that counts its calls.</summary>
 public class MfFragilePerson
 {
-    private static int _constructed;
     private string _first = "";
 
     public MfFragilePerson()
     {
-        Interlocked.Increment(ref _constructed);
+        MfFragile.Constructed.Value!.Value++;
     }
-
-    public static int Constructed => Volatile.Read(ref _constructed);
 
     public int Id { get; set; }
 
     public string First
     {
         get => _first;
-        set => _first = value == "boom" ? throw new InvalidOperationException("MfFragilePerson: boom") : value;
+        set => _first = MfFragile.Check(value);
     }
+
+    public string Last { get; set; } = "";
+}
+
+/// <summary>A constructor that counts its calls and throws for some values.</summary>
+public class MfFragileConstructor
+{
+    public MfFragileConstructor(string first)
+    {
+        MfFragile.Constructed.Value!.Value++;
+        First = MfFragile.Check(first);
+    }
+
+    public int Id { get; set; }
+
+    public string First { get; }
 
     public string Last { get; set; } = "";
 }
@@ -160,6 +200,11 @@ public sealed class MfFragilePeopleDb(MicroContextOptions<MfFragilePeopleDb> opt
 {
     public MicroSet<MfFragilePerson> People { get; set; } = null!;
 
+    public MicroSet<MfFragileConstructor> Constructed { get; set; } = null!;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
-        => modelBuilder.Entity<MfFragilePerson>().ToTable("mf_people");
+    {
+        modelBuilder.Entity<MfFragilePerson>().ToTable("mf_people");
+        modelBuilder.Entity<MfFragileConstructor>().ToTable("mf_people");
+    }
 }

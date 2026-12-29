@@ -57,11 +57,9 @@ internal sealed class EntityMaterializer
             {
                 return fast.Create(reader);
             }
-            catch (Exception e) when (e is InvalidCastException or OverflowException or System.Data.SqlTypes.SqlNullValueException)
+            catch (ColumnReadException)
             {
-                // The provider's typed getter refused a column (Npgsql throws InvalidCastException for NULL, SqlClient
-                // SqlNullValueException; a column of another type can overflow): re-read the row with the checked path,
-                // which reports the column and the property.
+                // Re-read the row with the checked path, which reports the column and the property.
             }
         }
 
