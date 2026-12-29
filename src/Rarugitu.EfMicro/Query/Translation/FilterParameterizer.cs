@@ -42,8 +42,9 @@ internal sealed class FilterParameterizer : ExpressionVisitor
             return base.Visit(node);
         }
 
-        if (node is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert
-            && (Nullable.GetUnderlyingType(convert.Type) == convert.Operand.Type || convert.Operand.Type.IsEnum))
+        // As in a query: a (nullable) enum stays an enum, so the value goes through the column's converter.
+        if (node is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
+            && ParameterExtractor.IsTransparentConversion(convert))
         {
             return convert.Update(Visit(convert.Operand)!);
         }

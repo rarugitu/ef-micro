@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Infra;
 
 /// <summary>
@@ -27,6 +29,33 @@ public abstract class InfraFilterTests(InfraFixture fixture)
             await using var transaction = await other.BeginTransactionAsync(cancellationToken: Ct);
             Assert.Equal(4, await query.ExecuteDeleteAsync(Ct));
             Assert.Equal([3, 6], await other.Docs.OrderBy(d => d.Id).Select(d => d.Id).ToListAsync(Ct));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(InfraStatus.Secret)]
+    public async Task A_filter_on_an_enum_compares_what_the_column_stores(InfraStatus? hidden)
+    {
+        for (var shape = 0; shape < InfraEnumFilterDb.Shapes; shape++)
+        {
+            await using var db = new InfraEnumFilterDb(fixture.Options<InfraEnumFilterDb>()) { Shape = shape, Optional = hidden, Plain = hidden ?? InfraStatus.Open };
+            var visible = InfraSeed.Docs.Where(db.Filter().Compile()).Select(d => d.Id).ToList();
+
+            Assert.Equal(visible, await db.Docs.OrderBy(d => d.Id).Select(d => d.Id).ToListAsync(Ct));
+
+            await using var transaction = await db.BeginTransactionAsync(cancellationToken: Ct);
+            foreach (var doc in InfraSeed.Docs)
+            {
+                if (visible.Contains(doc.Id))
+                {
+                    await db.Docs.UpdateAsync(doc, Ct);
+                }
+                else
+                {
+                    await Assert.ThrowsAsync<MicroConcurrencyException>(() => db.Docs.UpdateAsync(doc, Ct));
+                }
+            }
         }
     }
 }
@@ -67,4 +96,34 @@ public sealed class InfraVisitorDb(MicroContextOptions<InfraVisitorDb> options) 
     public int TenantId { get; set; }
 
     public IQueryable<InfraDoc> MineOf(InfraDocDb other) => other.Docs.Where(d => d.TenantId == TenantId);
+}
+
+/// <summary>One filter with a comparison per <see cref="Shape"/>, applied to entity writes too.</summary>
+public sealed class InfraEnumFilterDb(MicroContextOptions<InfraEnumFilterDb> options) : InfraDocDb(options)
+{
+    public const int Shapes = 10;
+
+    public int Shape { get; set; }
+
+    public InfraStatus? Optional { get; set; }
+
+    public InfraStatus Plain { get; set; }
+
+    public Expression<Func<InfraDoc, bool>> Filter()
+        => d => (Shape != 0 || d.Status != Optional)
+                && (Shape != 1 || d.Status == Optional)
+                && (Shape != 2 || d.Status != Plain)
+                && (Shape != 3 || d.Status == Plain)
+                && (Shape != 4 || d.Level != Optional)
+                && (Shape != 5 || d.Level == Optional)
+                && (Shape != 6 || d.Level != Plain)
+                && (Shape != 7 || d.Level == Plain)
+                && (Shape != 8 || d.OptionalStatus != Optional)
+                && (Shape != 9 || d.OptionalStatus == Optional);
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<InfraDoc>().HasQueryFilter("Status", Filter(), applyToWrites: true);
+    }
 }
