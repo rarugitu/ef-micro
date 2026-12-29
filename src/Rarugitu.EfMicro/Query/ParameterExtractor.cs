@@ -6,7 +6,8 @@ namespace Rarugitu.EfMicro.Query;
 /// <summary>
 /// Step 1 of the pipeline (ARCHITECTURE.md §6, QRY-9): replaces every evaluatable subtree (closure fields, locals,
 /// method calls that depend on neither query roots nor lambda parameters) with a <see cref="QueryParameterExpression"/>
-/// and collects the values. Literal constants stay constants. A captured context keeps its own values: only query filters
+/// and collects the values. Literal constants stay constants, except lists, whose contents can change
+/// while the plan is cached. A captured context keeps its own values: only query filters
 /// are rebound to the executing context (FLT-3, <see cref="Translation.FilterParameterizer"/>). Captured queryables are inlined. Query roots lose their context
 /// instance (cached expressions hold none); a root or captured query of another context instance is rejected (A-5).
 /// </summary>
@@ -109,6 +110,12 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
     }
 
+    /// <summary>
+    /// A list in the tree (<c>Expression.Constant(list)</c>, <c>list.AsQueryable()</c>) is a value: as a part of the plan, its
+    /// values at that time would be used for good.
+    /// </summary>
+    protected override Expression VisitConstant(ConstantExpression node) => IsList(node.Value) ? Evaluate(node) : node;
+
     /// <summary>The constructor of a member-init expression must stay a <see cref="NewExpression"/>: only its arguments are visited.</summary>
     protected override Expression VisitMemberInit(MemberInitExpression node)
     {
@@ -140,6 +147,12 @@ internal sealed class ParameterExtractor : ExpressionVisitor
             var name = $"__p_{NextIndex}";
             _values[name] = count.Value;
             return node.Update(null, [source, new QueryParameterExpression(name, typeof(int))]);
+        }
+
+        if (node.Method.DeclaringType == typeof(MicroQueryableExtensions) && node.Method.Name == nameof(MicroQueryableExtensions.IgnoreQueryFilters))
+        {
+            // The filter names are part of the query's shape.
+            return node.Update(null, [Visit(node.Arguments[0])!, .. node.Arguments.Skip(1)]);
         }
 
         if (IsContainsEntity(node, out var item))
@@ -214,11 +227,17 @@ internal sealed class ParameterExtractor : ExpressionVisitor
            && node.Type != typeof(void)
            && !node.Type.IsByRefLike;
 
+    /// <summary>Whether <paramref name="value"/> is a list or other sequence of values in memory.</summary>
+    private static bool IsList(object? value) => value is System.Collections.IEnumerable and not (string or byte[]) && !IsQuery(value);
+
+    /// <summary>Whether <paramref name="value"/> is a query to inline (not a queryable over a list, <see cref="EnumerableQuery"/>).</summary>
+    internal static bool IsQuery(object? value) => value is IQueryable and not EnumerableQuery;
+
     /// <summary>Whether <paramref name="node"/> is built only from literals (no captured values, no method calls).</summary>
     internal static bool IsLiteral(Expression node)
         => node switch
         {
-            ConstantExpression constant => constant.Value is not MicroContext,
+            ConstantExpression constant => constant.Value is not MicroContext && !IsList(constant.Value),
             NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array => array.Expressions.All(IsLiteral),
             NewExpression @new => @new.Arguments.All(IsLiteral) && @new.Arguments.Count > 0,
             UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert => IsLiteral(convert.Operand),
@@ -257,7 +276,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         _sources?.Add((node, null));
         var value = EvaluateValue(node, _query);
 
-        if (value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
+        if (IsQuery(value) && value is IQueryable queryable && typeof(IQueryable).IsAssignableFrom(node.Type))
         {
             // A captured query (e.g. a MicroSet in a closure) is inlined, not sent as a parameter.
             CheckContext((queryable.Provider as MicroQueryProvider)?.Context, _context);

@@ -1,10 +1,12 @@
 using System.Collections;
+using System.Linq.Expressions;
 
 namespace Rarugitu.EfMicro.IntegrationTests.Fixes.Infra;
 
 /// <summary>
-/// QRY-9: the values of a list are read once per execution, for the SQL text and the parameters alike, so a sequence that can
-/// be read only once works.
+/// QRY-9, QRY-10: the values of a list are read once per execution, for the plan, the SQL text and the parameters alike, so
+/// a sequence that can be read only once works, and a list changed between executions never meets a plan made for its
+/// earlier values.
 /// </summary>
 public abstract class InfraListValueTests(InfraFixture fixture)
 {
@@ -73,6 +75,36 @@ public abstract class InfraListValueTests(InfraFixture fixture)
             Assert.Equal([1, 3], await db.InfraGroups.OrderBy(g => g.Id).Select(g => g.Id).ToListAsync(Ct));
         }
     }
+
+    [Fact]
+    public async Task A_list_in_an_expression_built_at_run_time_can_change_between_executions()
+    {
+        await using var db = fixture.Db();
+        var ids = new List<int> { 1 };
+        var names = new List<string> { "red" };
+        var local = ids.AsQueryable();
+        var byId = db.InfraGroups.Where(In<int>(ids, g => g.Id)).Select(g => g.Id).OrderBy(i => i);
+        var byName = db.InfraGroups.Where(In<string>(names, g => g.Name)).Select(g => g.Id);
+        var byQueryable = db.InfraGroups.Where(g => local.Contains(g.Id)).Select(g => g.Id).OrderBy(i => i);
+
+        Assert.Equal([1], await byId.ToListAsync(Ct));
+        Assert.Equal([1], await byName.ToListAsync(Ct));
+        Assert.Equal([1], await byQueryable.ToListAsync(Ct));
+
+        ids.Add(2);
+        names[0] = "green";
+
+        Assert.Equal([1, 2], await byId.ToListAsync(Ct));
+        Assert.Equal([2], await byName.ToListAsync(Ct));
+        Assert.Equal([2], await db.InfraGroups.Where(In<string>(new List<string> { "green" }, g => g.Name)).Select(g => g.Id).ToListAsync(Ct));
+        Assert.Equal([1, 2], await byQueryable.ToListAsync(Ct));
+    }
+
+    /// <summary><c>g => values.Contains(value(g))</c> with the list itself in the tree, as dynamic query builders write it.</summary>
+    private static Expression<Func<InfraGroup, bool>> In<T>(List<T> values, Expression<Func<InfraGroup, T>> value)
+        => Expression.Lambda<Func<InfraGroup, bool>>(
+            Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [typeof(T)], Expression.Constant(values), value.Body),
+            value.Parameters);
 }
 
 [Collection(PostgreSqlInfraCollection.Name)]

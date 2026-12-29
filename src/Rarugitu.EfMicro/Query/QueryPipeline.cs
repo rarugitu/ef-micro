@@ -275,7 +275,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         {
             var slot = slots[i];
             var value = ParameterExtractor.EvaluateValue(slot, query);
-            var inlines = value is IQueryable && typeof(IQueryable).IsAssignableFrom(slot.Type);
+            var inlines = ParameterExtractor.IsQuery(value) && typeof(IQueryable).IsAssignableFrom(slot.Type);
             if (entry.Kinds[i] == QueryShapeCache.SlotKind.InlinedRoot)
             {
                 if (!inlines

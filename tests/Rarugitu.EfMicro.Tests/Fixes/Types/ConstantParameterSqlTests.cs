@@ -213,14 +213,16 @@ public sealed class ConstantParameterSqlTests
     }
 
     [Theory]
-    [InlineData("SqlServer", "[t].[Text] IN (@__0_0, @__0_1)")]
-    [InlineData("PostgreSql", "\"t\".\"Text\" = ANY (@__0)")]
-    public void A_constant_list_is_one_collection_parameter(string provider, string expected)
+    [InlineData("SqlServer", true, "[t].[Text] IN (@__0_0, @__0_1)")]
+    [InlineData("PostgreSql", true, "\"t\".\"Text\" = ANY (@__0)")]
+    [InlineData("SqlServer", false, "[t].[Text] IN (@__p_0_0, @__p_0_1)")]
+    [InlineData("PostgreSql", false, "\"t\".\"Text\" = ANY (@__p_0)")]
+    public void A_constant_list_is_one_collection_parameter(string provider, bool literal, string expected)
     {
         using var db = Db(provider);
         var item = Expression.Parameter(typeof(TypesConstantItem), "t");
         var contains = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [typeof(string)],
-            Expression.Constant(new[] { "a'b", "c" }), Expression.Property(item, nameof(TypesConstantItem.Text)));
+            literal ? Expression.NewArrayInit(typeof(string), Expression.Constant("a'b"), Expression.Constant("c")) : Expression.Constant(new[] { "a'b", "c" }), Expression.Property(item, nameof(TypesConstantItem.Text)));
 
         var sql = db.Items.Where(Expression.Lambda<Func<TypesConstantItem, bool>>(contains, item)).Select(i => i.Id).ToQueryString();
 
@@ -241,8 +243,8 @@ public sealed class ConstantParameterSqlTests
 
         var sql = db.Items.Where(Expression.Lambda<Func<TypesConstantItem, bool>>(contains, item)).Select(i => i.Id).ToQueryString();
 
-        Assert.DoesNotContain("@__0_2000", sql);
-        Assert.Contains(provider == "SqlServer" ? "OPENJSON(@__0" : "= ANY (@__0)", sql);
+        Assert.DoesNotContain("@__p_0_2000", sql);
+        Assert.Contains(provider == "SqlServer" ? "OPENJSON(@__p_0" : "= ANY (@__p_0)", sql);
     }
 
     [Theory]
