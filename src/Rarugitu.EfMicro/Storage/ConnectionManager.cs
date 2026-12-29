@@ -976,7 +976,10 @@ internal sealed class AtomicWrite : IAsyncDisposable
         }
     }
 
-    /// <summary>Commits the implicit transaction or releases the savepoint.</summary>
+    /// <summary>
+    /// Commits the implicit transaction or releases the savepoint. The release ignores <paramref name="cancellationToken"/>:
+    /// the write is done, and an exception would tell the caller it was not.
+    /// </summary>
     public async ValueTask CommitAsync(CancellationToken cancellationToken)
     {
         if (_completed || _kind == AtomicWriteKind.None)
@@ -1000,13 +1003,13 @@ internal sealed class AtomicWrite : IAsyncDisposable
 
                 break;
             case AtomicWriteKind.Savepoint:
-                await _transaction!.ReleaseAsync(SavepointName, cancellationToken).ConfigureAwait(false);
+                await _transaction!.ReleaseAsync(SavepointName, CancellationToken.None).ConfigureAwait(false);
                 break;
             case AtomicWriteKind.SavepointStatements:
                 // SQL Server has no release statement: its savepoints end with the transaction.
                 if (_lease!.Provider.ReleaseSavepointSql(SavepointName) is { Length: > 0 } release)
                 {
-                    await ExecuteAsync(_lease, release, cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(_lease, release, CancellationToken.None).ConfigureAwait(false);
                 }
 
                 break;
