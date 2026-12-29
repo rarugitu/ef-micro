@@ -549,7 +549,7 @@ internal sealed partial class QueryTranslator
                         columns[property] = Remap(complex.Columns[property], property.ColumnName);
                     }
 
-                    return new ComplexBinding(complex.ComplexProperty, columns, complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, columns, complex.IsNullable, complex.Type);
                 }
 
                 case CollectionBinding collection:
@@ -684,7 +684,7 @@ internal sealed partial class QueryTranslator
                 case EntityBinding entity:
                     return entity.WithColumns(entity.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), entity.Owner);
                 case ComplexBinding complex:
-                    return new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => visitor.Visit(c.Value)!, (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), complex.IsNullable, complex.Type);
                 case CollectionBinding collection:
                     collection.Inner.Select = (SelectExpression)visitor.Visit(collection.Inner.Select)!;
                     collection.Inner.Projection = Visit(collection.Inner.Projection)!;
@@ -789,7 +789,7 @@ internal sealed partial class QueryTranslator
                 {
                     Includes = entity.Includes,
                 },
-                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: !hasMarker || complex.IsNullable),
+                ComplexBinding complex => new ComplexBinding(complex.ComplexProperty, complex.Columns.ToDictionary(c => c.Key, c => Nullable(c.Value), (IEqualityComparer<IProperty>)ReferenceEqualityComparer.Instance), isNullable: !hasMarker || complex.IsNullable, complex.Type),
                 _ => base.Visit(node),
             };
 
@@ -935,7 +935,7 @@ internal sealed partial class QueryTranslator
                         map[property] = columns[index++];
                     }
 
-                    return new ComplexBinding(complex.ComplexProperty, map, complex.IsNullable);
+                    return new ComplexBinding(complex.ComplexProperty, map, complex.IsNullable, complex.Type);
                 }
 
                 case NewExpression @new:
