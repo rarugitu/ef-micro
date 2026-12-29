@@ -116,6 +116,17 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             helpLinkUri: HelpBase + "efm1011",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+        public static readonly DiagnosticDescriptor BaseContextConfigurationsNotApplied = new(
+            "EFM1013",
+            "Configuration classes of a base context in another assembly are not applied",
+            "The context '{0}' derives from '{1}' in the assembly '{2}', but does not get the configuration classes applied automatically there, nor the query filters they set: {3}. Apply them in OnModelCreating of '{0}' or, for every derived context, of '{1}', with modelBuilder.ApplyConfiguration(...).",
+            Category,
+            DiagnosticSeverity.Warning,
+            isEnabledByDefault: true,
+            description: "The source generator applies IEntityTypeConfiguration<T> classes only to the contexts of the assembly that declares them (MAP-3). A context derived in another assembly inherits the sets and OnModelCreating of its base context, but not these classes, so table names, keys and query filters such as tenant isolation are missing from its model.",
+            helpLinkUri: HelpBase + "efm1013",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
         private const string ClientEvaluationTitle = "Query runs code on the client";
 
         public static readonly DiagnosticDescriptor ClientEvaluation = new(

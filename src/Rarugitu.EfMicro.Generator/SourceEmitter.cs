@@ -523,12 +523,29 @@ namespace Rarugitu.EfMicro.Generator
             return sb.ToString();
         }
 
+        /// <summary>
+        /// The generated method that nothing calls: its parameters say which configuration classes were applied to which
+        /// entity types (each class, then its entity types). An analyzer in another project reads it to warn about a derived
+        /// context, which does not get them (EFM1013). The method is public in an internal class because the compiler does
+        /// not import internal members of other assemblies, and leaves them out of reference assemblies.
+        /// </summary>
+        public const string AppliedConfigurationsMethod = "AppliedConfigurations";
+
+        /// <summary>The name of the generated class of a context (<see cref="ContextModel.ClassName"/>), for lookups by metadata name.</summary>
+        public static string ContextInfoMetadataName(string className) => "Rarugitu.EfMicro.Generated.ContextInfo_" + className;
+
         private static void EmitApplyConfigurations(StringBuilder sb, IReadOnlyList<AppliedConfiguration> configurations, StringBuilder externs)
         {
             if (configurations.Count == 0)
             {
                 return;
             }
+
+            var parameters = configurations.SelectMany((c, i) => new[] { $"{c.Configuration.FullyQualifiedName} configuration{i}" }
+                .Concat(c.EntityTypes.Select((e, j) => $"{e} entity{i}_{j}")));
+            sb.Append("\n        // For analyzers: what a context derived in another project does not get (EFM1013).\n");
+            sb.Append("        public static void ").Append(AppliedConfigurationsMethod).Append('(').Append(string.Join(", ", parameters)).Append(")\n");
+            sb.Append("        {\n        }\n");
 
             sb.Append("\n        private static void ApplyConfigurations(global::Rarugitu.EfMicro.ModelBuilder modelBuilder)\n");
             sb.Append("        {\n");

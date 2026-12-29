@@ -381,7 +381,7 @@ namespace Rarugitu.EfMicro.Generator
             };
 
         /// <summary>Whether a method (a helper or an extension method) takes the model builder or an entity type builder.</summary>
-        private static bool TakesModelBuilder(IMethodSymbol method)
+        public static bool TakesModelBuilder(IMethodSymbol method)
             => (method.ReducedFrom ?? method).Parameters.Any(p => SymbolHelpers.IsCoreType(p.Type, "ModelBuilder") || SymbolHelpers.IsCoreType(p.Type, "EntityTypeBuilder"));
 
         /// <summary>

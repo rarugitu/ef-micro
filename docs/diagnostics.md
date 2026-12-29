@@ -1,6 +1,6 @@
 # EF Micro diagnostics
 
-The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model and generator checks (EFM1001–EFM1003, EFM1006–EFM1011) run when the compilation completes (full builds and solution-wide analysis), and the model checks use the same conventions as the runtime model builder. Fluent configuration on a generic `EntityTypeBuilder<T>` (a generic base configuration class, a generic extension method, a generic helper) is followed to the type arguments the code passes for `T`. The checks skip anything configured with the Fluent API in a way they can't follow: if a type parameter used in key or ignore configuration has no type argument the analyzer can see, the model checks are skipped for the compilation; if one used in relationship configuration has none, the relationship checks (EFM1002, EFM1008) are skipped; and if a relationship's `HasOne`/`HasMany` call can't be followed (a builder held in a parameter or field, a navigation that isn't a simple lambda or string), the relationship checks are skipped for both entity types. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
+The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model and generator checks (EFM1001–EFM1003, EFM1006–EFM1011, EFM1013) run when the compilation completes (full builds and solution-wide analysis), and the model checks use the same conventions as the runtime model builder. Fluent configuration on a generic `EntityTypeBuilder<T>` (a generic base configuration class, a generic extension method, a generic helper) is followed to the type arguments the code passes for `T`. The checks skip anything configured with the Fluent API in a way they can't follow: if a type parameter used in key or ignore configuration has no type argument the analyzer can see, the model checks are skipped for the compilation; if one used in relationship configuration has none, the relationship checks (EFM1002, EFM1008) are skipped; and if a relationship's `HasOne`/`HasMany` call can't be followed (a builder held in a parameter or field, a navigation that isn't a simple lambda or string), the relationship checks are skipped for both entity types. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
 
 Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.EFM1004.severity = error`.
 
@@ -18,6 +18,7 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1010](#efm1010) | Info | Type from another assembly is mapped partly by reflection |
 | [EFM1011](#efm1011) | Warning | Configuration classes are not applied to entity types bound to a context's type parameter |
 | [EFM1012](#efm1012) | Error | Query runs code on the client |
+| [EFM1013](#efm1013) | Warning | Configuration classes of a base context in another assembly are not applied |
 
 Errors and warnings that appear only at run time are listed in [Runtime errors and warnings](#runtime-errors-and-warnings).
 
@@ -106,7 +107,7 @@ The generator can only apply a class when it:
 
 EFM1007 reports such a class only when the assembly doesn't create or apply it anywhere (no `new X(...)`, no `ApplyConfiguration` with an `X`, no `Configure` call on an `X`); once it does, the diagnostic disappears. Apply these classes yourself with `modelBuilder.ApplyConfiguration(new MyConfiguration(...))`.
 
-Configuration classes are discovered only in the assembly that declares the context. Apply configurations from other assemblies explicitly.
+Configuration classes are discovered only in the assembly that declares the context. Apply configurations from other assemblies explicitly. This also holds for a context that derives from a context in another assembly: it doesn't get the classes applied to its base context, query filters included ([EFM1013](#efm1013)).
 
 ## EFM1008
 
@@ -182,6 +183,29 @@ Not reported, because nothing is computed for each row on the client:
 When allowed client code runs, warning 20500 (`Rarugitu.EfMicro.Query.ClientEvaluationWarning`) gives the code and the number of rows the database returned for it. Text, date, `Guid` and `decimal` literals in the code show as `'?'`, like parameter values. The warning is logged once per query shape and logger factory, and again each time the number of rows has grown tenfold, so a query that runs often does not flood the log.
 
 A third-party provider (PRV-3) may translate more members than PostgreSQL and SQL Server do. Turn the build check off for it with `dotnet_diagnostic.EFM1012.severity = none`; the run-time check stays.
+
+## EFM1013
+
+**Configuration classes of a base context in another assembly are not applied** (Warning, MAP-3).
+
+```csharp
+// Project Shop
+public class OrderConfig : IEntityTypeConfiguration<Order>
+{
+    public void Configure(EntityTypeBuilder<Order> b) => b.ToTable("orders").HasQueryFilter("Tenant", o => o.TenantId == Tenant.Current);
+}
+public class ShopDb : MicroContext { public MicroSet<Order> Orders { get; set; } = null!; }   // gets OrderConfig
+
+// Project Shop.Tests
+public class TestShopDb : ShopDb;   // EFM1013: reads the table Orders, without the tenant filter
+```
+
+The generator applies configuration classes only to the contexts of the project that declares them. A context derived in another project inherits the sets and `OnModelCreating`, but not these classes. Whatever they set is missing from its model, **including query filters**: such a context reads the rows of every tenant. The warning names the classes. To fix it, do one of these:
+
+- Apply them in the base context's `OnModelCreating`: `modelBuilder.ApplyConfiguration(new OrderConfig())`. They are then no longer applied automatically to the base context, and derived contexts inherit them when their `OnModelCreating`, if any, calls `base.OnModelCreating(modelBuilder)`.
+- Apply them in the derived context's `OnModelCreating`. The warning stops for an entity type once the project applies any configuration class to it by hand for that context.
+
+The project of the base context records in its generated code which classes were applied, so the warning needs that project to be built with this version of EF Micro or a later one. There is no warning when the derived context's project passes a `ModelBuilder` or `EntityTypeBuilder<T>` to a method of the base context's assembly, which may apply them, or for contexts that exist only at run time, such as a mocking proxy of a context: these don't get the classes either.
 
 ## Runtime errors and warnings
 

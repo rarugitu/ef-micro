@@ -293,7 +293,9 @@ GeneratedContextInfo<TContext>(sets, initializeSets, applyConfigurations)
       method body, not per execution path) get no automatic class. ModelBuilder.ApplyConfiguration skips a call
       only when the generated code already applied that class to that entity type for the context, so a hand
       application the generator can't see doesn't run it twice; every other call runs (a hidden direct
-      x.Configure(builder) call is not covered).
+      x.Configure(builder) call is not covered). Contexts derived in another assembly do not inherit the
+      classes. The generated method AppliedConfigurations(configuration0, entity0_0, ...), which nothing calls,
+      records them in its signature, so that the analyzers of that assembly can report it (EFM1013).
 Contexts that can't be registered (generic contexts, by generic type definition; private nested and file-local
   contexts, through Type.GetType(runtime name)) register only their configurations, with
   RegisterContextConfigurations; their sets are discovered by reflection.

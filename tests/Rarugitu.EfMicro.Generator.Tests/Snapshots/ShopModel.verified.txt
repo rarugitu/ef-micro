@@ -110,6 +110,11 @@ namespace Rarugitu.EfMicro.Generated
             }
         }
 
+        // For analyzers: what a context derived in another project does not get (EFM1013).
+        public static void AppliedConfigurations(global::Shop.Data.CustomerConfiguration configuration0, global::Shop.Domain.Customer entity0_0, global::Shop.Data.NoteConfiguration configuration1, global::Shop.Domain.Note entity1_0)
+        {
+        }
+
         private static void ApplyConfigurations(global::Rarugitu.EfMicro.ModelBuilder modelBuilder)
         {
             var configuration0 = new global::Shop.Data.CustomerConfiguration();
