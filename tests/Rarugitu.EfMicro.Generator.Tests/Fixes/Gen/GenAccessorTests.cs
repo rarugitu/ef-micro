@@ -75,6 +75,36 @@ public sealed class GenAccessorTests
         AssertRoundTrip(player, "Nick", "n");
     }
 
+    [Theory]
+    [InlineData("public new int Total() => 1;")]
+    [InlineData("public static new int Total;")]
+    [InlineData("public new class Total { }")]
+    [InlineData("internal new string Total => \"x\";")]
+    public void An_inherited_property_hidden_by_another_member_is_mapped(string hiding)
+    {
+        var assembly = GeneratorHarness.CompileAndLoad($$"""
+            using Rarugitu.EfMicro;
+
+            namespace GenHidden
+            {
+                public class Base { public int Id { get; set; } public int Total { get; set; } }
+
+                public class Thing : Base { {{hiding}} }
+
+                public class ThingDb : MicroContext
+                {
+                    public MicroSet<Thing> Things { get; set; } = null!;
+                    {{Options}}
+                }
+            }
+            """);
+
+        using var db = Create(assembly, "GenHidden.ThingDb");
+        var thing = Entity(db, "Thing");
+        Assert.IsAssignableFrom<GeneratedPropertyAccessor>(thing.FindProperty("Total")!.Accessor);
+        AssertRoundTrip(thing, "Total", 7);
+    }
+
     [Fact]
     public void Flow_attributes_and_dynamic_parameters_compile_without_warnings()
     {

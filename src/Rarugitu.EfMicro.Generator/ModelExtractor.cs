@@ -719,6 +719,13 @@ namespace Rarugitu.EfMicro.Generator
                 }
             }
 
+            var isGetterHidden = getterKind == AccessKind.Direct && IsHidden(type, declaring, property.Name);
+            var isSetterHidden = setterKind == AccessKind.Direct && IsHidden(type, setterDeclaring, setterName!);
+            if ((isGetterHidden && !SymbolHelpers.CanBeNamed(declaring, compilation)) || (isSetterHidden && !SymbolHelpers.CanBeNamed(setterDeclaring, compilation)))
+            {
+                return null;
+            }
+
             return new MemberModel(
                 property.Name,
                 SymbolHelpers.FullName(propertyType),
@@ -733,7 +740,26 @@ namespace Rarugitu.EfMicro.Generator
                 elementName,
                 getterGeneric,
                 setterGeneric,
-                MayHaveAttributes(type, property, setter, compilation));
+                MayHaveAttributes(type, property, setter, compilation),
+                isGetterHidden,
+                isSetterHidden);
+        }
+
+        /// <summary>
+        /// Whether a type more derived than <paramref name="declaring"/> declares another member with this name, such as a
+        /// method, a static property or a nested type, which <c>instance.Name</c> would mean instead.
+        /// </summary>
+        private static bool IsHidden(INamedTypeSymbol type, INamedTypeSymbol declaring, string name)
+        {
+            for (var current = type; current is not null && !SymbolEqualityComparer.Default.Equals(current, declaring); current = current.BaseType)
+            {
+                if (!current.GetMembers(name).IsEmpty)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static NullabilityKind GetNullability(IPropertySymbol property)

@@ -287,7 +287,7 @@ namespace Rarugitu.EfMicro.Generator
             string getter;
             if (member.Getter == AccessKind.Direct)
             {
-                getter = "static e => e." + name;
+                getter = $"static e => {Target("e", member.GetterDeclaringType, member.IsGetterHidden)}.{name}";
             }
             else if (member.GetterGeneric is { } genericGetter)
             {
@@ -308,7 +308,7 @@ namespace Rarugitu.EfMicro.Generator
                     var target = SymbolHelpers.Escape(member.SetterName!);
                     setter = isStruct
                         ? $"static (ref {type} e, {propertyType} v) => e.{target} = v"
-                        : $"static (e, v) => e.{target} = v";
+                        : $"static (e, v) => {Target("e", member.SetterDeclaringType, member.IsSetterHidden)}.{target} = v";
                     break;
 
                 case AccessKind.UnsafeMethod when member.SetterGeneric is { } genericSetter:
@@ -361,6 +361,10 @@ namespace Rarugitu.EfMicro.Generator
 
             return $"new {Internal}GeneratedPropertyAccessor<{type}, {propertyType}>({Literal(member.Name)}, {getter}, {setter}, {nullability}, {collection})";
         }
+
+        /// <summary>The instance to access an inherited member on: cast to the declaring type when the derived type hides the member.</summary>
+        private static string Target(string instance, string declaringType, bool isHidden)
+            => isHidden ? $"(({declaringType}){instance})" : instance;
 
         private static string Nullability(MemberModel member)
             => Internal + "GeneratedNullability." + member.Nullability switch

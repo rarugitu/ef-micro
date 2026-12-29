@@ -119,7 +119,9 @@ namespace Rarugitu.EfMicro.Generator
         string? CollectionElementType,
         GenericAccessorModel? GetterGeneric = null,
         GenericAccessorModel? SetterGeneric = null,
-        bool MayHaveAttributes = true) : IEquatable<MemberModel>;
+        bool MayHaveAttributes = true,
+        bool IsGetterHidden = false,
+        bool IsSetterHidden = false) : IEquatable<MemberModel>;
 
     /// <summary>
     /// An <c>[UnsafeAccessor]</c> for a member declared on a constructed generic type (a generic base class, M-4). The
