@@ -242,6 +242,15 @@ public sealed class SqlServerTranslators : IMethodCallTranslator, IMemberTransla
 
     private static SqlExpression? TranslateMath(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
     {
+        // The functions return a float for a real and an int for a smallint, which cannot be read as the C# type.
+        var result = TranslateMathFunction(name, arguments, returnType, f);
+        return result is SqlFunctionExpression { TypeMapping: { } mapping } && (mapping.ProviderClrType == typeof(float) || mapping.ProviderClrType == typeof(short))
+            ? f.Convert(result, returnType, mapping)
+            : result;
+    }
+
+    private static SqlExpression? TranslateMathFunction(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
+    {
         var first = arguments.Count > 0 ? f.ApplyDefaultTypeMapping(arguments[0]) : null;
         switch (name)
         {

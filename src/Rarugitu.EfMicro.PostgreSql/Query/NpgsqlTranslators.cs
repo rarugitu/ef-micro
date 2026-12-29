@@ -229,6 +229,16 @@ public sealed class NpgsqlTranslators : IMethodCallTranslator, IMemberTranslator
 
     private static SqlExpression? TranslateMath(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
     {
+        // floor, round, sqrt, … of a real are double precision, which cannot be read as a float.
+        var result = TranslateMathFunction(name, arguments, returnType, f);
+        return result is SqlFunctionExpression { Name: not ("abs" or "GREATEST" or "LEAST") } or SqlTemplateExpression
+               && result.TypeMapping is { } mapping && mapping.ProviderClrType == typeof(float)
+            ? f.Convert(result, returnType, mapping)
+            : result;
+    }
+
+    private static SqlExpression? TranslateMathFunction(string name, IReadOnlyList<SqlExpression> arguments, Type returnType, SqlExpressionFactory f)
+    {
         var first = arguments.Count > 0 ? f.ApplyDefaultTypeMapping(arguments[0]) : null;
         switch (name)
         {

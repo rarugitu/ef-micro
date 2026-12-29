@@ -49,6 +49,16 @@ public abstract class NumberResultTests(TypesFixture fixture) : ProviderTestBase
         await SameIdsAsync(r => Convert.ToDecimal(r.D4) == 1.2345m);
         Assert.Equal([1.2345m, 99.123456m, -0.0001m], await db.PvRows.OrderBy(r => r.Id).Select(r => Convert.ToDecimal(r.Num)).ToListAsync(Ct));
     }
+
+    [Fact]
+    public async Task Functions_return_the_type_of_the_CSharp_method()
+    {
+        await SameAsync(r => new { A = MathF.Abs(r.F), B = Math.Abs(r.F), C = Math.Abs(r.Sh) });
+        await SameAsync(r => new { A = MathF.Floor(r.F), B = MathF.Ceiling(r.F), C = MathF.Round(r.F), D = MathF.Truncate(r.F) });
+        await SameAsync(r => new { A = MathF.Sqrt(r.F), B = MathF.Pow(r.Sh, 2f), C = MathF.Max(r.F, 1f), D = MathF.Sign(r.F) });
+        await SameIdsAsync(r => MathF.Abs(r.F) == 0.1f);
+        await SameIdsAsync(r => Math.Abs(r.Sh) == 3);
+    }
 }
 
 [Collection(TypesPostgreSqlCollection.Name)]
