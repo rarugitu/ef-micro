@@ -558,6 +558,7 @@ internal sealed partial class QueryTranslator
                     var inner = collection.Inner;
                     inner.Select = (SelectExpression)outerReferences.Visit(inner.Select)!;
                     inner.Projection = outerReferences.VisitProjection(inner.Projection);
+                    inner.Identifier = inner.Identifier?.Select(e => outerReferences.Visit(e)!).ToList();
                     return collection;
                 }
 
@@ -687,6 +688,7 @@ internal sealed partial class QueryTranslator
                 case CollectionBinding collection:
                     collection.Inner.Select = (SelectExpression)visitor.Visit(collection.Inner.Select)!;
                     collection.Inner.Projection = Visit(collection.Inner.Projection)!;
+                    collection.Inner.Identifier = collection.Inner.Identifier?.Select(e => visitor.Visit(e)!).ToList();
                     return collection;
                 case GroupJoinBinding group:
                     return new GroupJoinBinding(group.InnerQuery, group.InnerKeySelector, Visit(group.OuterKey)!, group.Type);
