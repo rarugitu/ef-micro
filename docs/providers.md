@@ -42,7 +42,7 @@ The driver majors follow the .NET major, as EF Core's providers do: the 10.x pac
 | `Length` | `length(x)` | `LEN(x)`, which ignores trailing spaces |
 | `Contains(s)`, `StartsWith(s)`, `EndsWith(s)` (also the `char` overloads) | constant or parameter: `LIKE` with the wildcards escaped; column: `strpos(x, s) > 0`, `left(x, length(s)) = s`, `right(...)` | constant or parameter: `LIKE` with `%`, `_`, `[` escaped; column: `CHARINDEX(s, x) > 0`, `LEFT(x, LEN(s)) = s`, `RIGHT(...)` |
 | `IndexOf(s)`, `IndexOf(c)` | `strpos(x, s) - 1` | `CHARINDEX(s, x) - 1`, cast to `int` over `max` text (where `CHARINDEX` returns `bigint`); a non-constant `s` gives 0 for `""` |
-| `Replace(a, b)` (string or char) | `replace` | `REPLACE` |
+| `Replace(a, b)` (string or char) | `replace`; a null `b` is `''` | `REPLACE`; a null `b` is `''` |
 | `Substring(i)`, `Substring(i, n)` | `substring(x, i + 1[, n])` | `SUBSTRING(x, i + 1, n)` |
 | `s[i]` | `substring(s, i + 1, 1)` | `SUBSTRING(s, i + 1, 1)` |
 | `ToUpper()`, `ToLower()`, `ToUpperInvariant()`, `ToLowerInvariant()` | `upper`, `lower` | `UPPER`, `LOWER` |

@@ -2014,6 +2014,11 @@ internal sealed partial class QueryTranslator
                     arguments[i] = CharAsText(arguments[i], call.Arguments[i]);
                 }
             }
+
+            if (method.Name == nameof(string.Replace) && arguments.Length == 2)
+            {
+                arguments[1] = EmptyIfNull(Sql.ApplyTypeMapping(arguments[1], Sql.TextArgumentMapping(instance!.TypeMapping))!);
+            }
         }
 
         if (instance?.TypeMapping?.Converter is null && arguments.All(a => a.TypeMapping?.Converter is null))
@@ -2038,6 +2043,18 @@ internal sealed partial class QueryTranslator
     /// <summary>The text of a <c>Nullable&lt;T&gt;</c>, whose <c>ToString()</c> of null is <c>""</c>.</summary>
     private SqlFunctionExpression EmptyWhenNull(SqlExpression text)
         => Sql.Function("COALESCE", [text, new SqlConstantExpression(string.Empty, typeof(string), text.TypeMapping) { IsInline = true }], typeof(string), text.TypeMapping, isNullable: false);
+
+    /// <summary><c>Replace(x, null)</c> removes the text in .NET, while SQL returns NULL for a NULL argument.</summary>
+    private SqlExpression EmptyIfNull(SqlExpression text)
+    {
+        if (!SqlNullability.IsNullable(text))
+        {
+            return text;
+        }
+
+        var empty = Sql.InlineConstant(string.Empty, typeof(string), text.TypeMapping);
+        return text is SqlConstantExpression ? empty : Sql.Function("COALESCE", [text, empty], typeof(string), text.TypeMapping, isNullable: false);
+    }
 
     private static string NoTranslation(MethodInfo method) => $"the method '{method.DeclaringType?.Name}.{method.Name}' has no SQL translation.";
 
