@@ -208,6 +208,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         {
             connection = userConnection;
             ownsConnection = false;
+            ThrowIfInAmbientTransaction(provider, connection);
             if (userConnection.State != ConnectionState.Open)
             {
                 await userConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -220,6 +221,7 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
             ownsConnection = true;
             try
             {
+                ThrowIfInAmbientTransaction(provider, connection);
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
@@ -246,6 +248,21 @@ internal sealed class ConnectionManager(MicroContext context) : IConnectionManag
         // connection): EF Micro cannot see whether those failed, so committing such a transaction checks it (W-2).
         var exposed = !ownsConnection || context.Options.Interceptors.Count > 0;
         return new MicroTransaction(this, dbTransaction, connection, ownsConnection, closeOnEnd, context.Options.Logger, mayBeAborted: exposed);
+    }
+
+    /// <summary>
+    /// TX-5: no transaction of its own on a connection that takes part in a <see cref="System.Transactions.TransactionScope"/>
+    /// (as in EF Core). Npgsql refuses it, but SqlClient does not: rolling it back there ends the scope's transaction as
+    /// well, and the scope's later writes would commit on their own.
+    /// </summary>
+    private static void ThrowIfInAmbientTransaction(Providers.DatabaseProvider provider, DbConnection connection)
+    {
+        if (System.Transactions.Transaction.Current is not null && WillBeEnlisted(provider, connection))
+        {
+            throw new InvalidOperationException(
+                "EF Micro: BeginTransactionAsync cannot start a transaction inside a TransactionScope, whose transaction the operations of this context already run in (TX-5). "
+                + "Complete or dispose the scope first, begin the transaction in a scope created with TransactionScopeOption.Suppress, or use a connection with Enlist=false.");
+        }
     }
 
     public void UseTransaction(DbTransaction? transaction)
