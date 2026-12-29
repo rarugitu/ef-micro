@@ -95,7 +95,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
 
             return QueryOperations.User(query) switch
             {
-                IReturnOperation or IForEachLoopOperation => Usage.All,
+                IReturnOperation or IForEachLoopOperation or ISpreadOperation => Usage.All,
 
                 // A sequence can only be enumerated, but an operator of another query may not read every member.
                 IArgumentOperation { Parameter: { } parameter, Parent: var call } when Translations.IsSequence(parameter.Type) && !QueryAnalyzer.IsQueryable(parameter.Type)

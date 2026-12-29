@@ -367,6 +367,8 @@ public sealed class ClientEvaluationAnalyzerTests
     [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); _ = q.ToListAsync(); return null!;")]
     [InlineData("_ = string.Join(\",\", db.Customers.Select(c => Code.Shout(c.Name))); return null!;")]
     [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); _ = new List<string>(q); return null!;")]
+    [InlineData("List<string> names = [.. db.Customers.Select(c => Code.Shout(c.Name))]; return null!;")]
+    [InlineData("var q = db.Customers.Select(c => Code.Shout(c.Name)); string[] names = [\"\", .. q]; return null!;")]
     [InlineData("Func<IQueryable<string>> f = () => db.Customers.Select(c => Code.Shout(c.Name)); return f();")]
     [InlineData("return F(null); IQueryable<string> F(IQueryable<string>? q) { q = db.Customers.Select(c => Code.Shout(c.Name)); return q; }")]
     [InlineData("IQueryable<string>? q = null; q ??= db.Customers.Select(c => Code.Shout(c.Name)); return q;")]
