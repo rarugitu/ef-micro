@@ -268,6 +268,29 @@ public abstract class EnumCastTests(QexprFixture fixture) : QexprTestBase(fixtur
         Assert.Equal(0, await db.Casts.CountAsync(c => (int)c.TextState == outside, Ct));
     }
 
+    [Fact]
+    public async Task SetProperty_does_not_mix_enums_that_are_stored_differently()
+    {
+        await using var db = Db();
+        await using var transaction = await db.BeginTransactionAsync(Ct);
+
+        foreach (var update in new Func<Task<int>>[]
+                 {
+                     () => db.Casts.ExecuteUpdateAsync(s => s.SetProperty(c => c.TextState, c => c.State), Ct),
+                     () => db.Casts.ExecuteUpdateAsync(s => s.SetProperty(c => c.State, c => c.TextState), Ct),
+                     () => db.Casts.ExecuteUpdateAsync(s => s.SetProperty(c => c.TextState, c => (QxState)c.Rank), Ct),
+                 })
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(update);
+            Assert.Contains("the value has a different value conversion than the property", error.Message);
+        }
+
+        await db.Casts.ExecuteUpdateAsync(s => s.SetProperty(c => c.OptTextState, c => c.TextState), Ct);
+        Assert.Equal(
+            CastSeed.Rows.Select(c => new { c.State, c.TextState, OptTextState = (QxState?)c.TextState }).ToList(),
+            await db.Casts.OrderBy(c => c.Id).Select(c => new { c.State, c.TextState, c.OptTextState }).ToListAsync(Ct));
+    }
+
     private async Task SameRowsAsync(params Expression<Func<QxCast, bool>>[] predicates)
     {
         await using var db = Db();
