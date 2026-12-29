@@ -13,12 +13,29 @@ public class WritesUnitAudited
     public DateTime Stamp { get; set; }
 }
 
+public class WritesUnitReading
+{
+    public int Sensor { get; set; }
+
+    public DateTime At { get; set; }
+
+    public int Revision { get; set; }
+}
+
 public sealed class WritesUnitAuditedContext(MicroContextOptions options) : MicroContext(options)
 {
     public MicroSet<WritesUnitAudited> Audited { get; set; } = null!;
 
+    public MicroSet<WritesUnitReading> Readings { get; set; } = null!;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var reading = modelBuilder.Entity<WritesUnitReading>();
+        reading.HasTrigger("audit");
+        reading.HasKey(r => new { r.Sensor, r.At });
+        reading.Property(r => r.At).HasColumnType("datetime2(3)");
+        reading.Property(r => r.Revision).ValueGeneratedOnAddOrUpdate();
+
         var audited = modelBuilder.Entity<WritesUnitAudited>();
         audited.HasTrigger("audit");
         audited.Property(a => a.Rate).HasPrecision(10, 4).ValueGeneratedOnAdd();
@@ -49,5 +66,23 @@ public sealed class TriggerTableVariableTests
             SELECT [t].[Code], [t].[Rate], [t].[Stamp] FROM [Audited] AS [t] INNER JOIN @inserted0 AS [i] ON [t].[Code] = [i].[Code] WHERE @@ROWCOUNT = 1 AND [t].[Number] = @p0;
             """,
             db.InsertSql<WritesUnitAudited>());
+    }
+
+    [Fact]
+    public void An_assigned_date_and_time_key_is_read_back_as_the_column_stored_it()
+    {
+        // The parameter has 7 fractional digits and the column rounds them, so comparing the two would not find the row.
+        using var db = new WritesUnitAuditedContext(new MicroContextOptionsBuilder().UseSqlServer("Server=unused").Options);
+
+        Assert.Equal(
+            """
+            DECLARE @inserted0 TABLE ([At] datetime2(3));
+            INSERT INTO [Readings] ([Sensor], [At])
+            OUTPUT INSERTED.[At]
+            INTO @inserted0
+            VALUES (@p0, @p1);
+            SELECT [t].[Revision] FROM [Readings] AS [t] INNER JOIN @inserted0 AS [i] ON [t].[At] = [i].[At] WHERE @@ROWCOUNT = 1 AND [t].[Sensor] = @p0;
+            """,
+            db.InsertSql<WritesUnitReading>());
     }
 }

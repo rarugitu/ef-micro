@@ -8,7 +8,7 @@ namespace Rarugitu.EfMicro.SqlServer.Update;
 /// <summary>
 /// T-SQL writes. Generated values are read back with <c>OUTPUT INSERTED</c>. Tables with triggers (WRT-7) cannot use a
 /// plain OUTPUT clause, and OUTPUT returns the row as it was before AFTER triggers ran, so there a second statement
-/// selects the values from the table by key; a key the database generates goes <c>OUTPUT … INTO</c> a table variable
+/// selects the values from the table by key; a key the database generates or rounds goes <c>OUTPUT … INTO</c> a table variable
 /// first. Inserts, updates and deletes without read-back always select <c>@@ROWCOUNT</c> right after the statement: the
 /// ADO.NET rows-affected value includes rows changed by triggers and is -1 under <c>SET NOCOUNT ON</c>, so it could hide
 /// a concurrency conflict or a row a trigger did not insert.
@@ -48,18 +48,18 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
             return;
         }
 
-        var generatedKey = GeneratedKeyColumns(command);
-        if (generatedKey.Count > 0)
+        var outputKey = OutputKeyColumns(command);
+        if (outputKey.Count > 0)
         {
-            AppendDeclareTableVariable(context, TableVariable(context), generatedKey);
+            AppendDeclareTableVariable(context, TableVariable(context), outputKey);
         }
 
         base.AppendInsert(context, command);
 
-        // Key columns the caller assigned are compared with their parameter instead: a table variable's text column has the
+        // Other key columns the caller assigned are compared with their parameter instead: a table variable's text column has the
         // database's collation, which the key column may not have.
-        var assignedKey = command.Values.Where(v => command.KeyColumns.Any(k => k.Name == v.Column.Name)).ToList();
-        AppendSelectByKey(context, command.Table, command.Returning, assignedKey, generatedKey);
+        var assignedKey = command.Values.Where(v => command.KeyColumns.Any(k => k.Name == v.Column.Name) && outputKey.All(k => k.Name != v.Column.Name)).ToList();
+        AppendSelectByKey(context, command.Table, command.Returning, assignedKey, outputKey);
     }
 
     protected override void AppendInsertOutputClause(RenderContext context, InsertCommand command)
@@ -70,7 +70,7 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
             return;
         }
 
-        AppendOutput(context, GeneratedKeyColumns(command), TableVariable(context));
+        AppendOutput(context, OutputKeyColumns(command), TableVariable(context));
     }
 
     protected override void AppendUpdate(RenderContext context, UpdateCommand command)
@@ -139,9 +139,9 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
         TableExpression table,
         IReadOnlyList<ColumnExpression> columns,
         IReadOnlyList<ColumnValueSetter> assignedKey,
-        IReadOnlyList<ColumnExpression> generatedKey)
+        IReadOnlyList<ColumnExpression> outputKey)
     {
-        if (assignedKey.Count + generatedKey.Count == 0)
+        if (assignedKey.Count + outputKey.Count == 0)
         {
             throw new InvalidOperationException($"EF Micro: the generated values of '{table.Name}' cannot be read back without its key columns.");
         }
@@ -150,12 +150,12 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
         sql.Append('\n').Append("SELECT ");
         AppendJoined(sql, columns, c => sql.Append("[t].").Append(context.Generator.DelimitIdentifier(c.Name)));
         sql.Append(" FROM ").Append(context.Generator.DelimitIdentifier(table.Name, table.Schema)).Append(" AS [t]");
-        if (generatedKey.Count > 0)
+        if (outputKey.Count > 0)
         {
             sql.Append(" INNER JOIN ").Append(TableVariable(context)).Append(" AS [i] ON ");
             AppendJoined(
                 sql,
-                generatedKey,
+                outputKey,
                 c =>
                 {
                     var name = context.Generator.DelimitIdentifier(c.Name);
@@ -174,8 +174,16 @@ public class SqlServerUpdateSqlGenerator : UpdateSqlGenerator
         sql.Append(';');
     }
 
-    private static List<ColumnExpression> GeneratedKeyColumns(InsertCommand command)
-        => command.KeyColumns.Where(k => command.Values.All(v => v.Column.Name != k.Name)).ToList();
+    /// <summary>
+    /// The key columns whose value only the database knows: those it generates, and dates and times, which it rounds to the
+    /// precision of the column (a parameter keeps 7 digits, so it would not find the row again).
+    /// </summary>
+    private static List<ColumnExpression> OutputKeyColumns(InsertCommand command)
+        => command.KeyColumns.Where(k => IsRounded(k) || command.Values.All(v => v.Column.Name != k.Name)).ToList();
+
+    private static bool IsRounded(ColumnExpression column)
+        => column.TypeMapping?.ProviderClrType is { } type
+           && (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeOnly) || type == typeof(TimeSpan));
 
     private static string TableVariable(RenderContext context) => "@inserted" + context.CommandIndex;
 

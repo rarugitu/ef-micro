@@ -70,6 +70,22 @@ public abstract class TriggerReadBackTests(WritesFixFixture fixture) : WritesFix
         Assert.Equal(2, await db.WfxTouchedClientKeys.CountAsync(k => k.Code == code && k.Touched == 1, Ct));
     }
 
+    [Fact]
+    public async Task A_row_whose_key_the_database_rounds_is_read_back_too()
+    {
+        // The column keeps 3 fractional digits.
+        await using var db = Db();
+        var at = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc).AddTicks(1_234_560);
+        var one = new WfxTouchedTime { Sensor = Random.Shared.Next(), At = at, Name = "a" };
+        WfxTouchedTime[] range = [new() { Sensor = one.Sensor, At = at.AddMinutes(1), Name = "b" }, new() { Sensor = one.Sensor, At = at.AddMinutes(2), Name = "c" }];
+
+        await db.WfxTouchedTimes.InsertAsync(one, Ct);
+        await db.WfxTouchedTimes.InsertRangeAsync(range, Ct);
+
+        Assert.Equal([1, 1, 1], range.Prepend(one).Select(t => t.Touched));
+        Assert.Equal(3, await db.WfxTouchedTimes.CountAsync(t => t.Sensor == one.Sensor && t.Touched == 1, Ct));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -191,6 +207,17 @@ public class WfxTouchedClientKey
     public int Touched { get; set; }
 }
 
+public class WfxTouchedTime
+{
+    public int Sensor { get; set; }
+
+    public DateTime At { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public int Touched { get; set; }
+}
+
 [Table("WfxInsteadOf")]
 public class WfxInsteadOf
 {
@@ -205,6 +232,8 @@ public sealed class WfxTriggerContext(MicroContextOptions<WfxTriggerContext> opt
 
     public MicroSet<WfxTouchedClientKey> WfxTouchedClientKeys { get; set; } = null!;
 
+    public MicroSet<WfxTouchedTime> WfxTouchedTimes { get; set; } = null!;
+
     public MicroSet<WfxInsteadOf> WfxInsteadOf { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -218,6 +247,12 @@ public sealed class WfxTriggerContext(MicroContextOptions<WfxTriggerContext> opt
         {
             e.HasKey(x => new { x.Code, x.Number });
             e.HasTrigger("wfx_touch_client");
+            e.Property(x => x.Touched).ValueGeneratedOnAddOrUpdate();
+        });
+        modelBuilder.Entity<WfxTouchedTime>(e =>
+        {
+            e.HasKey(x => new { x.Sensor, x.At });
+            e.HasTrigger("wfx_touch_time");
             e.Property(x => x.Touched).ValueGeneratedOnAddOrUpdate();
         });
         modelBuilder.Entity<WfxInsteadOf>().HasTrigger("wfx_instead_of");
