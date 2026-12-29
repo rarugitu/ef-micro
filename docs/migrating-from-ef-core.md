@@ -37,7 +37,7 @@ EF Micro keeps EF Core's LINQ, mapping attributes and Fluent API, and drops the 
 |---|---|
 | DataAnnotations: `[Key]`, `[PrimaryKey]`, `[Keyless]`, `[Table]`, `[Column]`, `[NotMapped]`, `[Required]`, `[MaxLength]`, `[StringLength]`, `[Precision]`, `[Unicode]`, `[Timestamp]`, `[ConcurrencyCheck]`, `[DatabaseGenerated]`, `[ForeignKey]`, `[InverseProperty]`, `[ComplexType]` | Same attributes. |
 | `modelBuilder.Entity<T>()` | Same. There is no non-generic `Entity(Type)`: it would need runtime generic instantiation, which isn't NativeAOT-safe. |
-| `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRequired`, `HasConversion`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedNever/OnAdd/OnAddOrUpdate`, `ComplexProperty`, `HasOne`/`HasMany`/`WithOne`/`WithMany`, `HasForeignKey`, `HasPrincipalKey`, `HasQueryFilter`, `HasTrigger`, `HasDefaultSchema`, `Ignore` | Same names. |
+| `ToTable`, `ToView`, `HasKey`, `HasNoKey`, `Property`, `HasColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision`, `IsUnicode`, `IsRequired`, `HasConversion`, `IsRowVersion`, `IsConcurrencyToken`, `ValueGeneratedNever/OnAdd/OnAddOrUpdate`, `ComplexProperty`, `HasOne`/`HasMany`/`WithOne`/`WithMany`, `HasForeignKey`, `HasPrincipalKey` (the primary key only), `HasQueryFilter`, `HasTrigger`, `HasDefaultSchema`, `Ignore` | Same names. |
 | `OwnsOne` | `ComplexProperty`, or `[ComplexType]` on the class. `OwnsMany` has no equivalent: map a dependent entity type. |
 | Schema-only configuration: `HasIndex`, `HasDefaultValue`, `HasDefaultValueSql`, `HasComputedColumnSql`, `HasCheckConstraint`, `HasComment`, `HasSequence`, `HasData`, `OnDelete` | Not available: EF Micro creates no schema. Keep it in the EF Core model that owns your migrations, and leave it out of the EF Micro model. Where it said that the database generates a value, say so with `ValueGeneratedOnAdd()` (defaults) or `ValueGeneratedOnAddOrUpdate()` (computed columns). |
 | `ApplyConfiguration(new X())` | Same. Only a repeat of a class the generator already applied automatically to that entity type is skipped. |
@@ -103,6 +103,7 @@ Left out by design (PRD §3):
 
 Not available now:
 
+- Alternate keys: there is no `HasAlternateKey`, and `HasPrincipalKey` that names anything but the primary key is a model error. Join on the columns in the query instead.
 - Raw SQL (V2), provider-specific functions (PRV-4), precompiled queries.
 - The non-generic `ModelBuilder.Entity(Type)` and `IQueryProvider.CreateQuery`/`Execute` (not NativeAOT-safe), schema-only builder APIs (no schema creation), a `DbDataSource` overload for SQL Server (SqlClient has none), `AsTracking()`. Remove the calls when porting.
 
