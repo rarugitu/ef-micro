@@ -74,4 +74,81 @@ public sealed class GenAccessorTests
         AssertRoundTrip(player, "Tags", new List<string> { "a", "b" });
         AssertRoundTrip(player, "Nick", "n");
     }
+
+    [Fact]
+    public void Flow_attributes_and_dynamic_parameters_compile_without_warnings()
+    {
+        var assembly = GeneratorHarness.CompileAndLoad($$"""
+            using System.Diagnostics.CodeAnalysis;
+            using Rarugitu.EfMicro;
+
+            namespace GenFlow
+            {
+                public class Thing
+                {
+                    public Thing() { }
+
+                    public Thing(dynamic source) => Id = source.Id;
+
+                    public Thing(int id) => Id = id;
+
+                    public int Id { get; set; }
+
+                    [DisallowNull] public string? A { get; set; } = "";
+
+                    [MaybeNull] public string B { get; set; } = "";
+
+                    [AllowNull] public string C { get; set; } = "";
+
+                    [NotNull] public string? D { get; set; } = "";
+                }
+
+                public class ThingDb : MicroContext
+                {
+                    public MicroSet<Thing> Things { get; set; } = null!;
+                    {{Options}}
+                }
+            }
+            """);
+
+        using var db = Create(assembly, "GenFlow.ThingDb");
+        var thing = Entity(db, "Thing");
+        foreach (var name in new[] { "A", "B", "C", "D" })
+        {
+            AssertRoundTrip(thing, name, name);
+        }
+    }
+
+    [Fact]
+    public void An_assembly_that_sees_the_internals_of_another_one_can_generate_code_for_the_same_entity()
+    {
+        var test = "GenVisibleTests" + Guid.NewGuid().ToString("N");
+        var (app, _) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation($$"""
+            using Rarugitu.EfMicro;
+
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("{{test}}")]
+
+            namespace GenVisible
+            {
+                public class Doc { public int Id { get; set; } }
+
+                public class AppDb : MicroContext { public MicroSet<Doc> Docs { get; set; } = null!; }
+            }
+            """));
+        using var image = new MemoryStream();
+        Assert.True(app.Emit(image, cancellationToken: TestContext.Current.CancellationToken).Success);
+
+        var (output, _) = GeneratorHarness.Run((CSharpCompilation)GeneratorHarness.CreateCompilation("""
+            using Rarugitu.EfMicro;
+
+            namespace GenVisibleTests
+            {
+                public class TestDb : GenVisible.AppDb;
+
+                public class OwnDb : MicroContext { public MicroSet<GenVisible.Doc> Docs { get; set; } = null!; }
+            }
+            """).WithAssemblyName(test).AddReferences(MetadataReference.CreateFromImage(image.ToArray())));
+
+        Assert.Empty(output.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity >= DiagnosticSeverity.Warning));
+    }
 }

@@ -16,10 +16,15 @@ namespace Rarugitu.EfMicro.Generator
             SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
         /// <summary>A fully qualified name usable in generated code, including nullable reference annotations.</summary>
-        public static string FullName(ITypeSymbol type) => type.ToDisplayString(FullyQualifiedWithNullability);
+        /// <remarks><c>dynamic</c> is <c>object</c>: a call with a <c>dynamic</c> argument would choose the overload at run time.</remarks>
+        public static string FullName(ITypeSymbol type)
+            => type is IDynamicTypeSymbol
+                ? type.NullableAnnotation == NullableAnnotation.Annotated ? "object?" : "object"
+                : type.ToDisplayString(FullyQualifiedWithNullability);
 
         /// <summary>A fully qualified name usable in <c>typeof(...)</c> (no nullable reference annotations).</summary>
-        public static string TypeOfName(ITypeSymbol type) => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        public static string TypeOfName(ITypeSymbol type)
+            => type is IDynamicTypeSymbol ? "object" : type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
         /// <summary>The runtime name, e.g. <c>Shop.Outer+Inner</c>, for <c>Type.GetType</c>.</summary>
         public static string ReflectionName(INamedTypeSymbol type) => MetadataPath(type, '+');
