@@ -2306,10 +2306,10 @@ internal sealed partial class QueryTranslator
             }
 
             case NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array:
-                return ContainsValues(array.Expressions.Select(Evaluate).ToList(), item);
+                return ContainsElements(array.Expressions, item, origin);
 
-            case ListInitExpression list when list.Initializers.All(i => i.Arguments.Count == 1 && IsLiteral(i.Arguments[0])):
-                return ContainsValues(list.Initializers.Select(i => Evaluate(i.Arguments[0])).ToList(), item);
+            case ListInitExpression { NewExpression.Arguments.Count: 0 } list when list.Initializers.All(i => i.Arguments.Count == 1):
+                return ContainsElements(list.Initializers.Select(i => i.Arguments[0]).ToList(), item, origin);
 
             case ConstantExpression { Value: System.Collections.IEnumerable values } and not ConstantExpression { Value: string }:
                 return ContainsValues(values.Cast<object?>().ToList(), item);
@@ -2320,6 +2320,12 @@ internal sealed partial class QueryTranslator
             ? TranslateContainsEntity(query, item, origin)
             : TranslateContainsSubquery(query, TranslateSql(item), origin);
     }
+
+    /// <summary><c>new[] { x.A, 5 }.Contains(item)</c>: <c>IN</c> for literals only, else an equality per element.</summary>
+    private SqlExpression ContainsElements(IReadOnlyList<Expression> elements, Expression item, Expression origin)
+        => elements.All(IsLiteral)
+            ? ContainsValues(elements.Select(Evaluate).ToList(), item)
+            : elements.Select(e => TranslateEquality(item, e, origin)).Aggregate((a, b) => Simplify(Sql.OrElse(a, b)));
 
     private SqlExpression ContainsValues(List<object?> values, Expression item)
     {
@@ -2443,11 +2449,32 @@ internal sealed partial class QueryTranslator
                 return null;
             }
 
-            var value = left == element ? right : right == element ? left : null;
-            return value is null || value.Type != element.Type || ReferenceFinder.Contains(value, element)
-                ? null
-                : TranslateContains(call.Arguments[0], value, call);
+            // The compiler converts both sides to one type: (int?)x == c.OptionalRank, (int)x == (int)c.Status.
+            var value = StripTo(left, e => e == element) is not null ? right : StripTo(right, e => e == element) is not null ? left : null;
+            value = value is null ? null : StripTo(value, e => (Nullable.GetUnderlyingType(e.Type) ?? e.Type) == (Nullable.GetUnderlyingType(element.Type) ?? element.Type));
+            return value is null || ReferenceFinder.Contains(value, element) ? null : TranslateContains(call.Arguments[0], value, call);
         }
+    }
+
+    /// <summary>The first operand <paramref name="found"/> accepts under casts that keep the value, or null.</summary>
+    private static Expression? StripTo(Expression expression, Func<Expression, bool> found)
+    {
+        while (!found(expression))
+        {
+            if (expression is not UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Method: null } convert
+                || (UnwrapEnum(convert) is null
+                    && (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type) is var from
+                    && (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type) is var to
+                    && (from != to || convert.Type == from) // (int)optional throws for null
+                    && !IsWidening(from, to)))
+            {
+                return null;
+            }
+
+            expression = convert.Operand;
+        }
+
+        return expression;
     }
 
     private sealed class ReferenceFinder(Expression target) : ExpressionVisitor

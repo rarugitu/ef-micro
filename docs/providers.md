@@ -102,6 +102,7 @@ On PostgreSQL, `DateTime`, `DateTimeOffset` and `DateOnly` `MinValue`/`MaxValue`
 | `x.GetValueOrDefault()`, `x.GetValueOrDefault(v)` on nullable value types | `COALESCE(x, default)`, the default written through the column's mapping and converter | same |
 | `x.HasValue`, `x.Value` on nullable value types and optional struct complex types | `IS NOT NULL`, the value | same |
 | `list.Contains(x)` on a local collection (also a literal array) | `x = ANY (@p)` with one array parameter | `x IN (@p_0, …)`, padded to a power of two; more than 2,000 values are sent as one JSON array read with `OPENJSON` (database compatibility level 130 or higher) |
+| `new[] { x.A, 5 }.Contains(y)`: an array or list written in the query with columns in it | `y = x.A OR y = 5` | same |
 | `x.Equals(y)` | `=` with C# null semantics | same |
 
 ## Aggregates
