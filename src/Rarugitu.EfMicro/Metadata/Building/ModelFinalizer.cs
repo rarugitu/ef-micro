@@ -1377,7 +1377,7 @@ internal sealed class ModelFinalizer
 
         // FLT-3: every reference to the context that built the model becomes that context's constant, which
         // the query pipeline replaces with the executing context (closure.db, config.db, a helper's parameter).
-        filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable, out var hint);
+        filter.Filter = Query.Translation.FilterContextBinder.Bind(filter.Filter, _buildingContext, out var unbindable, out var hint, out var captured, out var shared);
         if (unbindable is not null)
         {
             _errors.Add(
@@ -1385,6 +1385,22 @@ internal sealed class ModelFinalizer
                 + "which cannot be rebound to the executing context: every context instance would use the first instance's values (FLT-3). "
                 + (hint ?? "Reference the context itself in the filter lambda (this, a context variable or a configuration constructor parameter, e.g. 'e => e.TenantId == db.TenantId'), "
                    + "not through a method, property getter or delegate of another object that holds it."));
+        }
+        else if (captured is not null)
+        {
+            var value = Query.Translation.FilterContextBinder.Describe(captured);
+            _errors.Add(
+                $"The query filter '{filter.Name ?? "(unnamed)"}' on '{entityType.DisplayName}' uses the captured value '{value}', which it does not read through the context. "
+                + "The model is built once, so every context instance would use what the first one captured, for example the first request's tenant (FLT-3). "
+                + "Read it through a field or property of the context ('e => e.TenantId == _tenant.Id' in the context, 'e => e.TenantId == db.TenantId' in a configuration class that receives the context). "
+                + $"A value that is the same for every context can be a constant or a static member, or be allowed with MicroFilter.Shared({value}).");
+        }
+        else
+        {
+            foreach (var value in shared)
+            {
+                _buildingContext.Options.Logger.SharedFilterValueWarning(filter.Name ?? "(unnamed)", entityType.DisplayName, Query.Translation.FilterContextBinder.Describe(value));
+            }
         }
     }
 

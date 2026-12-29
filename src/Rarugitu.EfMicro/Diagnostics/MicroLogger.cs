@@ -34,6 +34,12 @@ public static class MicroEventId
 
     /// <summary>A query cache reached its capacity and evicts entries (A-2). Logged once per cache and logger factory.</summary>
     public static readonly EventId QueryCacheFullWarning = new(20520, "Rarugitu.EfMicro.Query.QueryCacheFullWarning");
+
+    /// <summary>
+    /// A query filter uses a value that all contexts share, as <see cref="MicroFilter.Shared{T}"/> lets it (FLT-3). Logged
+    /// when the model is built.
+    /// </summary>
+    public static readonly EventId SharedFilterValueWarning = new(20600, "Rarugitu.EfMicro.Model.SharedFilterValueWarning");
 }
 
 /// <summary>
@@ -85,6 +91,13 @@ internal sealed partial class MicroLogger
             + "and compiled again when they are used. This usually means that queries put changing values into the expression tree, for example "
             + "with Expression.Constant(value) in dynamically built queries, instead of capturing them in variables, which become parameters.");
 
+    private static readonly Action<ILogger, string, string, string, Exception?> SharedFilterValueWarningMessage =
+        LoggerMessage.Define<string, string, string>(
+            LogLevel.Warning,
+            MicroEventId.SharedFilterValueWarning,
+            "The query filter '{Filter}' on '{EntityType}' uses '{Value}' as the context that built the model captured it, for every context (MicroFilter.Shared). "
+            + "This must not be a value of one request, tenant or user (FLT-3).");
+
     private readonly ILogger _command;
     private readonly ILogger _transaction;
     private readonly ILogger _query;
@@ -110,6 +123,9 @@ internal sealed partial class MicroLogger
             ClientEvaluationWarningMessage(_query, rows, clientEvaluation.Code, null);
         }
     }
+
+    /// <summary>FLT-3: a query filter shares a captured value between all contexts.</summary>
+    public void SharedFilterValueWarning(string filter, string entityType, string value) => SharedFilterValueWarningMessage(_query, filter, entityType, value, null);
 
     /// <summary>
     /// REL-5: a single query includes two or more collection navigations. Logged once per <paramref name="loggedBy"/>

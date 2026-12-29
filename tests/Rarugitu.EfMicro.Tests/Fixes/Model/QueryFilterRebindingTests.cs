@@ -72,7 +72,7 @@ public class QueryFilterRebindingTests
         => AssertPerInstance((o, t) => new MfBackReferenceDb(o, t), db => db.Orders, postgres: true);
 
     [Fact]
-    public void Configuration_that_holds_the_context_but_filters_on_a_captured_value_is_valid()
+    public void Configuration_that_holds_the_context_but_filters_on_a_shared_value_is_valid()
     {
         using var db = new MfUnrelatedCaptureDb(Options(postgres: true));
         Assert.Contains("__ef_filter_", db.Orders.ToQueryString(), StringComparison.Ordinal);
@@ -218,7 +218,7 @@ internal sealed class MfUnrelatedCaptureConfig(MfTenantDbBase db) : IEntityTypeC
     public void Configure(EntityTypeBuilder<MfTenantOrder> builder)
     {
         var deleted = false;
-        builder.HasQueryFilter(o => o.IsDeleted == deleted);
+        builder.HasQueryFilter(o => o.IsDeleted == MicroFilter.Shared(deleted));
     }
 }
 

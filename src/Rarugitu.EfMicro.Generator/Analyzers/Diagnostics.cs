@@ -127,6 +127,17 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             helpLinkUri: HelpBase + "efm1013",
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
+        public static readonly DiagnosticDescriptor FilterCapturesValue = new(
+            "EFM1014",
+            "Query filter captures a value",
+            "The query filter captures '{0}' without reading it through the context. The model is built once, so every context would use the value of the first one. Read it through a field or property of the context, use a constant or a static member, or allow it with MicroFilter.Shared({0}) if it is the same for every context (FLT-3).",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            description: "A query filter is built once, by the first instance of the context. Only what it reads through the context is read per instance. A captured variable, parameter or service keeps the value of the first instance, so a tenant filter would show every later request the first request's tenant. Building the model throws for such a filter.",
+            helpLinkUri: HelpBase + "efm1014",
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
         private const string ClientEvaluationTitle = "Query runs code on the client";
 
         public static readonly DiagnosticDescriptor ClientEvaluation = new(

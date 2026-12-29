@@ -34,6 +34,11 @@ namespace Rarugitu.EfMicro.Query.Translation;
 /// (compiler-generated closures and delegate targets included), bounded by a visited set; arrays (and so the
 /// contents of collections), strings, primitives, reflection objects and other context instances are not searched.
 /// </para>
+/// <para>
+/// Any other value captured by the filter (<c>closure.tenant.Id</c>, <c>config._tenant.Id</c>) also stays the first
+/// instance's, so it is a model error unless the filter passes it to <see cref="MicroFilter.Shared{T}"/>. Constants
+/// written in the filter and static members are not captured.
+/// </para>
 /// </remarks>
 internal sealed class FilterContextBinder : ExpressionVisitor
 {
@@ -46,8 +51,12 @@ internal sealed class FilterContextBinder : ExpressionVisitor
     private readonly MicroContext _context;
     private readonly HashSet<Expression> _evaluatable;
     private readonly HashSet<object> _inlining = new(ReferenceEqualityComparer.Instance);
+    private readonly List<Expression> _shared = [];
     private Expression? _unbindable;
+    private Expression? _captured;
     private string? _hint;
+    private bool _inChain;
+    private bool _inShared;
 
     private FilterContextBinder(MicroContext context, HashSet<Expression> evaluatable)
     {
@@ -58,9 +67,17 @@ internal sealed class FilterContextBinder : ExpressionVisitor
     /// <summary>
     /// Returns <paramref name="filter"/> with captured queries inlined and every reference to <paramref name="context"/>
     /// made a constant; sets <paramref name="unbindable"/> to the first sub-expression that reaches the context in a way
-    /// that cannot be rebound, and <paramref name="hint"/> to advice specific to it, if any.
+    /// that cannot be rebound, and <paramref name="hint"/> to advice specific to it, if any. <paramref name="captured"/> is the
+    /// first captured value that the filter does not read through the context, and <paramref name="shared"/> has those that it
+    /// allows with <see cref="MicroFilter.Shared{T}"/>.
     /// </summary>
-    public static LambdaExpression Bind(LambdaExpression filter, MicroContext context, out Expression? unbindable, out string? hint)
+    public static LambdaExpression Bind(
+        LambdaExpression filter,
+        MicroContext context,
+        out Expression? unbindable,
+        out string? hint,
+        out Expression? captured,
+        out IReadOnlyList<Expression> shared)
     {
         var nominator = new ParameterExtractor.Nominator();
         nominator.Visit(filter.Body);
@@ -68,6 +85,8 @@ internal sealed class FilterContextBinder : ExpressionVisitor
         var body = binder.Visit(filter.Body)!;
         unbindable = binder._unbindable;
         hint = binder._hint;
+        captured = binder._captured;
+        shared = binder._shared;
         return body == filter.Body ? filter : Expression.Lambda(filter.Type, body, filter.Parameters);
     }
 
@@ -105,10 +124,79 @@ internal sealed class FilterContextBinder : ExpressionVisitor
             }
         }
 
+        if (node is MethodCallExpression { Method: { Name: nameof(MicroFilter.Shared) } method, Arguments: [var operand] } && method.DeclaringType == typeof(MicroFilter))
+        {
+            var (outer, captured) = (_inShared, _captured);
+            (_inShared, _captured) = (true, null);
+            var allowed = Visit(operand)!;
+            if (_captured is not null)
+            {
+                _shared.Add(operand);
+            }
+
+            (_inShared, _captured) = (outer, captured);
+            return allowed;
+        }
+
+        // Only the whole chain says what it reads: closure.holder.Db.TenantId is read through the context.
+        var isPart = _inChain;
+        _inChain = IsAccessChain(node);
         var visited = base.Visit(node)!;
+        _inChain = isPart;
+        if (!isPart && _captured is null && IsCaptured(visited))
+        {
+            _captured = visited;
+        }
+        else if (visited is MethodCallExpression { Object: ConstantExpression target } && ReferenceEquals(target, _captured))
+        {
+            _captured = visited; // the configuration class's method says more than the class itself
+        }
+
         CheckOpaqueOperands(visited);
         return visited;
     }
+
+    /// <summary>
+    /// Whether <paramref name="node"/> reads an object the filter captured (a closure, a configuration class) that is not the
+    /// context. The compiler captures only in such objects: other constants are written in the filter.
+    /// </summary>
+    private bool IsCaptured(Expression node)
+        => IsAccessChain(node) && Root(node) is { Value: { } root } && !ReferenceEquals(root, _context) && root is not ValueType && !IsLeaf(root);
+
+    /// <summary>A captured value as the filter's source names it: <c>tenant.Id</c>, not <c>value(…+&lt;&gt;c__DisplayClass0_0).tenant.Id</c>.</summary>
+    public static string Describe(Expression node)
+    {
+        return Name(node) ?? ExpressionPrinter.Print(node, 200, hideValues: true);
+
+        static string? Name(Expression? node)
+            => node switch
+            {
+                ConstantExpression { Value: { } value } when !IsLeaf(value) && value is not System.Collections.IEnumerable => "this",
+                MemberExpression { Expression: null } member => $"{member.Member.DeclaringType!.Name}.{member.Member.Name}",
+                MemberExpression member when Name(member.Expression) is { } instance => Join(instance, member.Member.Name),
+                MethodCallExpression { Object: { } target, Arguments.Count: 0 } call when Name(target) is { } instance => Join(instance, call.Method.Name) + "()",
+                InvocationExpression { Arguments.Count: 0 } invocation when Name(invocation.Expression) is { } function => function + "()",
+                UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs } unary => Name(unary.Operand),
+                _ => null,
+            };
+
+        // The compiler names the field of a primary constructor's parameter <tenant>P.
+        static string Join(string instance, string member)
+        {
+            member = member.StartsWith('<') && member.IndexOf('>', StringComparison.Ordinal) is > 1 and var end ? member[1..end] : member;
+            return instance == "this" ? member : $"{instance}.{member}";
+        }
+    }
+
+    /// <summary>The constant an access chain starts at; <see langword="null"/> for a static member.</summary>
+    private static ConstantExpression? Root(Expression? node)
+        => node switch
+        {
+            ConstantExpression constant => constant,
+            MemberExpression member => Root(member.Expression),
+            UnaryExpression unary => Root(unary.Operand),
+            _ => null,
+        };
 
     /// <summary>
     /// A captured EF Micro query (a field or property chain holding an <see cref="IQueryable"/>, e.g. a closure's
@@ -249,14 +337,7 @@ internal sealed class FilterContextBinder : ExpressionVisitor
         };
 
     /// <summary>Whether the chain starts at a constant holding the context (after rewriting), so it is rebound as a whole.</summary>
-    private bool StartsAtContext(Expression node)
-        => node switch
-        {
-            ConstantExpression constant => ReferenceEquals(constant.Value, _context),
-            MemberExpression { Expression: { } instance } => StartsAtContext(instance),
-            UnaryExpression unary => StartsAtContext(unary.Operand),
-            _ => false,
-        };
+    private bool StartsAtContext(Expression node) => ReferenceEquals(Root(node)?.Value, _context);
 
     /// <summary>Evaluates an access chain; <see langword="false"/> when it cannot be evaluated (a getter threw, a null instance).</summary>
     private static bool TryEvaluate(Expression node, out object? value)

@@ -1,6 +1,6 @@
 # EF Micro diagnostics
 
-The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model and generator checks (EFM1001–EFM1003, EFM1006–EFM1011, EFM1013) run when the compilation completes (full builds and solution-wide analysis), and the model checks use the same conventions as the runtime model builder. Fluent configuration on a generic `EntityTypeBuilder<T>` (a generic base configuration class, a generic extension method, a generic helper) is followed to the type arguments the code passes for `T`. The checks skip anything configured with the Fluent API in a way they can't follow: if a type parameter used in key or ignore configuration has no type argument the analyzer can see, the model checks are skipped for the compilation; if one used in relationship configuration has none, the relationship checks (EFM1002, EFM1008) are skipped; and if a relationship's `HasOne`/`HasMany` call can't be followed (a builder held in a parameter or field, a navigation that isn't a simple lambda or string), the relationship checks are skipped for both entity types. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
+The `Rarugitu.EfMicro` package ships Roslyn analyzers next to the source generator (PRD DIA-3). They catch at build time what would otherwise fail when the model is built or a query runs. The model and generator checks (EFM1001–EFM1003, EFM1006–EFM1011, EFM1013, EFM1014) run when the compilation completes (full builds and solution-wide analysis), and the model checks use the same conventions as the runtime model builder. Fluent configuration on a generic `EntityTypeBuilder<T>` (a generic base configuration class, a generic extension method, a generic helper) is followed to the type arguments the code passes for `T`. The checks skip anything configured with the Fluent API in a way they can't follow: if a type parameter used in key or ignore configuration has no type argument the analyzer can see, the model checks are skipped for the compilation; if one used in relationship configuration has none, the relationship checks (EFM1002, EFM1008) are skipped; and if a relationship's `HasOne`/`HasMany` call can't be followed (a builder held in a parameter or field, a navigation that isn't a simple lambda or string), the relationship checks are skipped for both entity types. A warning therefore means the model build would fail, and no warning doesn't prove it will succeed.
 
 Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.EFM1004.severity = error`.
 
@@ -19,6 +19,7 @@ Change the severity in `.editorconfig` as usual, for example `dotnet_diagnostic.
 | [EFM1011](#efm1011) | Warning | Configuration classes are not applied to entity types bound to a context's type parameter |
 | [EFM1012](#efm1012) | Error | Query runs code on the client |
 | [EFM1013](#efm1013) | Error | Configuration classes of a base context in another assembly are not applied |
+| [EFM1014](#efm1014) | Error | Query filter captures a value |
 
 Errors and warnings that appear only at run time are listed in [Runtime errors and warnings](#runtime-errors-and-warnings).
 
@@ -213,6 +214,34 @@ When the context should go without the classes (an administration tool that read
 
 The check looks at the nearest base context in another assembly only. If that context itself lost the classes of its own base context, its project has the error, and a context derived from it is not told about them again. An entity type the derived context leaves out with `Ignore<T>()` still counts; use the pragma there.
 
+## EFM1014
+
+**Query filter captures a value** (Error, FLT-3).
+
+The model is built once, by the first instance of the context, and its query filters with it. What a filter reads through the context is read from the context that runs the query. Anything else it captures stays what the first instance captured, so a tenant filter would show every later request the first request's tenant.
+
+```csharp
+public class ShopDb(MicroContextOptions<ShopDb> options, ITenant tenant) : MicroContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        var id = tenant.Id;
+        modelBuilder.Entity<Order>().HasQueryFilter(o => o.TenantId == id);         // EFM1014: the first instance's tenant
+        modelBuilder.Entity<Order>().HasQueryFilter(o => o.TenantId == tenant.Id);  // fixed: a field of the context
+    }
+}
+```
+
+To fix it, do one of these:
+
+- Read the value through the context: a field, property or primary constructor parameter of it. Pass the context, not the service, to a configuration class or helper (`new OrderConfig(this)`, then `o => o.TenantId == db.TenantId`).
+- Use a constant or a static member. A static member is read each time a query runs, so `Tenant.Current` over an `AsyncLocal` works.
+- If the value is the same for every context, such as a setting, allow it: `o => o.Region == MicroFilter.Shared(settings.Region)`. Each time a model with such a filter is built, warning 20600 (`Rarugitu.EfMicro.Model.SharedFilterValueWarning`) names the filter and the value. The value is still read each time a query runs, but from the object that the first context captured.
+
+Captured queries (`IQueryable<T>`) are not values: they become part of the filter, and the values inside them follow the same rule.
+
+**The model builder checks every filter** when the context type is first used, because the build can't see everything: filters held in variables or built by hand, values inside captured queries, and objects that may be the context itself. The build check stays silent for a captured `object`, and for an interface that a context of the project implements or when the project has no context. Turning EFM1014 off doesn't turn that check off; only `MicroFilter.Shared` does. If a context of another project implements the interface, the build error can be wrong: suppress it there with `#pragma warning disable EFM1014`.
+
 ## Runtime errors and warnings
 
 These come from the model builder, the translator and the write pipeline at run time. They are `InvalidOperationException` unless noted; messages start with `EF Micro:` and name what to change.
@@ -224,6 +253,7 @@ An error that names a part of a query shows its text, date, `Guid`, `decimal` an
 | Cause | What to do |
 |---|---|
 | A query filter reaches the context instance through a method, property getter, delegate or constructor of another object (`config.CurrentTenant()`), however deep in the captured objects, or through a method call that returns a context. Every instance would use the first instance's values (FLT-3). The search covers up to 100,000 reachable objects; beyond that a value is treated as not holding the context. | Reference the context itself in the filter lambda (`o => o.TenantId == db.TenantId`), or pass the context to the configuration class or helper. |
+| A query filter uses a captured value that it does not read through the context (FLT-3, [EFM1014](#efm1014)). | Read it through the context, use a constant or a static member, or allow it with `MicroFilter.Shared(value)`. |
 | A query filter uses a captured query typed `IEnumerable<T>` (`IEnumerable<int> allowed = Memberships.Where(...).Select(...)`). | Declare it `IQueryable<T>`: it is then inlined as a subquery that runs with the executing context's values. |
 | A query filter with `applyToWrites: true` uses a navigation (FLT-5). | Filter on the entity's own columns. |
 | A `[ConcurrencyCheck]` version counter can be NULL (`int? Version`): NULL cannot be incremented (CON-2). | Declare it as `int` or `long`, on a `NOT NULL` column. |
@@ -301,6 +331,7 @@ An error that names a part of a query shows its text, date, `Guid`, `decimal` an
 | 20500 | `Rarugitu.EfMicro.Query.ClientEvaluationWarning` (see [EFM1012](#efm1012)) | Warning |
 | 20504 | `Rarugitu.EfMicro.Query.MultipleCollectionIncludeWarning` | Warning |
 | 20520 | `Rarugitu.EfMicro.Query.QueryCacheFullWarning` | Warning |
+| 20600 | `Rarugitu.EfMicro.Model.SharedFilterValueWarning` (see [EFM1014](#efm1014)) | Warning |
 
 Event 20101 for a query is written when its reader is closed: `Executed DbCommand (12ms, 30 rows read in 1215ms) [Parameters=[...], ...]`. `Elapsed` is the execution time (until the reader opened, as in EF Core), `TotalElapsed` the time until the reader was closed, which includes the time the caller spent between rows; `Rows` is the number of rows read. Writes log `Executed DbCommand (12ms, 1 rows)`. An error thrown while reading rows, rather than while executing the command, is not logged as a failed command.
 
