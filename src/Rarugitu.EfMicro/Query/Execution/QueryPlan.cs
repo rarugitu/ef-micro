@@ -40,6 +40,9 @@ internal sealed class StatementPlan
 
     public SelectExpression Select { get; }
 
+    /// <summary>The names of the collection parameters of the statement (<c>IN</c> lists).</summary>
+    public IEnumerable<string> CollectionParameters => _collectionParameters.Select(p => p.Name);
+
     /// <summary>
     /// The statement for diagnostics: <c>SELECT</c>, with the table as <c>db.collection.name</c> when the statement reads
     /// a single table (no joins or set operations; A-5).
@@ -252,26 +255,28 @@ internal sealed class StatementPlan
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private sealed class CollectionParameterFinder : SqlExpressionVisitor
+}
+
+/// <summary>Finds the collection parameters (<c>IN</c> lists) of a statement or write command.</summary>
+internal sealed class CollectionParameterFinder : SqlExpressionVisitor
+{
+    private readonly List<SqlParameterExpression> _found = [];
+
+    public static SqlParameterExpression[] Find(SqlExpression expression)
     {
-        private readonly List<SqlParameterExpression> _found = [];
+        var finder = new CollectionParameterFinder();
+        finder.Visit(expression);
+        return finder._found.DistinctBy(p => p.Name).ToArray();
+    }
 
-        public static SqlParameterExpression[] Find(SqlExpression expression)
+    protected internal override SqlExpression VisitIn(InExpression node)
+    {
+        if (node.ValuesParameter is { } parameter)
         {
-            var finder = new CollectionParameterFinder();
-            finder.Visit(expression);
-            return finder._found.DistinctBy(p => p.Name).ToArray();
+            _found.Add(parameter);
         }
 
-        protected internal override SqlExpression VisitIn(InExpression node)
-        {
-            if (node.ValuesParameter is { } parameter)
-            {
-                _found.Add(parameter);
-            }
-
-            return base.VisitIn(node);
-        }
+        return base.VisitIn(node);
     }
 }
 
@@ -319,6 +324,9 @@ internal sealed class QueryPlan
 
     /// <summary>Parameters computed per execution (filter values from the context, LIKE patterns, …), in dependency order.</summary>
     public RuntimeParameter[] RuntimeParameters { get; init; } = [];
+
+    /// <summary>The names of the parameters whose values are lists, read once per execution (<see cref="ParameterValues.CopySequences"/>).</summary>
+    public string[] CollectionParameters => field ??= Statements.SelectMany(s => s.CollectionParameters).Distinct(StringComparer.Ordinal).ToArray();
 
     /// <summary>REL-5: the single query includes two or more collection navigations and AsSingleQuery() was not called.</summary>
     public bool WarnMultipleCollections { get; init; }
@@ -451,7 +459,8 @@ internal sealed class WritePlan
         var generator = provider.CreateQuerySqlGenerator();
         ParameterPrefix = generator.ParameterPrefix;
         SelectsRowCount = generator.WriteCommandsSelectRowCount;
-        if (!HasCollectionParameters(command) || !generator.RequiresCollectionValues)
+        CollectionParameters = CollectionParameterFinder.Find(command).Select(p => p.Name).ToArray();
+        if (CollectionParameters.Length == 0 || !generator.RequiresCollectionValues)
         {
             _sql = generator.Generate(command);
         }
@@ -471,6 +480,9 @@ internal sealed class WritePlan
     public string ParameterPrefix { get; }
 
     public RuntimeParameter[] RuntimeParameters { get; }
+
+    /// <summary>The names of the parameters whose values are lists, read once per execution (<see cref="ParameterValues.CopySequences"/>).</summary>
+    public string[] CollectionParameters { get; }
 
     /// <summary>Whether the command selects its own affected-row count (SQL Server), read with ExecuteScalar.</summary>
     public bool SelectsRowCount { get; }
@@ -509,24 +521,6 @@ internal sealed class WritePlan
 
             default:
                 return command;
-        }
-    }
-
-    private static bool HasCollectionParameters(SqlExpression expression)
-    {
-        var finder = new InParameterFinder();
-        finder.Visit(expression);
-        return finder.Found;
-    }
-
-    private sealed class InParameterFinder : SqlExpressionVisitor
-    {
-        public bool Found { get; private set; }
-
-        protected internal override SqlExpression VisitIn(InExpression node)
-        {
-            Found |= node.ValuesParameter is not null;
-            return base.VisitIn(node);
         }
     }
 }

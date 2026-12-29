@@ -162,7 +162,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         var parameterized = ParameterExtractor.Extract(command, context, values);
         var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
         var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
-        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        CompleteValues(plan.RuntimeParameters, plan.CollectionParameters, queryContext);
         var builder = new StringBuilder();
         AppendStatement(builder, plan.GetSql(queryContext.ParameterValues), queryContext);
         return builder.ToString();
@@ -174,7 +174,7 @@ internal sealed class QueryPipeline : IQueryPipeline
         var parameterized = ParameterExtractor.Extract(command, context, values);
         var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
         var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
-        ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+        CompleteValues(plan.RuntimeParameters, plan.CollectionParameters, queryContext);
         return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
     }
 
@@ -204,18 +204,19 @@ internal sealed class QueryPipeline : IQueryPipeline
         => (_writeFilters ?? Interlocked.CompareExchange(ref _writeFilters, new(), null) ?? _writeFilters!)
             .GetOrAdd((entityType, tableAlias), key => QueryWriteFilter.Create(services, key.EntityType, key.Alias));
 
-    internal static void ComputeRuntimeParameters(RuntimeParameter[] parameters, QueryContext queryContext)
+    /// <summary>
+    /// Adds the values computed per execution to the extracted ones and fixes the values of the lists, before anything (the
+    /// SQL text of a list depends on its values) reads them.
+    /// </summary>
+    private static void CompleteValues(RuntimeParameter[] parameters, string[] collections, QueryContext queryContext)
     {
-        if (parameters.Length == 0)
-        {
-            return;
-        }
-
         var values = queryContext.ParameterValues;
         foreach (var parameter in parameters)
         {
             values.Set(parameter.Name, parameter.Compute(queryContext.Context, values));
         }
+
+        values.CopySequences(collections);
     }
 
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
@@ -230,7 +231,7 @@ internal sealed class QueryPipeline : IQueryPipeline
                 {
                     entry.Plan.ClientEvaluation?.EnsureAllowed(context.Options);
                     var hit = new QueryContext(context, cached);
-                    ComputeRuntimeParameters(entry.Plan.RuntimeParameters, hit);
+                    CompleteValues(entry.Plan.RuntimeParameters, entry.Plan.CollectionParameters, hit);
                     return (entry.Plan, hit);
                 }
 
@@ -252,7 +253,7 @@ internal sealed class QueryPipeline : IQueryPipeline
 
             plan.ClientEvaluation?.EnsureAllowed(context.Options);
             var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
-            ComputeRuntimeParameters(plan.RuntimeParameters, queryContext);
+            CompleteValues(plan.RuntimeParameters, plan.CollectionParameters, queryContext);
             return (plan, queryContext);
         }
         finally
