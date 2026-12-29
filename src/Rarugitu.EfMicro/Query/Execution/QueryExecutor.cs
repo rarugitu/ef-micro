@@ -97,9 +97,17 @@ internal static class QueryExecutor
         }
         finally
         {
-            diagnostics.Close(reader, rows);
-            WarnClientEvaluation(plan, context, rows);
-            interception?.Executed(rows);
+            // Closing the reader reads the rest of the result, which can fail (PostgreSQL). The command is reported anyway.
+            try
+            {
+                diagnostics.Close(reader, rows);
+            }
+            finally
+            {
+                WarnClientEvaluation(plan, context, rows);
+                interception?.Executed(rows);
+            }
+
             if (finished || suspended)
             {
                 lease.Complete();
@@ -196,12 +204,18 @@ internal static class QueryExecutor
         }
         finally
         {
-            await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
-            diagnostics.Completed(rows);
-            WarnClientEvaluation(plan, context, rows);
-            if (interception is not null)
+            try
             {
-                await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                diagnostics.Completed(rows);
+                WarnClientEvaluation(plan, context, rows);
+                if (interception is not null)
+                {
+                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (finished || suspended)
@@ -276,8 +290,14 @@ internal static class QueryExecutor
             }
             finally
             {
-                diagnostics.Close(reader, rows);
-                interception?.Executed(rows);
+                try
+                {
+                    diagnostics.Close(reader, rows);
+                }
+                finally
+                {
+                    interception?.Executed(rows);
+                }
             }
 
             totalRows += rows;
@@ -342,11 +362,17 @@ internal static class QueryExecutor
             }
             finally
             {
-                await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
-                diagnostics.Completed(rows);
-                if (interception is not null)
+                try
                 {
-                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    diagnostics.Completed(rows);
+                    if (interception is not null)
+                    {
+                        await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -493,12 +519,18 @@ internal static class QueryExecutor
             }
             finally
             {
-                await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
-                diagnostics.Completed(rows);
-                WarnClientEvaluation(plan, context, rows);
-                if (interception is not null)
+                try
                 {
-                    await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    await CommandCancellation.CloseAsync(reader, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    diagnostics.Completed(rows);
+                    WarnClientEvaluation(plan, context, rows);
+                    if (interception is not null)
+                    {
+                        await interception.ExecutedAsync(rows, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 
