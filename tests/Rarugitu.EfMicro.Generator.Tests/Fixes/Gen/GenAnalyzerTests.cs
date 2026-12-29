@@ -120,6 +120,28 @@ public sealed class GenAnalyzerTests
         Assert.Contains("file-local", diagnostic.GetMessage(), StringComparison.Ordinal);
     }
 
+    /// <summary>The analyzers read attributes where the model builder does: on base types and overridden properties.</summary>
+    [Theory]
+    [InlineData("[Keyless] public abstract class Base { public string Label { get; set; } = \"\"; } public class Item : Base { public int Total { get; set; } }", "")]
+    [InlineData("[PrimaryKey(nameof(Code))] public abstract class Base { public int Code { get; set; } } public class Item : Base { public int Total { get; set; } }", "Code")]
+    [InlineData("public abstract class Base { [Key] public virtual int Number { get; set; } } public class Item : Base { public override int Number { get; set; } }", "Number")]
+    [InlineData("public abstract class Base { [NotMapped, ConcurrencyCheck] public virtual string Text { get; set; } = \"\"; } public class Item : Base { public int Id { get; set; } public override string Text { get; set; } = \"\"; }", "Id")]
+    [InlineData("public abstract class Base { [Timestamp] public virtual byte[] Stamp { get; set; } = []; } public class Item : Base { public int Id { get; set; } [ConcurrencyCheck] public override byte[] Stamp { get; set; } = []; }", "Id")]
+    public async Task Inherited_attributes_count(string entity, string key)
+    {
+        var source = $$"""
+            public class Db : MicroContext
+            {
+                public MicroSet<Item> Items { get; set; } = null!;
+                protected override void OnConfiguring(MicroContextOptionsBuilder optionsBuilder) => optionsBuilder.UseSqlServer("Server=localhost");
+            }
+            """ + entity;
+        await AssertIds(source);
+
+        using var db = (MicroContext)Activator.CreateInstance(GeneratorHarness.CompileAndLoad(Usings + source).GetType("Db", throwOnError: true)!)!;
+        Assert.Equal(key, string.Join(",", Assert.Single(db.Model.EntityTypes).PrimaryKey?.Properties.Select(p => p.Name) ?? []));
+    }
+
     // ------------------------------------------------------------------ EFM1001 (G-6)
 
     private const string Thing = "public class Thing { public string Code { get; set; } = \"\"; }\npublic class Other { public string Code { get; set; } = \"\"; }\n";

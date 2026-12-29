@@ -516,7 +516,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 if (type is INamedTypeSymbol named
                     && SymbolHelpers.GetMappableProperties(named).FirstOrDefault(p => p.Name == member) is { } property)
                 {
-                    return SymbolHelpers.HasAttribute(property, DataAnnotations, "TimestampAttribute") || IsComputed(property) || _unfollowedGenerated.Contains(Normalize(property.Type));
+                    return SymbolHelpers.HasInheritedAttribute(property, DataAnnotations, "TimestampAttribute") || IsComputed(property) || _unfollowedGenerated.Contains(Normalize(property.Type));
                 }
 
                 return false;
@@ -525,14 +525,14 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             private void CheckKey(CompilationAnalysisContext context, INamedTypeSymbol entity)
             {
                 if (_keyed.Contains(entity)
-                    || SymbolHelpers.HasAttribute(entity, SymbolHelpers.CoreNamespace, "KeylessAttribute")
-                    || SymbolHelpers.HasAttribute(entity, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
+                    || SymbolHelpers.HasInheritedAttribute(entity, SymbolHelpers.CoreNamespace, "KeylessAttribute")
+                    || SymbolHelpers.HasInheritedAttribute(entity, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
                 {
                     return;
                 }
 
                 var properties = MappedProperties(entity).ToList();
-                var keyed = properties.Where(p => SymbolHelpers.HasAttribute(p, DataAnnotations, "KeyAttribute")).ToList();
+                var keyed = properties.Where(p => SymbolHelpers.HasInheritedAttribute(p, DataAnnotations, "KeyAttribute")).ToList();
                 if (keyed.Count > 1)
                 {
                     Report(context, Diagnostics.CompositeKeyWithKeyAttributes, entity, null, entity.Name, string.Join(", ", keyed.Select(p => p.Name)));
@@ -552,7 +552,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                 foreach (var property in MappedProperties(entity))
                 {
                     if (checkConcurrency
-                        && SymbolHelpers.HasAttribute(property, DataAnnotations, "ConcurrencyCheckAttribute")
+                        && SymbolHelpers.HasInheritedAttribute(property, DataAnnotations, "ConcurrencyCheckAttribute")
                         && !IsVersionCounterType(property.Type)
                         && !IsStoreGenerated(entity, property.Name))
                     {
@@ -620,7 +620,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                     return; // the reference navigation on the dependent is checked on its own
                 }
 
-                if (SymbolHelpers.HasAttribute(navigation, DataAnnotationsSchema, "ForeignKeyAttribute") || PrincipalKeyName(principal) is not { } key)
+                if (SymbolHelpers.HasInheritedAttribute(navigation, DataAnnotationsSchema, "ForeignKeyAttribute") || PrincipalKeyName(principal) is not { } key)
                 {
                     return;
                 }
@@ -639,7 +639,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
                     return configured is null ? null : MappedProperties(target).FirstOrDefault(p => p.Name == configured);
                 }
 
-                var named = SymbolHelpers.GetAttribute(navigation, DataAnnotationsSchema, "InversePropertyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string;
+                var named = SymbolHelpers.GetInheritedAttribute(navigation, DataAnnotationsSchema, "InversePropertyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string;
                 foreach (var candidate in MappedProperties(target))
                 {
                     if ((named is not null && candidate.Name != named)
@@ -661,9 +661,9 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             }
 
             private bool HasExplicitForeignKey(INamedTypeSymbol dependent, IPropertySymbol navigation, IPropertySymbol? inverse)
-                => SymbolHelpers.HasAttribute(navigation, DataAnnotationsSchema, "ForeignKeyAttribute")
-                   || (inverse is not null && SymbolHelpers.HasAttribute(inverse, DataAnnotationsSchema, "ForeignKeyAttribute"))
-                   || MappedProperties(dependent).Any(p => SymbolHelpers.GetAttribute(p, DataAnnotationsSchema, "ForeignKeyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string == navigation.Name);
+                => SymbolHelpers.HasInheritedAttribute(navigation, DataAnnotationsSchema, "ForeignKeyAttribute")
+                   || (inverse is not null && SymbolHelpers.HasInheritedAttribute(inverse, DataAnnotationsSchema, "ForeignKeyAttribute"))
+                   || MappedProperties(dependent).Any(p => SymbolHelpers.GetInheritedAttribute(p, DataAnnotationsSchema, "ForeignKeyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string == navigation.Name);
 
             /// <summary>The runtime's FK conventions: &lt;navigation&gt;&lt;key&gt;, &lt;navigation&gt;Id, &lt;principal&gt;&lt;key&gt;, &lt;principal&gt;Id, or the key name itself.</summary>
             private static List<string> ForeignKeyCandidates(string? navigationName, INamedTypeSymbol principal, string key)
@@ -691,13 +691,13 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             /// <summary>The single-property primary key name, or <see langword="null"/> when composite, configured or unknown.</summary>
             private string? PrincipalKeyName(INamedTypeSymbol principal)
             {
-                if (_keyed.Contains(principal) || SymbolHelpers.HasAttribute(principal, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
+                if (_keyed.Contains(principal) || SymbolHelpers.HasInheritedAttribute(principal, SymbolHelpers.CoreNamespace, "PrimaryKeyAttribute"))
                 {
                     return null;
                 }
 
                 var properties = MappedProperties(principal).ToList();
-                var keyed = properties.Where(p => SymbolHelpers.HasAttribute(p, DataAnnotations, "KeyAttribute")).ToList();
+                var keyed = properties.Where(p => SymbolHelpers.HasInheritedAttribute(p, DataAnnotations, "KeyAttribute")).ToList();
                 return keyed.Count switch
                 {
                     1 => keyed[0].Name,
@@ -714,7 +714,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             {
                 foreach (var property in SymbolHelpers.GetMappableProperties(type))
                 {
-                    if (!SymbolHelpers.HasAttribute(property, DataAnnotationsSchema, "NotMappedAttribute")
+                    if (!SymbolHelpers.HasInheritedAttribute(property, DataAnnotationsSchema, "NotMappedAttribute")
                         && !_ignoredProperties.Contains((type, property.Name))
                         && !_ignored.Contains(Normalize(SymbolHelpers.Unwrap(property.Type))))
                     {
@@ -724,7 +724,7 @@ namespace Rarugitu.EfMicro.Generator.Analyzers
             }
 
             private static bool IsComputed(IPropertySymbol property)
-                => SymbolHelpers.GetAttribute(property, DataAnnotationsSchema, "DatabaseGeneratedAttribute") is { ConstructorArguments.Length: 1 } generated
+                => SymbolHelpers.GetInheritedAttribute(property, DataAnnotationsSchema, "DatabaseGeneratedAttribute") is { ConstructorArguments.Length: 1 } generated
                    && generated.ConstructorArguments[0].Value is 2; // DatabaseGeneratedOption.Computed
 
             private static bool IsVersionCounterType(ITypeSymbol type)
