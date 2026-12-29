@@ -87,7 +87,8 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
         {
             // OFFSET requires ORDER BY.
             AppendLine();
-            Append("ORDER BY (SELECT 1)");
+            Append("ORDER BY ");
+            AppendAnyOrder(node);
             return;
         }
 
@@ -133,10 +134,16 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             }
             else
             {
-                Append("(SELECT 1)");
+                AppendAnyOrder(node);
             }
         }
     }
+
+    /// <summary>
+    /// An ORDER BY item for rows in no particular order. With DISTINCT it must be in the select list, so its first column is
+    /// used there: the rows are sorted to find the distinct ones anyway.
+    /// </summary>
+    private void AppendAnyOrder(SelectExpression node) => Append(node.IsDistinct ? "1" : "(SELECT 1)");
 
     private static bool IsMadeOfValues(SqlExpression? expression)
         => expression switch
