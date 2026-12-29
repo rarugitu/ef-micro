@@ -246,6 +246,6 @@ public sealed class MfCyclicHolderDb(MicroContextOptions options) : MfMembership
     {
         var node = new MfCyclicNode { Value = 5 };
         node.Next = new MfCyclicNode { Next = node, Value = 6 };
-        modelBuilder.Entity<MfMemberOrder>().HasQueryFilter(o => o.TenantId == node.Value);
+        modelBuilder.Entity<MfMemberOrder>().HasQueryFilter(o => o.TenantId == MicroFilter.Shared(node.Value));
     }
 }
