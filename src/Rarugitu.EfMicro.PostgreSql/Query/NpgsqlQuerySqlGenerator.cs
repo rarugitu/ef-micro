@@ -108,6 +108,7 @@ public class NpgsqlQuerySqlGenerator : QuerySqlGenerator
             var t when t == typeof(int) => ToArray<int>(values),
             var t when t == typeof(long) => ToArray<long>(values),
             var t when t == typeof(short) => ToArray<short>(values),
+            var t when t == typeof(uint) => ToArray<uint>(values), // xid (xmin): other uint values are stored as bigint
             var t when t == typeof(byte) => values.Select(v => v is null ? (short?)null : (byte)v).ToArray(),
             var t when t == typeof(bool) => ToArray<bool>(values),
             var t when t == typeof(decimal) => ToArray<decimal>(values),

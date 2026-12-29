@@ -506,7 +506,7 @@ internal sealed class NpgsqlIntervalTypeMapping : TimeSpanTypeMapping
 
 /// <summary>The <c>xid</c> type of the <c>xmin</c> row version (CON-1).</summary>
 [Experimental("EFMICRO001")]
-internal sealed class NpgsqlXidTypeMapping : TypeMapping
+internal sealed class NpgsqlXidTypeMapping : TypeMapping, INpgsqlTypedMapping
 {
     public NpgsqlXidTypeMapping()
         : base(new TypeMappingParameters(typeof(uint), "xid"))
@@ -518,6 +518,8 @@ internal sealed class NpgsqlXidTypeMapping : TypeMapping
     {
     }
 
+    public NpgsqlDbType? NpgsqlDbType => NpgsqlTypes.NpgsqlDbType.Xid;
+
     protected override TypeMapping Clone(TypeMappingParameters parameters) => new NpgsqlXidTypeMapping(parameters);
 
     public override object ReadProviderValue(DbDataReader reader, int ordinal) => reader.GetFieldValue<uint>(ordinal);
@@ -526,7 +528,7 @@ internal sealed class NpgsqlXidTypeMapping : TypeMapping
     {
         if (parameter is NpgsqlParameter npgsqlParameter)
         {
-            npgsqlParameter.NpgsqlDbType = NpgsqlDbType.Xid;
+            npgsqlParameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Xid;
         }
     }
 
