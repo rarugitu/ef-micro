@@ -2861,7 +2861,8 @@ internal sealed partial class QueryTranslator
                     value = CaseWhen(predicate, value);
                 }
 
-                if (distinct)
+                // MIN and MAX of distinct values are those of all values (DISTINCT cannot be inside the cast a boolean needs).
+                if (distinct && name is nameof(Enumerable.Sum) or nameof(Enumerable.Average))
                 {
                     value = new SqlTemplateExpression("DISTINCT {0}", [Sql.ApplyDefaultTypeMapping(value)], value.Type, value.TypeMapping);
                 }

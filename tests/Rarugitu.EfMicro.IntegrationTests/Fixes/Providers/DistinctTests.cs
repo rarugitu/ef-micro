@@ -20,6 +20,26 @@ public abstract class DistinctTests(TypesFixture fixture) : ProviderTestBase(fix
         Assert.Equal(1, await db.PvRows.Select(r => r.A).Distinct().Skip(1).CountAsync(Ct));
         Assert.Equal([true], await db.PvRows.Select(r => r.A).Distinct().OrderBy(a => a).Skip(1).ToListAsync(Ct));
     }
+
+    [Fact]
+    public async Task Minimum_and_maximum_of_distinct_values()
+    {
+        await using var db = Db();
+
+        var actual = await db.PvRows.GroupBy(r => r.B)
+            .Select(g => new
+            {
+                g.Key,
+                Min = g.Select(r => r.A).Distinct().Min(),
+                Max = g.Select(r => r.A).Distinct().Max(),
+                Id = g.Select(r => r.Id).Distinct().Max(),
+                Sum = g.Select(r => r.A ? 1 : 2).Distinct().Sum(),
+            })
+            .OrderBy(g => g.Key)
+            .ToListAsync(Ct);
+
+        Assert.Equal([(false, false, true, 2, 3), (true, true, true, 3, 1)], actual.Select(g => (g.Key, g.Min, g.Max, g.Id, g.Sum)));
+    }
 }
 
 [Collection(TypesPostgreSqlCollection.Name)]
