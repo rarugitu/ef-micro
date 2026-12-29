@@ -85,10 +85,10 @@ Integer division truncates as in C#, also for `ulong`, which is stored as a deci
 
 | Member | PostgreSQL | SQL Server |
 |---|---|---|
-| `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, `DayOfYear`, `DayOfWeek` (`DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`) | `date_part(...)`; `timestamp with time zone` values are read at UTC | `DATEPART(...)`; `DayOfWeek` is `(DATEPART(weekday, x) + @@DATEFIRST - 1) % 7` |
+| `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, `DayOfYear`, `DayOfWeek` (`DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`) | `date_part(...)`; `timestamp with time zone` values are read at UTC | `DATEPART(...)`, for time parts of a `date` on `CAST(x AS datetime2)`; `DayOfWeek` is `(DATEPART(weekday, x) + @@DATEFIRST - 1) % 7` |
 | `DateTime.Date`, `DateTimeOffset.Date` | `date_trunc('day', x, 'UTC')`; `timestamp` and `date` columns: `date_trunc('day', x::timestamp)` | `CONVERT(date, x)` |
 | `DateTimeOffset.UtcDateTime` | the value itself | `CONVERT(datetime2, x AT TIME ZONE 'UTC')` |
-| `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds`, `AddMilliseconds` | `x + make_interval(...)`; days, months and years are added to a `timestamp with time zone` at UTC: `(x AT TIME ZONE 'UTC' + make_interval(...)) AT TIME ZONE 'UTC'`; a fractional amount is kept (`AddDays(1.5)` adds 36 hours) | `DATEADD(...)`; a fractional amount is added in whole milliseconds |
+| `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, `AddSeconds`, `AddMilliseconds` | `x + make_interval(...)`; days, months and years are added to a `timestamp with time zone` at UTC: `(x AT TIME ZONE 'UTC' + make_interval(...)) AT TIME ZONE 'UTC'`; a fractional amount is kept (`AddDays(1.5)` adds 36 hours) | `DATEADD(...)`; a fractional amount is added in whole milliseconds. A `date` operand (`x.Date`) is cast to `datetime2` for time parts, a `smalldatetime` for seconds, and `datetime`, `datetime2(0)` to `datetime2(2)` for milliseconds: `DATEADD` returns the type of its operand |
 | `DateOnly.AddYears/AddMonths/AddDays` | as above, cast back to `date` | `DATEADD` |
 | `TimeOnly.AddHours/AddMinutes` | as above | `DATEADD` |
 | `span.TotalDays`, `TotalHours`, `TotalMinutes`, `TotalSeconds`, `TotalMilliseconds`, also `(a - b).TotalDays`… | `date_part('epoch', x) / n` | `CAST(DATEDIFF_BIG(microsecond, b, a) AS float) / 1e6 / n`; differences are counted in whole microseconds |

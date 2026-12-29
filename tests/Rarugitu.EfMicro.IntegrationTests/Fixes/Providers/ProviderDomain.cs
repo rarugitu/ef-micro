@@ -118,6 +118,9 @@ public class PvSqlRow
     [Column(TypeName = "datetime")]
     public DateTime Legacy { get; set; }
 
+    [Column(TypeName = "datetime2(0)")]
+    public DateTime Whole { get; set; }
+
     public DateTimeOffset Off { get; set; }
 }
 

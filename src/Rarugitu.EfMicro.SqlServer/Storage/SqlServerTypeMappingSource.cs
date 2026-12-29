@@ -382,11 +382,19 @@ internal sealed class SqlServerDateTimeTypeMapping : DateTimeTypeMapping, ISqlSe
     {
     }
 
-    private SqlServerDateTimeTypeMapping(TypeMappingParameters parameters)
+    private SqlServerDateTimeTypeMapping(TypeMappingParameters parameters, SqlDbType? sentAs = null)
         : base(parameters)
-        => _sqlDbType = SqlDbTypeFor(parameters.StoreType);
+        => _sqlDbType = sentAs ?? SqlDbTypeFor(parameters.StoreType);
 
-    protected override TypeMapping Clone(TypeMappingParameters parameters) => new SqlServerDateTimeTypeMapping(parameters);
+    /// <summary>
+    /// The type of <c>x.Date</c> (<c>CONVERT(date, x)</c>): a <c>date</c> in SQL, but the values it is compared with keep
+    /// their time, as in C#. The values of a <c>date</c> column are sent as <c>date</c>.
+    /// </summary>
+    internal static readonly SqlServerDateTimeTypeMapping DatePart
+        = new(new TypeMappingParameters(typeof(System.DateTime), "date", System.Data.DbType.DateTime2), sentAs: SqlDbType.DateTime2);
+
+    protected override TypeMapping Clone(TypeMappingParameters parameters)
+        => new SqlServerDateTimeTypeMapping(parameters, parameters.StoreType == StoreType ? _sqlDbType : null);
 
     /// <summary><c>datetime</c> or <c>smalldatetime</c>, whose conversion from text takes at most 3 fractional digits.</summary>
     internal bool IsLegacyType => _sqlDbType is SqlDbType.DateTime or SqlDbType.SmallDateTime;

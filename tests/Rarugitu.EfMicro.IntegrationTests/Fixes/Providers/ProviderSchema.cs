@@ -40,11 +40,11 @@ public static class ProviderSchema
         GO
         CREATE TABLE [PvSqlRows] (
             [Id] int PRIMARY KEY, [Ch] char(6) NOT NULL, [NCh] nchar(6) NOT NULL, [Big] nvarchar(4000) NOT NULL, [AnsiBig] varchar(8000) NOT NULL,
-            [Pad] nvarchar(20) NOT NULL, [Small] smalldatetime NOT NULL, [Legacy] datetime NOT NULL, [Off] datetimeoffset NOT NULL
+            [Pad] nvarchar(20) NOT NULL, [Small] smalldatetime NOT NULL, [Legacy] datetime NOT NULL, [Whole] datetime2(0) NOT NULL, [Off] datetimeoffset NOT NULL
         );
         GO
         INSERT INTO [PvSqlRows] VALUES
-            (1, 'abc', N'abc', REPLICATE(CAST(N'x' AS nvarchar(max)), 4000), REPLICATE(CAST('y' AS varchar(max)), 8000), N' x  ', '2024-03-10T23:30:00', '2024-03-10T23:59:59.127', '2024-03-10T23:30:00+02:00'),
-            (2, 'abcdef', N'abcdef', N'b', 'c', N'yz', '2024-12-31T00:00:00', '2024-12-31T00:00:00', '2024-12-31T01:00:00+00:00');
+            (1, 'abc', N'abc', REPLICATE(CAST(N'x' AS nvarchar(max)), 4000), REPLICATE(CAST('y' AS varchar(max)), 8000), N' x  ', '2024-03-10T23:30:00', '2024-03-10T23:59:59.127', '2024-03-10T23:59:59', '2024-03-10T23:30:00+02:00'),
+            (2, 'abcdef', N'abcdef', N'b', 'c', N'yz', '2024-12-31T00:00:00', '2024-12-31T00:00:00', '2024-12-31T00:00:00', '2024-12-31T01:00:00+00:00');
         """;
 }

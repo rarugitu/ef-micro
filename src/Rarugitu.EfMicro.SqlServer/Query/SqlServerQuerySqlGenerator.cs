@@ -328,6 +328,11 @@ public class SqlServerQuerySqlGenerator : QuerySqlGenerator
             return ("datetime2", mapping.StoreType);
         }
 
+        if (mapping is SqlServerDateTimeTypeMapping dateTime)
+        {
+            return (dateTime.DeclaredStoreType(null), null);
+        }
+
         // The column's length would cut longer values, which then match ("abcdeX" read as nvarchar(5) is "abcde").
         if (mapping.ProviderClrType == typeof(string))
         {
