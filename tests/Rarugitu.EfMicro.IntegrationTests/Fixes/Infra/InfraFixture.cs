@@ -261,7 +261,10 @@ public sealed class SqlServerInfraFixture : InfraFixture
     }
 
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
-        => builder.UseSqlServer(_connectionString!);
+    {
+        EnsureAvailable();
+        return builder.UseSqlServer(_connectionString!);
+    }
 
     public override void EnsureAvailable() => Assert.SkipUnless(SqlServerFixture.IsEnabled, SqlServerFixture.SkipReason);
 

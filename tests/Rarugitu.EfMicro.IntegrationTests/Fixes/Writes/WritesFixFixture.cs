@@ -490,7 +490,10 @@ public sealed class SqlServerWritesFixFixture : WritesFixFixture
     }
 
     public override MicroContextOptionsBuilder<TContext> UseProvider<TContext>(MicroContextOptionsBuilder<TContext> builder)
-        => builder.UseSqlServer(_connectionString!);
+    {
+        EnsureAvailable();
+        return builder.UseSqlServer(_connectionString!);
+    }
 
     public override MicroContextOptionsBuilder<TContext> UseConnection<TContext>(MicroContextOptionsBuilder<TContext> builder, DbConnection connection)
         => builder.UseSqlServer(connection);
