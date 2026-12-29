@@ -394,7 +394,7 @@ The targets below are initial values. BenchmarkDotNet measures them against real
 ### Security
 
 - Values that can carry user data are always sent as parameters, whether captured or written as constants (QRY-9), and identifiers are always quoted by the provider. The literals EF Micro still renders (`null`, booleans, numbers, enums, the empty string) don't come from user input, and PostgreSQL string literals are written so that `standard_conforming_strings` doesn't matter.
-- Parameter values, provider error text and key values in exception messages are kept out of logs and messages unless sensitive-data logging is explicitly enabled.
+- Parameter values, provider error text, and key values and query constants in exception messages are kept out of logs and messages unless sensitive-data logging is explicitly enabled. An expression in a message keeps its names, structure, numbers, `bool`s and enum values; other constants show as `'?'`, objects as `value(Type)`.
 
 ### Quality
 

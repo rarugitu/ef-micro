@@ -339,7 +339,7 @@ internal sealed class ParameterExtractor : ExpressionVisitor
         }
         catch (Exception e)
         {
-            throw new InvalidOperationException($"EF Micro: an exception was thrown while evaluating the query parameter '{ExpressionPrinter.Print(node)}'. See the inner exception.", e);
+            throw new InvalidOperationException($"EF Micro: an exception was thrown while evaluating the query parameter '{Translation.TranslationErrors.Print(node)}'. See the inner exception.", e);
         }
     }
 

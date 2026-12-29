@@ -158,11 +158,7 @@ internal sealed class QueryPipeline : IQueryPipeline
     internal string ToWriteQueryString(MicroContext context, Expression query, IReadOnlyList<UpdateSetter>? setters)
     {
         Expression command = setters is null ? new ExecuteDeleteExpression(query) : new ExecuteUpdateExpression(query, setters);
-        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-        var parameterized = ParameterExtractor.Extract(command, context, values);
-        var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
-        var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
-        CompleteValues(plan.RuntimeParameters, plan.CollectionParameters, queryContext);
+        var (plan, queryContext) = PrepareWrite(context, command);
         var builder = new StringBuilder();
         AppendStatement(builder, plan.GetSql(queryContext.ParameterValues), queryContext);
         return builder.ToString();
@@ -170,12 +166,19 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     private async Task<int> ExecuteWriteAsync(MicroContext context, Expression command, CancellationToken cancellationToken)
     {
+        var (plan, queryContext) = PrepareWrite(context, command);
+        return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
+    }
+
+    private (WritePlan Plan, QueryContext QueryContext) PrepareWrite(MicroContext context, Expression command)
+    {
+        using var errors = TranslationErrors.ShowValues(context.Options.IsSensitiveDataLoggingEnabled);
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         var parameterized = ParameterExtractor.Extract(command, context, values);
         var plan = _writeCache.GetOrAdd(parameterized, CompileWrite, context.Options.Logger);
         var queryContext = new QueryContext(context, ParameterValues.From(values, plan.RuntimeParameters.Length));
         CompleteValues(plan.RuntimeParameters, plan.CollectionParameters, queryContext);
-        return await QueryExecutor.ExecuteNonQueryAsync(plan, queryContext, cancellationToken).ConfigureAwait(false);
+        return (plan, queryContext);
     }
 
     private WritePlan CompileWrite(Expression command)
@@ -221,6 +224,7 @@ internal sealed class QueryPipeline : IQueryPipeline
 
     private (QueryPlan Plan, QueryContext QueryContext) Prepare(MicroContext context, Expression query)
     {
+        using var errors = TranslationErrors.ShowValues(context.Options.IsSensitiveDataLoggingEnabled);
         var shapes = _shapes;
         var analysis = _useShapes ? QueryShapeCache.Analyze(query, context) : null;
         try

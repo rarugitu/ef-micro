@@ -231,7 +231,7 @@ internal sealed class FilterContextBinder : ExpressionVisitor
             _unbindable = consumer;
             if (value is IQueryable)
             {
-                _hint = $"'{ExpressionPrinter.Print(operand, 100)}' is a query of the context that built the model used as a sequence, so that context would run it: "
+                _hint = $"'{ExpressionPrinter.Print(operand, 100, hideValues: true)}' is a query of the context that built the model used as a sequence, so that context would run it: "
                         + "declare it as IQueryable<T> (not IEnumerable<T>) so it is inlined into the filter as a subquery.";
             }
         }

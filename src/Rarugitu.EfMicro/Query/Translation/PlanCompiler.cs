@@ -150,11 +150,13 @@ internal sealed class PlanCompiler
 
     private ClientEvaluation CreateClientEvaluation()
     {
-        var logged = _clientCode.Select(ExpressionPrinter.PrintForLog).Distinct(StringComparer.Ordinal).Select(c => $"'{c}'");
-        var code = _clientCode.Select(TranslationErrors.Print).Distinct(StringComparer.Ordinal).ToList();
+        var code = _clientCode.Select(ExpressionPrinter.PrintForLog).Distinct(StringComparer.Ordinal).ToList();
+        var codeWithValues = _clientCode.Select(c => ExpressionPrinter.Print(c)).Distinct(StringComparer.Ordinal).ToList();
+        var reason = _translator.UntranslatableReason(_clientCode[0]);
         return new ClientEvaluation(
-            string.Join(", ", logged),
-            TranslationErrors.ClientEvaluationNotAllowed(code, _translator.UntranslatableReason(_clientCode[0])),
+            string.Join(", ", code.Select(c => $"'{c}'")),
+            TranslationErrors.ClientEvaluationNotAllowed(code, reason),
+            TranslationErrors.ClientEvaluationNotAllowed(codeWithValues, reason),
             _context.AllowClientEvaluation);
     }
 

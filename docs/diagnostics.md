@@ -211,6 +211,8 @@ The project of the base context records in its generated code which classes were
 
 These come from the model builder, the translator and the write pipeline at run time. They are `InvalidOperationException` unless noted; messages start with `EF Micro:` and name what to change.
 
+An error that names a part of a query shows its text, date, `Guid`, `decimal` and binary constants as `'?'` (`Shout(o.Name, '?')`), like parameter values in logs. `EnableSensitiveDataLogging()` shows them.
+
 ### Model validation (first use of the context type)
 
 | Cause | What to do |

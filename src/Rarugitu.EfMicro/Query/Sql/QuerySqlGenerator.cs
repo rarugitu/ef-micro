@@ -627,7 +627,7 @@ public class QuerySqlGenerator : SqlExpressionVisitor
     {
         if (node.TypeMapping is null)
         {
-            throw new InvalidOperationException($"EF Micro: the constant '{node.Value}' has no type mapping. This is a bug in the query translator.");
+            throw new InvalidOperationException($"EF Micro: a constant of type '{node.Type.Name}' has no type mapping. This is a bug in the query translator.");
         }
 
         if (node.Value is double.NaN or double.PositiveInfinity or double.NegativeInfinity or float.NaN or float.PositiveInfinity or float.NegativeInfinity)

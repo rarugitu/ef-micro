@@ -111,7 +111,7 @@ public class MicroContextOptionsBuilder
         return this;
     }
 
-    /// <summary>Includes parameter values in logs (DIA-1). Do not enable in production.</summary>
+    /// <summary>Includes parameter values in logs, and the values of a query and of keys in error messages (DIA-1). Do not enable in production.</summary>
     public virtual MicroContextOptionsBuilder EnableSensitiveDataLogging(bool sensitiveDataLoggingEnabled = true)
     {
         _options = _options.WithSensitiveDataLogging(sensitiveDataLoggingEnabled);
