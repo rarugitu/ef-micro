@@ -20,6 +20,16 @@ public abstract class ConvertBooleanTests(TypesFixture fixture) : ProviderTestBa
     }
 
     [Fact]
+    public async Task Nulls_convert_as_in_DotNet()
+    {
+        // A comparison with null is false, and Convert.ToString(object) of null is "".
+        await SameAsync(r => new { A = Convert.ToInt32(r.N > 2), B = Convert.ToInt64(r.N > 2), C = Convert.ToString(r.N > 2) });
+        await SameIdsAsync(r => Convert.ToInt32(r.N > 2) == 0);
+        await SameAsync(r => new { A = Convert.ToString(r.C), B = Convert.ToString(r.N) });
+        await SameIdsAsync(r => Convert.ToString(r.C) == "True" || Convert.ToString(r.N) == "");
+    }
+
+    [Fact]
     public async Task Numbers_convert_to_booleans()
     {
         await SameAsync(r => new { A = Convert.ToBoolean(r.Sh), B = Convert.ToBoolean(r.Id - 1), C = Convert.ToBoolean(r.L), D = Convert.ToBoolean(r.Dbl), E = Convert.ToBoolean(r.D4), F = Convert.ToBoolean(r.F) });

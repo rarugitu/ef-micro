@@ -2011,14 +2011,14 @@ internal sealed partial class QueryTranslator
             return TranslateSql(ownText);
         }
 
-        if (method.DeclaringType == typeof(Convert) && method.Name == nameof(Convert.ToString) && call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(bool))
-        {
-            return ToDisplayText(TranslateSql(call.Arguments[0]), call);
-        }
-
         // enum.ToString(), bool.ToString(), char.ToString() as C# writes them (Q-12); Nullable<T>.ToString() of null is "".
-        if (method.Name == nameof(ToString) && call.Arguments.Count == 0 && call.Object is not null
-            && UnwrapObjectConversion(call.Object) is var target
+        // Convert.ToString(x) gives the same.
+        var textOf = method.Name != nameof(ToString) ? null
+            : call.Arguments.Count == 0 ? call.Object
+            : call.Arguments.Count == 1 && method.DeclaringType == typeof(Convert) ? call.Arguments[0]
+            : null;
+        textOf = textOf is null ? null : UnwrapObjectConversion(textOf);
+        if (textOf is { } target
             && (Nullable.GetUnderlyingType(target.Type) ?? target.Type) is var targetType
             && (targetType.IsEnum || targetType == typeof(bool) || targetType == typeof(char)))
         {
@@ -2040,7 +2040,7 @@ internal sealed partial class QueryTranslator
         var arguments = new SqlExpression[call.Arguments.Count];
         for (var i = 0; i < arguments.Length; i++)
         {
-            arguments[i] = TranslateSql(call.Arguments[i]);
+            arguments[i] = AsValue(TranslateSql(call.Arguments[i]));
         }
 
         // char overloads of string methods (IndexOf('a'), Replace('a', 'b'), Trim('a')): the char as a one-character string.
@@ -2067,7 +2067,7 @@ internal sealed partial class QueryTranslator
             {
                 if (translator.Translate(instance, method, arguments, Sql) is { } translated)
                 {
-                    return method.Name == nameof(ToString) && call.Object is { } nullable && Nullable.GetUnderlyingType(nullable.Type) is not null
+                    return textOf is not null && Nullable.GetUnderlyingType(textOf.Type) is not null
                         ? EmptyWhenNull(translated)
                         : translated;
                 }
