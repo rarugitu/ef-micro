@@ -62,4 +62,12 @@ public abstract partial class QshapeTests
         await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => new { R = i.H % 3, i.G }).Where(g => g.Count() < 3).OrderBy(g => r.Parts.Count(p => p.Q > g.Key.R)).Select(g => new { g.Key.R, g.Key.G, M = g.Max(i => i.M) }));
         await AssertSameAsLinqAsync(r => r.Items.GroupBy(i => i.H % 3, (key, g) => new { Key = key, N = g.Count(), V = r.Parts.Count(p => p.Q > key) }));
     }
+
+    [Fact]
+    public async Task Navigation_from_an_entity_key_can_be_read()
+    {
+        await AssertSameAsLinqAsync(r => r.Parts.GroupBy(p => p.Item).Select(g => new { g.Key.Id, Parent = g.Key.Parent == null ? null : g.Key.Parent.S, N = g.Count(), M = g.Max(p => p.Q) }));
+        await AssertSameAsLinqAsync(r => r.Parts.GroupBy(p => p.Item).Where(g => g.Key.Parent != null && g.Key.Parent.H == 9).Select(g => new { g.Key.Id, N = g.Count() }));
+        await AssertSameAsLinqAsync(r => r.Parts.GroupBy(p => p.Item).Select(g => new { K = g.Key, N = g.Count() }).Where(x => x.K.Parent != null).Select(x => new { x.K.Parent!.H, x.N }));
+    }
 }

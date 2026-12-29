@@ -171,6 +171,13 @@ internal sealed partial class QueryTranslator
 
         var owner = source.Owner;
         owner.Select = owner.Select.WithTables([.. owner.Select.Tables, new JoinExpression(optional ? JoinType.Left : JoinType.Inner, table, predicate)]);
+        if (owner.Select.GroupBy.Count > 0 && source.KeyColumns.All(key => owner.Select.GroupBy.Contains(key, SqlExpressionKeyComparer.Instance)))
+        {
+            // The entity is (part of) the group key (g.Key.Customer): its related entity is the same in the whole group,
+            // so grouping by it too changes no group and lets the query read it.
+            owner.Select = owner.Select.WithGroupBy([.. owner.Select.GroupBy, .. target.Columns.Values], owner.Select.Having);
+        }
+
         source.JoinedReferences[navigation] = target;
         return WithIncludesOf(source, navigation, target);
     }
