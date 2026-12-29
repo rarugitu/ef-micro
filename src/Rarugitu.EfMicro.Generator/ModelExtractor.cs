@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Rarugitu.EfMicro.Generator
@@ -543,14 +544,17 @@ namespace Rarugitu.EfMicro.Generator
         /// <summary>
         /// Whether the runtime could find attributes on <paramref name="type"/> (looked up with <c>inherit: true</c>, so on
         /// its base types too): <see langword="false"/> only when it and its base types (other than <c>object</c> and
-        /// <c>ValueType</c>) are declared in this compilation and declare no attributes. A type declared elsewhere counts
-        /// as having them, as the assembly loaded at run time could differ from the one referenced here.
+        /// <c>ValueType</c>) are declared in this compilation, are not partial and declare no attributes. A type declared
+        /// elsewhere counts as having them, as the assembly loaded at run time could differ from the one referenced here,
+        /// and so does a partial one: another source generator, whose output is not visible here, could add them.
         /// </summary>
         private static bool MayHaveTypeAttributes(INamedTypeSymbol type, Compilation compilation)
         {
             for (var current = type; current is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) }; current = current.BaseType)
             {
-                if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly) || !current.GetAttributes().IsEmpty)
+                if (!SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, compilation.Assembly)
+                    || !current.GetAttributes().IsEmpty
+                    || current.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax declaration && declaration.Modifiers.Any(SyntaxKind.PartialKeyword)))
                 {
                     return true;
                 }
@@ -564,7 +568,7 @@ namespace Rarugitu.EfMicro.Generator
         /// from the most derived declaration with <c>inherit: true</c> (so from the declarations it overrides too), and
         /// from the backing field of a property without a setter. <see langword="false"/> only when the property has a
         /// setter and every property of that name in the type's hierarchy is declared in this compilation without attributes
-        /// (which covers overridden and hidden declarations).
+        /// (which covers overridden and hidden declarations) and is not partial (see <see cref="MayHaveTypeAttributes"/>).
         /// </summary>
         private static bool MayHaveAttributes(INamedTypeSymbol type, IPropertySymbol property, IMethodSymbol? setter, Compilation compilation)
         {
@@ -578,7 +582,10 @@ namespace Rarugitu.EfMicro.Generator
                 foreach (var member in current.GetMembers(property.Name))
                 {
                     if (member is IPropertySymbol { IsIndexer: false } declaration
-                        && (!SymbolEqualityComparer.Default.Equals(declaration.ContainingAssembly, compilation.Assembly) || !declaration.GetAttributes().IsEmpty))
+                        && (!SymbolEqualityComparer.Default.Equals(declaration.ContainingAssembly, compilation.Assembly)
+                            || !declaration.GetAttributes().IsEmpty
+                            || declaration.IsPartialDefinition
+                            || declaration.PartialDefinitionPart is not null))
                     {
                         return true;
                     }

@@ -167,6 +167,43 @@ public sealed partial class GeneratedAttributeKnowledgeTests
         Assert.False(Vouched(order.Members["Label"]));
     }
 
+    [Fact]
+    public void Partial_declarations_another_generator_could_add_attributes_to_are_not_vouched_for()
+    {
+        var (_, result) = GeneratorHarness.Run(GeneratorHarness.CreateCompilation("""
+            using Rarugitu.EfMicro;
+
+            namespace GenAttrPartial
+            {
+                public partial class Widget
+                {
+                    public int Id { get; set; }
+
+                    public partial string Name { get; set; }
+
+                    public partial string Name { get => field ?? ""; set; }
+                }
+
+                public class Gadget : Widget;
+
+                public class PartialDb : MicroContext
+                {
+                    public MicroSet<Widget> Widgets { get; set; } = null!;
+
+                    public MicroSet<Gadget> Gadgets { get; set; } = null!;
+                }
+            }
+            """));
+
+        foreach (var name in new[] { "Widget", "Gadget" })
+        {
+            var type = Registration(result, "GenAttrPartial." + name);
+            Assert.DoesNotContain("DeclaresNoAttributes", type.Flags, StringComparison.Ordinal);
+            Assert.True(Vouched(type.Members["Id"]));
+            Assert.False(Vouched(type.Members["Name"]));
+        }
+    }
+
     /// <summary>Whether a member's flags character says it declares no attributes (8, see <c>GeneratedCodeRegistry.RegisterEntity</c>).</summary>
     private static bool Vouched(char flags) => ((flags - 'A') & 8) != 0;
 

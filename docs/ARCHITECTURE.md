@@ -248,7 +248,8 @@ Entity registration: one EfMicro.Entities.g.cs per assembly has the only [Module
       a setter (so no backing field's attributes count) and every property of its name in the type's hierarchy
       (overridden and hidden declarations included) is declared in the generating compilation without attributes.
       MemberEntry.GetAttribute then returns null without reflection. Declarations from other assemblies are never
-      vouched for, as the assembly loaded at run time may differ from the one the generator saw. The runtime rejects
+      vouched for, as the assembly loaded at run time may differ from the one the generator saw, and neither are
+      partial types and properties, as another source generator may add attributes to them. The runtime rejects
       a malformed list with an error that asks for a rebuild; it must keep accepting every list an older generator
       emitted (a library's generated code runs against the EF Micro version the application resolves, which is
       never older).
