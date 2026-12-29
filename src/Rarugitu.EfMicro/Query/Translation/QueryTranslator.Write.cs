@@ -114,7 +114,18 @@ internal sealed partial class QueryTranslator
         var alias = _context.CreateTableAlias(entityType.ClrType.Name);
         var table = new TableExpression(entityType.TableName, entityType.Schema, alias);
         var ownAlias = ((ColumnExpression)entity.Columns[key.Properties[0]]).TableAlias;
-        var remapper = new AliasRemapper(ownAlias, alias);
+
+        // In a derived table (after paging a join) the entity's columns can have generated names: a second Id is Id0.
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (property, sql) in entity.Columns)
+        {
+            if (sql is ColumnExpression column)
+            {
+                names[column.Name] = property.ColumnName;
+            }
+        }
+
+        var remapper = new AliasRemapper(ownAlias, alias, names);
         var rebased = new List<ColumnValueSetter>();
         foreach (var (column, value) in translatedSetters)
         {
@@ -128,7 +139,7 @@ internal sealed partial class QueryTranslator
                     "Use values computed from the updated row or parameters only, or rewrite the query with Where and inner joins (for example an explicit Join instead of an optional navigation).");
             }
 
-            rebased.Add(new ColumnValueSetter(column.WithTableAlias(alias), remapper.Visit(value)!));
+            rebased.Add(new ColumnValueSetter((ColumnExpression)remapper.Visit(column)!, remapper.Visit(value)!));
         }
 
         SqlExpression predicate;
@@ -141,7 +152,7 @@ internal sealed partial class QueryTranslator
                 subquery = subquery.WithOrderings([]);
             }
 
-            predicate = Sql.In(new ColumnExpression(((ColumnExpression)keyColumns[0]).Name, alias, keyColumns[0].Type, keyColumns[0].TypeMapping, false), subquery);
+            predicate = Sql.In(new ColumnExpression(key.Properties[0].ColumnName, alias, keyColumns[0].Type, keyColumns[0].TypeMapping, false), subquery);
         }
         else
         {
@@ -150,8 +161,7 @@ internal sealed partial class QueryTranslator
             SqlExpression? match = null;
             foreach (var property in key.Properties)
             {
-                var own = (ColumnExpression)entity.Columns[property];
-                match = Sql.AndAlsoOptional(match, Sql.Equal(pushedEntity.Columns[property], own.WithTableAlias(alias)));
+                match = Sql.AndAlsoOptional(match, Sql.Equal(pushedEntity.Columns[property], remapper.Visit(entity.Columns[property])!));
             }
 
             var subquery = pushed.Select.WithPredicate(Sql.AndAlsoOptional(pushed.Select.Predicate, match)).WithProjections([]).WithOrderings([]).WithTags([]).WithAlias(null);
@@ -209,9 +219,13 @@ internal sealed partial class QueryTranslator
     private static bool IsOwnTable(EntityBinding entity, string alias)
         => entity.Columns.Values.All(c => c is ColumnExpression column && column.TableAlias == alias);
 
-    private sealed class AliasRemapper(string from, string to) : SqlExpressionVisitor
+    /// <summary>Reads the columns of a query from the entity's own table: <paramref name="names"/> maps the query's names to the table's.</summary>
+    private sealed class AliasRemapper(string from, string to, Dictionary<string, string> names) : SqlExpressionVisitor
     {
-        protected internal override SqlExpression VisitColumn(ColumnExpression node) => node.TableAlias == from ? node.WithTableAlias(to) : node;
+        protected internal override SqlExpression VisitColumn(ColumnExpression node)
+            => node.TableAlias == from
+                ? new ColumnExpression(names.GetValueOrDefault(node.Name, node.Name), to, node.Type, node.TypeMapping, node.IsNullable)
+                : node;
     }
 
     private sealed class AliasCollector : SqlExpressionVisitor
